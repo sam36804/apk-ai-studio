@@ -1,0 +1,495 @@
+package com.lvmancang.apkaistudio;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.Iterator;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+public class MainActivity extends Activity {
+    private WebView webView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        webView = new WebView(this);
+        WebSettings s = webView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(true);
+        webView.setWebViewClient(new WebViewClient());
+        webView.setWebChromeClient(new WebChromeClient());
+        webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
+        setContentView(webView);
+        webView.loadUrl("file:///android_asset/index.html");
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != 1001 || resultCode != RESULT_OK || data == null
+                || data.getData() == null) return;
+        final Uri uri = data.getData();
+        new Thread(new Runnable() {
+            public void run() {
+                String result = "ERROR: 复制失败";
+                try {
+                    String name = "picked.apk";
+                    Cursor c = getContentResolver().query(uri, null, null, null, null);
+                    if (c != null && c.moveToFirst()) {
+                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        if (idx >= 0) name = c.getString(idx);
+                        c.close();
+                    }
+                    File dir = new File(storageRoot(), "import");
+                    dir.mkdirs();
+                    File out = new File(dir, name);
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    FileOutputStream fos = new FileOutputStream(out);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    fos.close(); in.close();
+                    String pkg = name.replaceAll("(?i)\\.apk$", "");
+                    android.content.pm.PackageInfo pi = getPackageManager()
+                            .getPackageArchiveInfo(out.getAbsolutePath(), 0);
+                    if (pi != null) pkg = pi.packageName;
+                    result = out.getAbsolutePath() + "\n" + pkg + "\n" + name;
+                } catch (Exception e) {
+                    result = "ERROR: " + e.getMessage();
+                }
+                final String js = "window.__pickCallback && window.__pickCallback("
+                        + org.json.JSONObject.quote(result) + ")";
+                runOnUiThread(new Runnable() {
+                    public void run() { webView.evaluateJavascript(js, null); }
+                });
+            }
+        }).start();
+    }
+
+    private Process execSu(String cmd) throws Exception {
+        String[] paths = {"su", "/system/bin/su", "/system/xbin/su",
+                "/sbin/su", "/data/adb/magisk/su", "/debug_ramdisk/su"};
+        Exception last = null;
+        for (String path : paths) {
+            try {
+                return Runtime.getRuntime().exec(new String[]{path, "-c", cmd});
+            } catch (Exception e) { last = e; }
+        }
+        throw last;
+    }
+
+    private File storageRoot() {
+        File root = new File("/sdcard/APK工坊");
+        if (root.mkdirs() || root.isDirectory()) {
+            File probe = new File(root, ".probe");
+            try {
+                FileOutputStream fos = new FileOutputStream(probe);
+                fos.write(1); fos.close(); probe.delete();
+                return root;
+            } catch (Exception e) { /* fall through */ }
+        }
+        File ext = getExternalFilesDir(null);
+        File fallback = new File(ext, "APK工坊");
+        fallback.mkdirs();
+        return fallback;
+    }
+
+    private String readAll(InputStream in) throws Exception {
+        BufferedReader r = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = r.readLine()) != null) sb.append(line).append('\n');
+        return sb.toString();
+    }
+
+    public class Bridge {
+        @JavascriptInterface
+        public void requestAllFiles() {
+            try {
+                Intent intent = new Intent(
+                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(
+                            android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception ignored) {}
+            }
+        }
+
+        @JavascriptInterface
+        public String storageInfo() {
+            return storageRoot().getAbsolutePath();
+        }
+
+        @JavascriptInterface
+        public void pickApk() {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                    "application/vnd.android.package-archive",
+                    "application/octet-stream", "*/*"});
+            startActivityForResult(intent, 1001);
+        }
+
+        @JavascriptInterface
+        public String rootCheck() {
+            try {
+                Process p = execSu("id");
+                String out = readAll(p.getInputStream());
+                p.waitFor();
+                return out.trim();
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String listApps() {
+            try {
+                PackageManager pm = getPackageManager();
+                List<ApplicationInfo> apps = pm.getInstalledApplications(0);
+                JSONArray arr = new JSONArray();
+                for (ApplicationInfo ai : apps) {
+                    if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("name", pm.getApplicationLabel(ai).toString());
+                    o.put("pkg", ai.packageName);
+                    o.put("path", ai.sourceDir);
+                    arr.put(o);
+                }
+                return arr.toString();
+            } catch (Exception e) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public String analyzeApk(String path) {
+            try {
+                PackageManager pm = getPackageManager();
+                int flags = PackageManager.GET_PERMISSIONS
+                        | PackageManager.GET_ACTIVITIES
+                        | PackageManager.GET_SERVICES
+                        | PackageManager.GET_RECEIVERS
+                        | PackageManager.GET_PROVIDERS
+                        | PackageManager.GET_SIGNATURES;
+                PackageInfo pi = pm.getPackageArchiveInfo(path, flags);
+                JSONObject o = new JSONObject();
+                File f = new File(path);
+                o.put("fileSize", f.length());
+                if (pi != null) {
+                    o.put("pkg", pi.packageName);
+                    o.put("versionName", pi.versionName);
+                    o.put("versionCode", pi.versionCode);
+                    if (pi.applicationInfo != null) {
+                        o.put("minSdk", pi.applicationInfo.minSdkVersion);
+                        o.put("targetSdk", pi.applicationInfo.targetSdkVersion);
+                    }
+                    JSONArray perms = new JSONArray();
+                    if (pi.requestedPermissions != null)
+                        for (String p : pi.requestedPermissions) perms.put(p);
+                    o.put("permissions", perms);
+                    o.put("activities", pi.activities == null ? 0 : pi.activities.length);
+                    JSONArray actNames = new JSONArray();
+                    if (pi.activities != null)
+                        for (android.content.pm.ActivityInfo a : pi.activities)
+                            if (actNames.length() < 200) actNames.put(a.name);
+                    o.put("activityNames", actNames);
+                    o.put("services", pi.services == null ? 0 : pi.services.length);
+                    o.put("receivers", pi.receivers == null ? 0 : pi.receivers.length);
+                    o.put("providers", pi.providers == null ? 0 : pi.providers.length);
+                    JSONArray sigs = new JSONArray();
+                    if (pi.signatures != null)
+                        for (android.content.pm.Signature sig : pi.signatures)
+                            sigs.put(sig.toCharsString().substring(0,
+                                    Math.min(64, sig.toCharsString().length())));
+                    o.put("signatures", sigs);
+                }
+                // zip 内容统计
+                ZipFile zip = new ZipFile(path);
+                int dex = 0, so = 0, assets = 0, res = 0, total = 0;
+                JSONArray soList = new JSONArray();
+                JSONArray assetList = new JSONArray();
+                String framework = "原生";
+                String packer = "";
+                JSONArray dexList = new JSONArray();
+                Enumeration<? extends ZipEntry> en = zip.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry e = en.nextElement();
+                    String n = e.getName();
+                    total++;
+                    if (n.endsWith(".dex")) {
+                        dex++;
+                        JSONObject d = new JSONObject();
+                        d.put("name", n);
+                        d.put("size", e.getSize());
+                        dexList.put(d);
+                    }
+                    String ln = n.toLowerCase();
+                    if (ln.contains("libjiagu")) packer = "极固加固";
+                    else if (ln.contains("libdexhelper") || ln.contains("libsecexe")
+                            || ln.contains("libsecmain")) packer = "梆梆/爱加密加固";
+                    else if (ln.contains("libshella") || ln.contains("libshell"))
+                        packer = "腾讯乐固加固";
+                    else if (ln.contains("libprotectclass") || ln.contains("libjiagu")
+                            || ln.contains("libqcloud")) packer = "360/其他加固";
+                    else if (ln.contains("libchaosvmp") || ln.contains("libvmprotect"))
+                        packer = "VMP 加固";
+                    else if (ln.contains(".jiagu")) packer = "极固加固";
+                    else if (n.endsWith(".so")) {
+                        so++;
+                        if (soList.length() < 50) soList.put(n);
+                        if (n.contains("libflutter")) framework = "Flutter";
+                        else if (n.contains("libunity") || n.contains("libil2cpp"))
+                            framework = "Unity";
+                    } else if (n.startsWith("assets/")) {
+                        assets++;
+                        if (assetList.length() < 50 && !e.isDirectory())
+                            assetList.put(n);
+                    } else if (n.startsWith("res/")) res++;
+                }
+                zip.close();
+                o.put("entries", total);
+                o.put("dexCount", dex);
+                o.put("soCount", so);
+                o.put("soList", soList);
+                o.put("assetsCount", assets);
+                o.put("assetList", assetList);
+                o.put("resCount", res);
+                o.put("framework", framework);
+                o.put("packer", packer);
+                o.put("dexList", dexList);
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"error\":\"" + e.getMessage() + "\"}";
+            }
+        }
+
+
+        private File workspaceRoot() {
+            File root = new File("/sdcard/APK工坊/projects");
+            root.mkdirs();
+            return root;
+        }
+
+        @JavascriptInterface
+        public String openWorkspace(String apkPath, String pkg) {
+            try {
+                File dir = new File(workspaceRoot(), pkg);
+                File marker = new File(dir, ".opened");
+                if (!marker.exists()) {
+                    dir.mkdirs();
+                    ZipFile zip = new ZipFile(apkPath);
+                    Enumeration<? extends ZipEntry> en = zip.entries();
+                    byte[] buf = new byte[65536];
+                    while (en.hasMoreElements()) {
+                        ZipEntry e = en.nextElement();
+                        File out = new File(dir, e.getName());
+                        if (!out.getCanonicalPath().startsWith(
+                                dir.getCanonicalPath())) continue;
+                        if (e.isDirectory()) { out.mkdirs(); continue; }
+                        out.getParentFile().mkdirs();
+                        InputStream in = zip.getInputStream(e);
+                        FileOutputStream fos = new FileOutputStream(out);
+                        int n;
+                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                        fos.close(); in.close();
+                    }
+                    zip.close();
+                    FileOutputStream mf = new FileOutputStream(marker);
+                    mf.write(apkPath.getBytes("UTF-8")); mf.close();
+                }
+                return dir.getAbsolutePath();
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String listDir(String path) {
+            try {
+                File dir = new File(path);
+                File[] files = dir.listFiles();
+                JSONArray arr = new JSONArray();
+                if (files != null) {
+                    java.util.Arrays.sort(files, new java.util.Comparator<File>() {
+                        public int compare(File a, File b) {
+                            if (a.isDirectory() != b.isDirectory())
+                                return a.isDirectory() ? -1 : 1;
+                            return a.getName().compareToIgnoreCase(b.getName());
+                        }
+                    });
+                    for (File f : files) {
+                        if (f.getName().equals(".opened")) continue;
+                        JSONObject o = new JSONObject();
+                        o.put("name", f.getName());
+                        o.put("path", f.getAbsolutePath());
+                        o.put("dir", f.isDirectory());
+                        o.put("size", f.isDirectory() ? 0 : f.length());
+                        arr.put(o);
+                    }
+                }
+                return arr.toString();
+            } catch (Exception e) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public String readFile(String path) {
+            try {
+                File f = new File(path);
+                if (f.length() > 512 * 1024)
+                    return "ERROR: 文件太大（" + f.length() + " 字节），暂不支持打开";
+                FileInputStream in = new FileInputStream(f);
+                byte[] data = new byte[(int) f.length()];
+                int off = 0, n;
+                while ((n = in.read(data, off, data.length - off)) > 0) off += n;
+                in.close();
+                for (byte b : data) if (b == 0) return "ERROR: 二进制文件，不能文本编辑";
+                return new String(data, "UTF-8");
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String writeFile(String path, String content) {
+            try {
+                FileOutputStream fos = new FileOutputStream(path);
+                fos.write(content.getBytes("UTF-8"));
+                fos.close();
+                return "OK";
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String listProjects() {
+            try {
+                File[] dirs = workspaceRoot().listFiles();
+                JSONArray arr = new JSONArray();
+                if (dirs != null) for (File d : dirs) {
+                    if (!d.isDirectory()) continue;
+                    JSONObject o = new JSONObject();
+                    o.put("name", d.getName());
+                    o.put("path", d.getAbsolutePath());
+                    arr.put(o);
+                }
+                return arr.toString();
+            } catch (Exception e) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public String packVersion(String wsPath, String oldName,
+                                  String newName, int newCode) {
+            try {
+                File ws = new File(wsPath);
+                File manifest = new File(ws, "AndroidManifest.xml");
+                String r = Packer.patchVersion(manifest, oldName, newName, newCode);
+                if (!"OK".equals(r)) return r;
+                File outDir = new File(storageRoot(), "output");
+                outDir.mkdirs();
+                File unsigned = new File(outDir, "unsigned.apk");
+                Packer.zipWorkspace(ws, unsigned);
+                File signed = new File(outDir,
+                        ws.getName() + "_" + newName + ".apk");
+                Packer.sign(MainActivity.this, unsigned, signed);
+                unsigned.delete();
+                return "OK\n" + signed.getAbsolutePath();
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String logcat(String pkg, int lines) {
+            try {
+                Process p = execSu("logcat -d -t " + lines
+                        + " | grep -i -E '" + pkg + "|AndroidRuntime|FATAL' | tail -n 200");
+                String out = readAll(p.getInputStream());
+                p.waitFor();
+                return out;
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public void httpPost(final String url, final String headersJson,
+                             final String body, final String id) {
+            new Thread(new Runnable() {
+                public void run() {
+                    boolean ok = false;
+                    int status = 0;
+                    String resp = "";
+                    try {
+                        HttpURLConnection c = (HttpURLConnection)
+                                new URL(url).openConnection();
+                        c.setRequestMethod("POST");
+                        c.setDoOutput(true);
+                        c.setConnectTimeout(30000);
+                        c.setReadTimeout(90000);
+                        JSONObject h = new JSONObject(headersJson);
+                        Iterator<String> keys = h.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            c.setRequestProperty(k, h.getString(k));
+                        }
+                        OutputStream os = c.getOutputStream();
+                        os.write(body.getBytes("UTF-8"));
+                        os.close();
+                        status = c.getResponseCode();
+                        ok = status >= 200 && status < 300;
+                        InputStream in = ok ? c.getInputStream() : c.getErrorStream();
+                        if (in != null) resp = readAll(in);
+                    } catch (Exception e) {
+                        resp = String.valueOf(e.getMessage());
+                    }
+                    final String js = "window.__aiCallback && window.__aiCallback('"
+                            + id + "'," + ok + "," + status + ","
+                            + JSONObject.quote(resp) + ")";
+                    runOnUiThread(new Runnable() {
+                        public void run() { webView.evaluateJavascript(js, null); }
+                    });
+                }
+            }).start();
+        }
+    }
+}
