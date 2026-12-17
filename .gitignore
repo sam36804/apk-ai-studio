@@ -1,0 +1,4 @@
+build/
+output/
+release.keystore
+*.idsig
