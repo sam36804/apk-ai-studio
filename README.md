@@ -4,6 +4,22 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## v3.9.2（versionCode 57：注入 Toast 不弹修复）
+- 根因判断：v3.9.1 同步已确认（RemotePreferences 已写入）但目标不弹「注入成功」，可疑点在目标进程侧——配置只在 Application.attach 回调里读，attach 时机可能已过/被加固壳影响，错过则配置永不生效；且 Toast 在 Activity.onCreate 时弹，窗口未显示易被吞。
+- 修：HookEntry.onPackageReady 立刻读 RemotePreferences 并 applyConfig（不需要 Context）；attach 回调保留作 Provider 兜底（Provider seq 更新时补应用），seq+pkg 已应用守卫防重复 hook 方法/重复加 toast 插件，单插件 hook 失败撤守卫供 attach 重试、已成功插件级去重。Toast 改 Activity.onResume 后延迟 600ms 用 applicationContext 弹，每进程每插件只弹一次，失败 HOOK_FAIL 并撤已弹标记可下次重试；INJECTED/BRIDGE_OK 各阶段日志保留（新增 source=remote-immediate / already applied / Activity onResume）。
+- 真机未验：装个人版覆盖→插件中心确认同步状态 RemotePreferences 已确认→强停重启目标→约 0.6 秒后应弹「注入成功」→日志判读：无 INJECTED=模块没加载进目标（查 LSPosed 启用/作用域）；有 INJECTED 无 config seq/remote-immediate=配置没读到（查同步）；有 BRIDGE_OK plugin loaded 无 Activity onResume=目标没进前台 Activity；有 onResume 无 toast shown 看 HOOK_FAIL。
+
+## v3.9.1（versionCode 56：插件同步修复 + 屏幕提示插件）
+- 修插件配置同步恒失败根因：本地 prefs 此前 MODE_WORLD_READABLE，targetSdk>=24 直接抛 SecurityException。改 MODE_PRIVATE 作镜像；注入主通道 RemotePreferences 写入+回读校验重试 3 次，文件落盘回读校验，同步判定分 ok/file_only（service 未连接，模块总开关未启用）/partial/failed 并在插件中心与 AI list 明示（文件/远端 seq）；新增「重试同步」按钮与 lsposedPluginSyncRetry 桥；service 后到按序号取新补同步，不拿旧盖新。
+- 新增屏幕提示插件类型 toast：Hook Activity.onCreate 弹 Toast，文字可配置（默认「注入成功」，每进程每插件只弹一次），插件中心表单/AI lsposed_plugin_save（type=toast,text）支持；配置格式第 8 字段 text，旧配置兼容。
+- 真机未验：同步状态显示、重试同步、重启目标后 Toast 是否弹出与 BRIDGE_OK 日志须真机确认。测试步骤：装个人版→LSPosed 启用工坊+勾目标作用域→插件中心新建屏幕提示（目标填目标包）→看同步状态应为 RemotePreferences 已确认（file_only 先启用模块再重试同步）→强停重启目标→应弹「注入成功」→日志看 BRIDGE_OK toast shown。
+
+## v3.9.0（versionCode 55：现代 LSPosed API 迁移）
+- 修 LSPosed 显示 legacy/废弃：移除 Manifest xposedmodule/minversion/scope 与 assets/xposed_init、de.robv legacy API，改 META-INF/xposed/module.prop（minApiVersion=101/targetApiVersion=102/staticScope=false）+java_init.list+scope.list，HookEntry extends libxposed XposedModule（onModuleLoaded/onPackageReady，hook().intercept）。
+- 配置主通道改 RemotePreferences：工坊经 libxposed service（XposedProvider/XposedServiceHelper）写入，目标进程 getRemotePreferences 读取，Provider 文件通道兜底，两路按 seq 取新、皆无 fail-closed。libxposed api 102 compileOnly 不进 dex，service 102 进 dex（Apache-2.0，Maven Central）。
+- 双入口不保留：targetApiVersion=102 框架不提供 legacy API，保留旧入口只会继续 legacy/冲突。
+- 真机未验：LSPosed 2.2.2 API102 识别为现代模块、启用+勾作用域+重启后 INJECTED/BRIDGE_OK 日志须真机确认。
+
 ## v3.8.2（versionCode 54：v3.8.1 独立复查修复）
 - 修 AI 保存插件失败后插件中心仍显示未保存的新开关状态（假已关闭）：保存失败按文件真值刷新。
 - 修打开插件中心时双通道同步失败不提示：首次落盘/列表修复 prefs 同步失败明示警告（统计行+AI list），修复方向按配置序号取新，不拿旧文件覆盖较新 prefs。
@@ -212,7 +228,7 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 （`TOOLS` / `JAVA_HOME` / `BT` / `ANDROID_JAR`），或把工具链放工程内
 `toolchain/`（jdk + android-sdk 布局）；都没设时借用别工程
 `~/workspace/kaiadan_apk/tools` 并大字警告。
-版本在 build.sh 顶部（当前 3.8.2 / versionCode 54），界面
+版本在 build.sh 顶部（当前 3.9.0 / versionCode 55），界面
 `app/web/core.js` 的 `APP_VERSION` 必须同步，不一致拒绝构建。
 `VERSION_NAME`/`VERSION_CODE` 可用环境变量覆盖但会校验格式（防路径穿越）；
 同版产物已存在时拒绝覆盖，重打同版显式 `ALLOW_OVERWRITE=1 bash build.sh`。

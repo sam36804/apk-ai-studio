@@ -6,8 +6,8 @@ die(){ echo "ERROR: $*" >&2; exit 1; }
 warn(){ echo "WARNING: $*" >&2; }
 
 # ---- 版本（单一来源；界面 APP_VERSION 在 app/web/core.js，必须同步）----
-VERSION_NAME="${VERSION_NAME:-3.8.2}"
-VERSION_CODE="${VERSION_CODE:-54}"
+VERSION_NAME="${VERSION_NAME:-3.9.2}"
+VERSION_CODE="${VERSION_CODE:-57}"
 # 环境变量覆盖必须校验：防路径穿越（../、/）与畸形版本写进产物名/Manifest
 if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'; then
   die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y.z 或 x.y.z-后缀，不许 / 与 ..）"
@@ -29,7 +29,7 @@ EXPECTED_PACKAGE="com.lvmancang.apkaistudio"
 # ALLOW_UNPINNED_CERT=1 仅供换钥匙演练，正式构建/CI 不要设置。
 EXPECTED_CERT_SHA256="b8967ac6f5be6344df2a0259cbdffac76cd6dd12cd336a8fa721f29e9104c9aa"
 
-# ---- 工具链钉版：JDK 17 / build-tools 34.0.0 / android-34 ----
+# ---- 工具链钉版：JDK 17 / build-tools 35.0.0 / android-34 ----
 # 优先环境变量 TOOLS / JAVA_HOME / BT / ANDROID_JAR；其次工程内 toolchain/；
 # 最后才借用别工程 kaiadan_apk 的工具链（大字警告，版本仍逐项校验）。
 if [ -z "${TOOLS:-}" ]; then
@@ -42,7 +42,7 @@ if [ -z "${TOOLS:-}" ]; then
 fi
 export JAVA_HOME="${JAVA_HOME:-$TOOLS/jdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
-BT="${BT:-$TOOLS/android-sdk/build-tools/34.0.0}"
+BT="${BT:-$TOOLS/android-sdk/build-tools/35.0.0}"
 ANDROID_JAR="${ANDROID_JAR:-$TOOLS/android-sdk/platforms/android-34/android.jar}"
 APP="$PWD/app"; BUILD="$PWD/build"
 
@@ -59,9 +59,9 @@ JAVA_MAJOR="$(printf '%s' "$JAVA_VER" | sed -n 's/.*version "\([0-9]*\).*/\1/p')
 [ "$JAVA_MAJOR" = "17" ] || die "JDK 必须钉 17（CI temurin 17），当前: $JAVA_VER（JAVA_HOME=$JAVA_HOME）"
 if [ -f "$BT/source.properties" ]; then
   BT_REV="$(sed -n 's/^Pkg\.Revision=//p' "$BT/source.properties" | head -n 1)"
-  [ "$BT_REV" = "34.0.0" ] || die "build-tools 必须钉 34.0.0，当前 $BT 为 ${BT_REV:-未知}"
+  [ "$BT_REV" = "35.0.0" ] || die "build-tools 必须钉 35.0.0，当前 $BT 为 ${BT_REV:-未知}"
 else
-  warn "$BT 无 source.properties，无法核 build-tools 版本（期望 34.0.0）"
+  warn "$BT 无 source.properties，无法核 build-tools 版本（期望 35.0.0）"
 fi
 ANDROID_PROPS="$(dirname "$ANDROID_JAR")/source.properties"
 if [ -f "$ANDROID_PROPS" ]; then
@@ -168,23 +168,21 @@ rm -rf "$BUILD"; mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$PWD/outpu
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$BUILD/res.zip"
 find "$APP/src" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
 [ -s "$BUILD/sources.txt" ] || die "没找到 Java 源文件"
-# Xposed API 82 编译期桩：单独编译成 jar 只进 javac classpath，绝不进 dex
-#（运行时由 LSPosed 提供真类；桩进 dex 会类身份不一致、模块不被识别）
-mkdir -p "$BUILD/xposed-api-classes"
-find "$PWD/xposed-api/src" -name '*.java' > "$BUILD/xposed-sources.txt"
-[ -s "$BUILD/xposed-sources.txt" ] || die "xposed-api 桩源文件缺失"
-javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR" \
-  -d "$BUILD/xposed-api-classes" @"$BUILD/xposed-sources.txt"
-javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar:$BUILD/xposed-api-classes" \
+# libxposed API 102 compileOnly（框架运行时提供，绝不进 dex）；
+# service/interface 102 官方 jar 进 dex（Apache-2.0；须 build-tools 35，34 的 d8 处理其 Java17 class 会 NPE）。
+for jar in libs/libxposed-api-102.jar libs/libxposed-service-102.jar libs/libxposed-interface-102.jar; do
+  python3 tools/verify_apk.py --jar "$PWD/$jar" >/dev/null \
+    || die "$jar 不是合法 jar，拒绝构建"
+done
+javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar:$PWD/libs/libxposed-api-102.jar:$PWD/libs/libxposed-service-102.jar:$PWD/libs/libxposed-interface-102.jar" \
   -d "$BUILD/classes" @"$BUILD/sources.txt"
-# 断言桩类没混进 app classes（d8 只吃 classes.txt，混入即失败）
-if find "$BUILD/classes" -path '*de/robv*' -name '*.class' | grep -q .; then
-  die "Xposed 桩类混进了 app classes，拒绝构建（桩只能 compileOnly）"
+if find "$BUILD/classes" -path '*io/github/libxposed/api*' -o -path '*de/robv*' | grep -q .; then
+  die "libxposed API/legacy 类混进了 app classes，拒绝构建（API 只能 compileOnly）"
 fi
 find "$BUILD/classes" -name '*.class' > "$BUILD/classes.txt"
 [ -s "$BUILD/classes.txt" ] || die "javac 未产出任何 .class"
 "$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$BUILD/dex" \
-  @"$BUILD/classes.txt" "$PWD/libs/apksigner.jar"
+  @"$BUILD/classes.txt" "$PWD/libs/apksigner.jar" "$PWD/libs/libxposed-service-102.jar" "$PWD/libs/libxposed-interface-102.jar"
 # dex 入包逐项判错：d8 产物必须恰好一个 classes.dex，zip 失败直接退出，
 # 入包后断言 unsigned.apk 结构（dex/index/manifest/arsc），杜绝无 dex 空壳假绿
 DEX_COUNT="$(find "$BUILD/dex" -maxdepth 1 -name 'classes*.dex' | wc -l | tr -d ' ')"
@@ -192,6 +190,13 @@ DEX_COUNT="$(find "$BUILD/dex" -maxdepth 1 -name 'classes*.dex' | wc -l | tr -d 
   || die "d8 产物异常: classes*.dex 共 $DEX_COUNT 个（期望恰好 classes.dex 一个），拒绝入包"
 if ! (cd "$BUILD/dex" && zip -q "$BUILD/unsigned.apk" classes.dex); then
   die "classes.dex 入包 zip 失败，拒绝继续签名"
+fi
+# 现代 LSPosed 元数据入包 META-INF/xposed/
+for f in module.prop java_init.list scope.list; do
+  [ -s "$APP/resources/META-INF/xposed/$f" ] || die "缺 META-INF/xposed/$f"
+done
+if ! (cd "$APP/resources" && zip -q "$BUILD/unsigned.apk" META-INF/xposed/module.prop META-INF/xposed/java_init.list META-INF/xposed/scope.list); then
+  die "META-INF/xposed 入包失败，拒绝继续签名"
 fi
 python3 tools/verify_apk.py "$BUILD/unsigned.apk" \
   || die "unsigned.apk 结构断言失败（见上），拒绝继续签名"
