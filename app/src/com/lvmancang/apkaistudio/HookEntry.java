@@ -3,18 +3,17 @@ package com.lvmancang.apkaistudio;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
-import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
+import android.widget.Toast;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XSharedPreferences;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import io.github.libxposed.api.XposedModule;
 
+import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -23,157 +22,217 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * LSPosed 模块入口（assets/xposed_init 指向本类）。
- * 工坊本身既是 App 又是模块：在 LSPosed 里启用「APK AI 工坊」、
- * 作用域勾目标应用，目标进程启动时本类被注入。
+ * 现代 LSPosed 入口（libxposed API 101/102，
+ * META-INF/xposed/java_init.list 指向本类）。
+ * targetApiVersion=102 时框架不再提供 legacy de.robv API，
+ * 故不再保留旧入口，避免 legacy 标记与双入口冲突。
  *
- * 日志口径：INJECTED 只代表模块注入了目标进程（还没读配置/插件
- * 未生效）；BRIDGE_OK 只在有插件实际生效时打（探针已启用或
- * method_log 已成功挂上），全禁用/配置读不到绝不打 BRIDGE_OK。
- * 配置双通道（v3.7.1 起两路都读、按序号取新）：XSharedPreferences
- * 不受 Android 11 包可见性限制（targetSdk>=30 的目标查工坊
- * ContentProvider 返回 null），Provider 导出配置文件。保存时
- * prefs 同步可能失败留下旧配置，只读 prefs 会让关掉的插件继续
- * 跑，所以 prefs 有 key 也要查 Provider 比序号
- * （PluginConfig.chooseConfig）：Provider 可达时以序号新者为准、
- * 文件确认不存在则 fail-closed 不拿 prefs 残留复活；Provider
- * 不可达（包可见性/超时）才退回 prefs 并在日志注明未核新鲜度。
- * 两路都读不到一律 fail-closed：不启用任何探针，绝不回退默认
- * 探针使已禁用插件复活。
- * 全部 try/catch：探针绝不能把目标应用搞崩，也不能拖住其启动。
+ * 配置主通道 RemotePreferences（框架托管，工坊经 XposedService
+ * 写入），Provider 文件通道兜底，两路按 seq 取新；两路皆无
+ * fail-closed。INJECTED=模块已加载，BRIDGE_OK=插件实际生效。
+ *
+ * v3.9.2：onPackageReady 立刻读 RemotePreferences 并 applyConfig
+ *（不需要 Context），不再只依赖 Application.attach 回调——attach
+ * 时机可能已过或被加固壳影响，错过则配置永不生效（同步已确认
+ * 却不弹注入成功 Toast 的可疑根因）。attach 回调保留作 Provider
+ * 兜底（及 Provider seq 更新时补应用），seq+pkg 已应用守卫防
+ * 重复 hook 方法/重复加 toast 插件。Toast 改 Activity.onResume
+ * 后延迟 600ms 用 applicationContext 弹（onCreate 时窗口未显示
+ * 易被吞）。
  */
-public class HookEntry implements IXposedHookLoadPackage {
+public class HookEntry extends XposedModule {
     private static final String TAG = "APKStudioHook";
     private static final String SELF = "com.lvmancang.apkaistudio";
-    /** 查 Provider 上限：attach 在目标启动路径上，超时即放弃探针。 */
     private static final long CONFIG_TIMEOUT_MS = 1500L;
-    private static boolean activityHooked = false;
+    private boolean activityHooked = false;
+    /** 屏幕提示插件（applyConfig 收集，Activity.onResume 后延迟弹 Toast） */
+    private final java.util.List<PluginConfig.Plugin> toastPlugins =
+            new java.util.ArrayList<PluginConfig.Plugin>();
+    /** 已弹过/已排程的 toast 插件 id（每进程每插件只弹一次，防刷屏） */
+    private final java.util.Set<String> toastShown =
+            new java.util.HashSet<String>();
+    /** 已应用配置守卫：seq|pkg（packageReady 立即应用与 attach 兜底
+     *  两路同 seq 只应用一次，防重复 hook/重复加 toast） */
+    private final java.util.Set<String> appliedConfigs =
+            new java.util.HashSet<String>();
+    /** 已 hook 成功的方法日志插件 id（更新 seq 重应用时不重复 hook） */
+    private final java.util.Set<String> hookedMethodIds =
+            new java.util.HashSet<String>();
+    private String processName = "";
+
+    public HookEntry() {}
 
     @Override
-    public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lp)
-            throws Throwable {
+    public void onModuleLoaded(ModuleLoadedParam param) {
         try {
-            if (lp == null) return;
-            final String pkg = lp.packageName;
-            if (pkg == null || SELF.equals(pkg)) return; // 不注入自己
-            // 注入证据（还没读配置）：与 BRIDGE_OK（插件生效）严格区分
-            log("[LSPilot] INJECTED module injected pkg=" + pkg
-                    + " process=" + lp.processName
+            processName = param.getProcessName();
+            log("[LSPilot] INJECTED module loaded api=" + getApiVersion()
+                    + " framework=" + getFrameworkName() + " "
+                    + getFrameworkVersion()
+                    + " process=" + processName
                     + " pid=" + Process.myPid());
-            XposedHelpers.findAndHookMethod(Application.class, "attach",
-                    Context.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(
-                                MethodHookParam param) {
-                            try {
-                                if (param.args == null
-                                        || param.args.length < 1
-                                        || !(param.args[0] instanceof Context))
-                                    return;
-                                onAttached((Context) param.args[0], pkg, lp);
-                            } catch (Throwable t) {
-                                log("[LSPilot] INJECTED attach error pkg="
-                                        + pkg + " err=" + t);
-                            }
-                        }
-                    });
         } catch (Throwable t) {
-            // 注册 Hook 失败只打日志，绝不把异常抛回目标进程
-            try {
-                log("[LSPilot] HOOK_FAIL register attach hook failed err=" + t);
-            } catch (Throwable ignored) {}
+            try { Log.i(TAG, "[LSPilot] INJECTED module loaded pid="
+                    + Process.myPid()); } catch (Throwable ignored) {}
         }
     }
 
-    /** Provider 查询结果：reachable=查询成功拿到行（text 可为
-     *  null=配置文件确认不存在）；不可达（包可见性返回 null
-     *  cursor/超时/异常）reachable=false，无法核对 prefs 新鲜度。 */
+    @Override
+    public void onPackageReady(PackageReadyParam param) {
+        try {
+            final String pkg = param.getPackageName();
+            if (pkg == null || SELF.equals(pkg)) return;
+            final ClassLoader cl = param.getClassLoader();
+            log("[LSPilot] INJECTED package ready pkg=" + pkg
+                    + " process=" + processName
+                    + " first=" + param.isFirstPackage()
+                    + " pid=" + Process.myPid());
+            // 立刻读 RemotePreferences 应用（不依赖 Context/attach
+            // 时机）；读不到不 fail-closed 定案，attach 时再走
+            // Provider 兜底按 seq 取新。
+            try {
+                String remoteText = readRemoteConfig();
+                if (remoteText != null) {
+                    log("[LSPilot] INJECTED config seq="
+                            + PluginConfig.seqOf(remoteText)
+                            + " source=remote-immediate pkg=" + pkg
+                            + " pid=" + Process.myPid());
+                    applyConfig(remoteText, pkg, cl);
+                } else {
+                    log("[LSPilot] INJECTED config remote missing at"
+                            + " packageReady, waiting attach/provider"
+                            + " fallback pkg=" + pkg
+                            + " pid=" + Process.myPid());
+                }
+            } catch (Throwable t) {
+                log("[LSPilot] HOOK_FAIL immediate remote config pkg="
+                        + pkg + " err=" + t);
+            }
+            Method attach = Application.class.getDeclaredMethod(
+                    "attach", Context.class);
+            hook(attach).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object arg = chain.getArg(0);
+                    if (arg instanceof Context)
+                        onAttached((Context) arg, pkg, cl);
+                } catch (Throwable t) {
+                    log("[LSPilot] HOOK_FAIL attach callback pkg=" + pkg
+                            + " err=" + t);
+                }
+                return result;
+            });
+        } catch (Throwable t) {
+            log("[LSPilot] HOOK_FAIL register attach hook failed err=" + t);
+        }
+    }
+
     private static final class ProviderResult {
         boolean reachable = false;
         String text = null;
     }
 
-    private void onAttached(final Context ctx, final String pkg,
-                            XC_LoadPackage.LoadPackageParam lp) {
-        String prefsText = readConfigXsp();
+    private void onAttached(Context ctx, String pkg, ClassLoader cl) {
+        String remoteText = readRemoteConfig();
         ProviderResult pr;
         try {
             pr = queryConfigWithTimeout(ctx);
-        } catch (TimeoutException e) {
-            pr = new ProviderResult();
-            log("[LSPilot] INJECTED config query timeout ("
-                    + CONFIG_TIMEOUT_MS + "ms) pkg=" + pkg
-                    + " pid=" + Process.myPid());
         } catch (Throwable t) {
             pr = new ProviderResult();
-            log("[LSPilot] INJECTED config query error ("
-                    + t.getClass().getSimpleName() + ") pkg=" + pkg
-                    + " pid=" + Process.myPid());
+            log("[LSPilot] INJECTED config provider query failed pkg="
+                    + pkg + " err=" + t.getClass().getSimpleName());
         }
         String text = PluginConfig.chooseConfig(
-                prefsText, pr.text, pr.reachable);
+                remoteText, pr.text, pr.reachable);
         if (text == null) {
-            // 两路皆无，或文件确认不存在（不拿 prefs 残留复活）。
-            log("[LSPilot] INJECTED config missing (XSharedPreferences+Provider), no probe enabled"
-                    + " (fail-closed; open the studio plugin center once)"
-                    + " pkg=" + pkg + " pid=" + Process.myPid());
+            log("[LSPilot] INJECTED config missing "
+                    + "(RemotePreferences+Provider), no probe enabled"
+                    + " (fail-closed; open studio plugin center once,"
+                    + " ensure module enabled) remoteSeq="
+                    + PluginConfig.seqOf(remoteText)
+                    + " providerReachable=" + pr.reachable
+                    + " providerSeq=" + PluginConfig.seqOf(pr.text)
+                    + " pkg=" + pkg
+                    + " pid=" + Process.myPid());
             return;
         }
-        if (!pr.reachable && prefsText != null) {
-            log("[LSPilot] INJECTED config from XSharedPreferences seq="
-                    + PluginConfig.seqOf(prefsText)
-                    + " (Provider unreachable, freshness unverified) pkg="
-                    + pkg + " pid=" + Process.myPid());
-        } else if (prefsText != null && pr.text != null
-                && !prefsText.equals(pr.text)) {
-            log("[LSPilot] INJECTED config channels differ prefsSeq="
-                    + PluginConfig.seqOf(prefsText) + " fileSeq="
-                    + PluginConfig.seqOf(pr.text)
-                    + ", using newer pkg=" + pkg
-                    + " pid=" + Process.myPid());
-        }
-        applyConfig(text, pkg, lp);
+        log("[LSPilot] INJECTED config seq=" + PluginConfig.seqOf(text)
+                + " remote=" + (remoteText != null)
+                + " provider=" + pr.reachable
+                + " pkg=" + pkg + " pid=" + Process.myPid());
+        applyConfig(text, pkg, cl);
     }
 
-    /** XSharedPreferences 通道：读到（含空串=无插件）返回文本；
-     *  从未保存（无 key）/异常返回 null。 */
-    private String readConfigXsp() {
+    private String readRemoteConfig() {
         try {
-            XSharedPreferences xsp = new XSharedPreferences(
-                    SELF, PluginConfig.PREFS_NAME);
-            xsp.reload();
-            if (!xsp.contains(PluginConfig.PREFS_KEY)) return null;
-            return xsp.getString(PluginConfig.PREFS_KEY, null);
+            SharedPreferences sp = getRemotePreferences(
+                    PluginConfig.PREFS_NAME);
+            if (sp == null || !sp.contains(PluginConfig.PREFS_KEY))
+                return null;
+            return sp.getString(PluginConfig.PREFS_KEY, null);
         } catch (Throwable t) {
             return null;
         }
     }
 
-    private void applyConfig(String text, String pkg,
-                             XC_LoadPackage.LoadPackageParam lp) {
+    private void applyConfig(String text, String pkg, ClassLoader cl) {
+        // seq+pkg 守卫：packageReady 立即应用与 attach 兜底同 seq
+        // 只应用一次；attach 拿到更新 seq 时才再应用（插件级去重
+        // 见 hookedMethodIds/toastPlugins，防重复 hook/重复 toast）。
+        String guardKey = PluginConfig.seqOf(text) + "|" + pkg;
+        synchronized (appliedConfigs) {
+            if (appliedConfigs.contains(guardKey)) {
+                log("[LSPilot] INJECTED config already applied seq="
+                        + PluginConfig.seqOf(text) + " pkg=" + pkg
+                        + " pid=" + Process.myPid() + " (skip duplicate)");
+                return;
+            }
+            appliedConfigs.add(guardKey);
+        }
         List<PluginConfig.Plugin> active = PluginConfig.applicable(
                 PluginConfig.parse(text), pkg);
         if (active.isEmpty()) {
-            log("[LSPilot] INJECTED but no enabled plugin for pkg="
-                    + pkg + " pid=" + Process.myPid()
-                    + "（在工坊插件页启用探针，或检查目标包名）");
+            log("[LSPilot] INJECTED but no enabled plugin for pkg=" + pkg
+                    + " pid=" + Process.myPid());
             return;
         }
         boolean anyEffective = false;
+        boolean anyFailed = false;
         for (PluginConfig.Plugin p : active) {
-            if (PluginConfig.TYPE_METHOD_LOG.equals(p.type)
-                    && !p.cls.isEmpty() && !p.method.isEmpty()) {
-                if (hookMethodLog(p, pkg, lp)) {
+            if (PluginConfig.TYPE_METHOD_LOG.equals(p.type)) {
+                if (p.cls.isEmpty() || p.method.isEmpty()) {
+                    anyFailed = true;
+                    log("[LSPilot] HOOK_FAIL method_log config incomplete"
+                            + " id=" + p.id + " pkg=" + pkg);
+                } else if (isHooked(p.id)) {
+                    anyEffective = true;
+                    log("[LSPilot] BRIDGE_OK plugin already hooked name="
+                            + p.name + " id=" + p.id + " pkg=" + pkg
+                            + " pid=" + Process.myPid());
+                } else if (hookMethodLog(p, pkg, cl)) {
+                    synchronized (hookedMethodIds) { hookedMethodIds.add(p.id); }
                     anyEffective = true;
                     log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
                             + " id=" + p.id + " pkg=" + pkg
                             + " pid=" + Process.myPid());
+                } else {
+                    anyFailed = true;
                 }
-            } else if (PluginConfig.TYPE_METHOD_LOG.equals(p.type)) {
-                log("[LSPilot] HOOK_FAIL method_log config incomplete"
-                        + " id=" + p.id + " pkg=" + pkg);
+            } else if (PluginConfig.TYPE_TOAST.equals(p.type)) {
+                boolean added;
+                synchronized (toastPlugins) {
+                    added = true;
+                    for (PluginConfig.Plugin q : toastPlugins)
+                        if (q.id.equals(p.id)) { added = false; break; }
+                    if (added) toastPlugins.add(p);
+                }
+                anyEffective = true;
+                log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
+                        + " id=" + p.id + " type=toast text="
+                        + PluginConfig.toastText(p) + " pkg=" + pkg
+                        + (added ? "" : " (already queued, dedup)")
+                        + " pid=" + Process.myPid());
             } else {
-                // 探针插件：已启用且配置可读即生效（Activity 日志见下）
                 anyEffective = true;
                 log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
                         + " id=" + p.id + " pkg=" + pkg
@@ -181,18 +240,26 @@ public class HookEntry implements IXposedHookLoadPackage {
             }
         }
         if (anyEffective) hookActivityOnce(pkg);
+        if (anyFailed) {
+            // 有插件没 hook 上（如 packageReady 时目标类未就绪）：
+            // 撤守卫，attach 兜底同 seq 可重试；已成功的靠插件级
+            // 去重不重复 hook/toast。
+            synchronized (appliedConfigs) { appliedConfigs.remove(guardKey); }
+            log("[LSPilot] INJECTED config apply partial, guard released"
+                    + " for attach retry seq=" + PluginConfig.seqOf(text)
+                    + " pkg=" + pkg + " pid=" + Process.myPid());
+        }
     }
 
-    /** 同步查 Provider 但带超时：查询放守护线程，attach 最多等
-     *  CONFIG_TIMEOUT_MS，超时放弃（查询线程不阻塞目标进程退出）。
-     *  cursor 为 null=包可见性等原因不可达；拿到行但值为 null=
-     *  配置文件确认不存在，两者严格区分（见 chooseConfig）。 */
+    private boolean isHooked(String id) {
+        synchronized (hookedMethodIds) { return hookedMethodIds.contains(id); }
+    }
+
     private ProviderResult queryConfigWithTimeout(final Context ctx)
             throws Exception {
-        FutureTask<ProviderResult> task = new FutureTask<ProviderResult>(
+        FutureTask<ProviderResult> task = new FutureTask<>(
                 new Callable<ProviderResult>() {
-                    @Override
-                    public ProviderResult call() {
+                    @Override public ProviderResult call() {
                         ProviderResult r = new ProviderResult();
                         Cursor c = ctx.getContentResolver().query(
                                 PluginConfigProvider.CONFIG_URI,
@@ -224,68 +291,106 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
-    private void hookActivityOnce(final String pkg) {
-        synchronized (HookEntry.class) {
-            if (activityHooked) return;
-            activityHooked = true;
-        }
+    private synchronized void hookActivityOnce(final String pkg) {
+        if (activityHooked) return;
+        activityHooked = true;
         try {
-            XposedHelpers.findAndHookMethod(Activity.class, "onCreate",
-                    Bundle.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(
-                                MethodHookParam param) {
-                            try {
-                                Activity a = (Activity) param.thisObject;
-                                log("[LSPilot] BRIDGE_OK Activity onCreate pkg="
-                                        + pkg + " activity="
-                                        + a.getClass().getName()
-                                        + " pid=" + Process.myPid());
-                            } catch (Throwable ignored) {}
-                        }
-                    });
+            // onResume 而非 onCreate：窗口已显示后再延迟弹 Toast，
+            // onCreate 时弹易被系统吞掉看不见。
+            Method onResume = Activity.class.getDeclaredMethod("onResume");
+            hook(onResume).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    log("[LSPilot] BRIDGE_OK Activity onResume pkg=" + pkg
+                            + " activity=" + self.getClass().getName()
+                            + " pid=" + Process.myPid());
+                    if (self instanceof Activity)
+                        showToasts((Activity) self, pkg);
+                } catch (Throwable ignored) {}
+                return result;
+            });
         } catch (Throwable t) {
-            synchronized (HookEntry.class) { activityHooked = false; }
+            activityHooked = false;
             log("[LSPilot] HOOK_FAIL hook Activity failed pkg=" + pkg
                     + " err=" + t);
         }
     }
 
-    /** 挂方法日志 Hook（全部同名重载，含带参），成功返回 true。 */
-    private boolean hookMethodLog(final PluginConfig.Plugin p,
-                                  final String pkg,
-                                  XC_LoadPackage.LoadPackageParam lp) {
-        try {
-            Class<?> clazz = XposedHelpers.findClass(p.cls, lp.classLoader);
-            java.util.Set<XC_MethodHook.Unhook> hooks =
-                    XposedBridge.hookAllMethods(clazz, p.method,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(
-                                MethodHookParam param) {
-                            log("[LSPilot] BRIDGE_OK method called plugin="
-                                    + p.name + " " + p.cls + "." + p.method
-                                    + " pkg=" + pkg
+    /** 屏幕提示：onResume 后延迟 600ms 用 applicationContext 弹；
+     *  每个 toast 插件每进程只弹一次，失败打 HOOK_FAIL 并撤已弹
+     *  标记，下次 onResume 可重试。 */
+    private void showToasts(final Activity act, final String pkg) {
+        java.util.List<PluginConfig.Plugin> list;
+        synchronized (toastPlugins) {
+            list = new java.util.ArrayList<PluginConfig.Plugin>(toastPlugins);
+        }
+        for (final PluginConfig.Plugin p : list) {
+            synchronized (toastShown) {
+                if (toastShown.contains(p.id)) continue;
+                toastShown.add(p.id);
+            }
+            final String text = PluginConfig.toastText(p);
+            try {
+                final Context appCtx = act.getApplicationContext() != null
+                        ? act.getApplicationContext() : act;
+                new Handler(Looper.getMainLooper()).postDelayed(
+                        new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Toast.makeText(appCtx, text,
+                                    Toast.LENGTH_LONG).show();
+                            log("[LSPilot] BRIDGE_OK toast shown id=" + p.id
+                                    + " text=" + text + " pkg=" + pkg
                                     + " pid=" + Process.myPid());
+                        } catch (Throwable t) {
+                            synchronized (toastShown) {
+                                toastShown.remove(p.id);
+                            }
+                            log("[LSPilot] HOOK_FAIL toast failed id=" + p.id
+                                    + " pkg=" + pkg + " err=" + t);
                         }
-                    });
-            if (hooks == null || hooks.isEmpty()) {
+                    }
+                }, 600L);
+            } catch (Throwable t) {
+                synchronized (toastShown) { toastShown.remove(p.id); }
+                log("[LSPilot] HOOK_FAIL toast failed id=" + p.id
+                        + " pkg=" + pkg + " err=" + t);
+            }
+        }
+    }
+
+    private boolean hookMethodLog(final PluginConfig.Plugin p,
+                                  final String pkg, ClassLoader cl) {
+        try {
+            Class<?> clazz = Class.forName(p.cls, false, cl);
+            int count = 0;
+            for (Method m : clazz.getDeclaredMethods()) {
+                if (!p.method.equals(m.getName())) continue;
+                hook(m).intercept(chain -> {
+                    log("[LSPilot] BRIDGE_OK method called plugin=" + p.name
+                            + " " + p.cls + "." + p.method
+                            + " pkg=" + pkg + " pid=" + Process.myPid());
+                    return chain.proceed();
+                });
+                count++;
+            }
+            if (count == 0) {
                 log("[LSPilot] HOOK_FAIL hook method failed plugin=" + p.name
                         + " " + p.cls + "." + p.method
-                        + "（类里无此方法，检查类名/方法名）");
+                        + "（类里无此方法）");
                 return false;
             }
             return true;
         } catch (Throwable t) {
             log("[LSPilot] HOOK_FAIL hook method failed plugin=" + p.name
-                    + " " + p.cls + "." + p.method + " err=" + t
-                    + "（类名不对或类未加载）");
+                    + " " + p.cls + "." + p.method + " err=" + t);
             return false;
         }
     }
 
-    private static void log(String msg) {
-        try { XposedBridge.log(msg); } catch (Throwable ignored) {}
+    private void log(String msg) {
+        try { log(Log.INFO, TAG, msg); } catch (Throwable ignored) {}
         try { Log.i(TAG, msg); } catch (Throwable ignored) {}
     }
 }

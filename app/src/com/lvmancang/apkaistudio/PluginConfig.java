@@ -7,8 +7,10 @@ import java.util.List;
  * LSPosed 插件配置（纯逻辑，无 Android 依赖，桌面可测）。
  *
  * 存储格式：一行一个插件，字段以 tab 分隔并转义（\\ \t \n \r）：
- *   id \t enabled(1/0) \t targetPkg(空=所有已勾作用域) \t type \t name \t cls \t method
- * type: probe（BRIDGE_OK 探针）/ method_log（指定类方法调用打日志）
+ *   id \t enabled(1/0) \t targetPkg(空=所有已勾作用域) \t type \t name \t cls \t method \t text
+ * type: probe（BRIDGE_OK 探针）/ method_log（方法日志）/
+ *       toast（屏幕提示：Hook Activity.onCreate 弹 Toast，text 为提示文字，
+ *       空=默认「注入成功」；第 8 字段 v3.9.1 新增，旧配置无此字段兼容）
  *
  * 配置存工坊私有目录文件 + SharedPreferences 双写：目标进程主通道
  * XSharedPreferences（包可见性下 ContentProvider 查询在 targetSdk>=30
@@ -24,6 +26,8 @@ import java.util.List;
 public final class PluginConfig {
     public static final String TYPE_PROBE = "probe";
     public static final String TYPE_METHOD_LOG = "method_log";
+    public static final String TYPE_TOAST = "toast";
+    public static final String DEFAULT_TOAST_TEXT = "注入成功";
     public static final String DEFAULT_ID = "bridge_ok_probe";
     /** XSharedPreferences 通道（v3.1.3 主通道）：工坊以
      *  MODE_WORLD_READABLE 写此 prefs，目标进程经 XSharedPreferences
@@ -33,7 +37,7 @@ public final class PluginConfig {
 
     public static final class Plugin {
         public String id = "", target = "", type = TYPE_PROBE;
-        public String name = "", cls = "", method = "";
+        public String name = "", cls = "", method = "", text = "";
         public boolean enabled = true;
         /** 是否对该包生效：启用且（目标为空=所有作用域，或与包名相等） */
         public boolean appliesTo(String pkg) {
@@ -72,11 +76,13 @@ public final class PluginConfig {
             if (p.id.isEmpty() || p.id.startsWith("#")) continue;
             p.enabled = "1".equals(f.get(1).trim());
             p.target = f.get(2).trim();
-            p.type = TYPE_METHOD_LOG.equals(f.get(3).trim())
-                    ? TYPE_METHOD_LOG : TYPE_PROBE;
+            String ty = f.get(3).trim();
+            p.type = TYPE_METHOD_LOG.equals(ty) ? TYPE_METHOD_LOG
+                    : TYPE_TOAST.equals(ty) ? TYPE_TOAST : TYPE_PROBE;
             if (f.size() > 4) p.name = f.get(4);
             if (f.size() > 5) p.cls = f.get(5).trim();
             if (f.size() > 6) p.method = f.get(6).trim();
+            if (f.size() > 7) p.text = f.get(7);
             out.add(p);
         }
         return out;
@@ -91,7 +97,8 @@ public final class PluginConfig {
               .append(esc(p.type)).append('\t')
               .append(esc(p.name)).append('\t')
               .append(esc(p.cls)).append('\t')
-              .append(esc(p.method)).append('\n');
+              .append(esc(p.method)).append('\t')
+              .append(esc(p.text)).append('\n');
         }
         return sb.toString();
     }
@@ -176,6 +183,31 @@ public final class PluginConfig {
         if (prefsText != null && seqOf(prefsText) > seqOf(fileText))
             return 2;
         return 1;
+    }
+
+    /** 屏幕提示文字：配置为空/纯空白时用默认「注入成功」，限长防刷屏。 */
+    public static String toastText(Plugin p) {
+        String t = p == null || p.text == null ? "" : p.text.trim();
+        if (t.isEmpty()) return DEFAULT_TOAST_TEXT;
+        return t.length() > 100 ? t.substring(0, 100) : t;
+    }
+
+    /**
+     * 同步状态判定（纯逻辑，v3.9.1）：
+     * fileOk=文件落盘回读校验通过；serviceConnected=libxposed service
+     * 已绑定（模块已启用才有）；remoteOk=RemotePreferences 写入并回读
+     * 一致；localOk=本地 prefs 镜像写入回读一致。
+     * 返回 "ok"（主通道 RemotePreferences 已确认）/
+     * "file_only"（文件已落盘但 service 未连接，靠 Provider 兜底+
+     * 服务后到补同步，不能宣称已同步到注入主通道）/
+     * "partial"（service 已连接但 RemotePreferences 同步失败）/
+     * "failed"（文件都没落盘校验通过）。
+     */
+    public static String syncVerdict(boolean fileOk,
+            boolean serviceConnected, boolean remoteOk, boolean localOk) {
+        if (!fileOk) return "failed";
+        if (!serviceConnected) return "file_only";
+        return remoteOk ? "ok" : "partial";
     }
 
     /** 对某包生效的插件子集 */

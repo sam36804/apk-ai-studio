@@ -42,8 +42,12 @@ import java.util.concurrent.Future;
 import java.security.MessageDigest;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import io.github.libxposed.service.XposedService;
+import io.github.libxposed.service.XposedServiceHelper;
 
 public class MainActivity extends Activity {
+    static volatile XposedService xposedService;
+    private static boolean xposedListenerRegistered=false;
     private WebView webView;
     private Bridge bridge;
     private boolean pageReady = false;
@@ -60,9 +64,67 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void registerXposedService(){
+        synchronized(MainActivity.class){
+            if(xposedListenerRegistered)return;
+            xposedListenerRegistered=true;
+        }
+        try{
+            XposedServiceHelper.registerListener(
+                new XposedServiceHelper.OnServiceListener(){
+                    public void onServiceBind(XposedService service){
+                        xposedService=service;
+                        // 服务后到：按序号取新补同步（不拿旧盖新）
+                        try{
+                            String file=PluginConfigProvider
+                                .readConfigForHook(MainActivity.this);
+                            String remote=readRemotePluginPrefs();
+                            String best=PluginConfig.chooseConfig(
+                                    remote,file,file!=null);
+                            if(best!=null)syncRemotePluginPrefs(best);
+                        }catch(Exception ignored){}
+                    }
+                    public void onServiceDied(XposedService service){
+                        if(xposedService==service)xposedService=null;
+                    }
+                });
+        }catch(Throwable ignored){}
+    }
+    static String readRemotePluginPrefs(){
+        XposedService svc=xposedService;
+        if(svc==null)return null;
+        try{
+            android.content.SharedPreferences sp=
+                svc.getRemotePreferences(PluginConfig.PREFS_NAME);
+            if(sp==null||!sp.contains(PluginConfig.PREFS_KEY))return null;
+            return sp.getString(PluginConfig.PREFS_KEY,null);
+        }catch(Throwable t){ return null; }
+    }
+    /** RemotePreferences 写入+回读校验，重试 3 次（v3.9.1）。 */
+    static boolean syncRemotePluginPrefs(String text){
+        XposedService svc=xposedService;
+        if(svc==null)return false;
+        for(int i=0;i<3;i++){
+            try{
+                android.content.SharedPreferences sp=
+                    svc.getRemotePreferences(PluginConfig.PREFS_NAME);
+                if(sp.edit().putString(PluginConfig.PREFS_KEY,text).commit()
+                        &&text.equals(sp.getString(
+                                PluginConfig.PREFS_KEY,null)))
+                    return true;
+            }catch(Throwable t){ /* 重试 */ }
+            try{ Thread.sleep(120L*(i+1)); }
+            catch(InterruptedException e){
+                Thread.currentThread().interrupt(); return false;
+            }
+        }
+        return false;
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        registerXposedService();
         webView = new WebView(this);
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -4524,14 +4586,18 @@ public class MainActivity extends Activity {
             writeBytesAtomic(f,t.getBytes("UTF-8"));
         }
 
-        // ---- LSPosed 模块合一：插件管理（文件+SharedPreferences 双写，
-        // 目标进程主读 XSharedPreferences，Provider 只读导出兜底）----
-        /** 配置同步到 MODE_WORLD_READABLE prefs 供 XSharedPreferences 读。
-         *  LSPosed 接管该模式的 prefs 存储/权限，目标进程不受包可见性限制。
-         *  同步失败不阻断文件保存，但返回 false 供界面明示。 */
+        // ---- LSPosed 模块合一：插件管理（文件真相源 +
+        // RemotePreferences 注入主通道 + 本地 prefs 镜像，
+        // Provider 只读导出兜底）----
+        // v3.9.1 根因修复：本地 prefs 此前用 MODE_WORLD_READABLE，
+        // targetSdk>=24 时 getSharedPreferences 直接抛
+        // SecurityException，同步恒失败、界面恒报 PARTIAL。
+        // 现代 API 下本地 prefs 只作镜像，用 MODE_PRIVATE；
+        // 注入主通道是 RemotePreferences，同步成败以它为准并
+        // 明示 service 是否已连接（模块未启用时 service 不绑定）。
         private android.content.SharedPreferences pluginPrefs(){
             return getSharedPreferences(PluginConfig.PREFS_NAME,
-                    android.content.Context.MODE_WORLD_READABLE);
+                    android.content.Context.MODE_PRIVATE);
         }
         private String readPluginPrefs(){
             try{
@@ -4540,65 +4606,118 @@ public class MainActivity extends Activity {
                 return sp.getString(PluginConfig.PREFS_KEY,null);
             }catch(Exception e){ return null; }
         }
-        private boolean syncPluginPrefs(String text){
-            try{
-                if(pluginPrefs().edit()
-                        .putString(PluginConfig.PREFS_KEY,text).commit())
-                    return true;
-            }catch(Exception e){ /* 落到作废旧 prefs */ }
-            try{ pluginPrefs().edit()
-                    .remove(PluginConfig.PREFS_KEY).commit(); }
-            catch(Exception ignored){}
+        /** 本地镜像写入+回读校验，重试 3 次。 */
+        private boolean syncLocalPluginPrefs(String text){
+            for(int i=0;i<3;i++){
+                try{
+                    android.content.SharedPreferences sp=pluginPrefs();
+                    if(sp.edit().putString(PluginConfig.PREFS_KEY,text)
+                            .commit()
+                            &&text.equals(sp.getString(
+                                    PluginConfig.PREFS_KEY,null)))
+                        return true;
+                }catch(Exception e){ /* 重试 */ }
+                try{ Thread.sleep(80L*(i+1)); }
+                catch(InterruptedException e){
+                    Thread.currentThread().interrupt(); return false;
+                }
+            }
             return false;
         }
-        /** 双通道同步失败警告：ListEx 透传前端明示，不假装已生效。 */
+        /** 最近一次同步状态（ListEx 透传前端明示）。 */
+        private String pluginSyncState="unknown";
         private String pluginSyncWarning="";
-        /** 首次无配置：默认探针真正落盘（带序号盖过旧 prefs），
-         *  界面显示已打开与实际生效一致；已有文件（含空）不动。
-         *  prefs 同步失败必须明示：目标进程主读 XSharedPreferences，
-         *  同步失败时探针可能不生效，不能只显示已打开。 */
+        /**
+         * 同步到 RemotePreferences（主通道）+本地镜像，返回判定：
+         * ok/file_only/partial/failed（见 PluginConfig.syncVerdict）。
+         */
+        private String syncPluginChannels(String text,boolean fileOk){
+            boolean connected=xposedService!=null;
+            boolean remoteOk=connected&&syncRemotePluginPrefs(text);
+            boolean localOk=syncLocalPluginPrefs(text);
+            String verdict=PluginConfig.syncVerdict(
+                    fileOk,connected,remoteOk,localOk);
+            pluginSyncState=verdict;
+            if("ok".equals(verdict))pluginSyncWarning="";
+            else if("file_only".equals(verdict))
+                pluginSyncWarning="配置已落盘到文件，但 LSPosed service "
+                    +"未连接（多半是模块总开关未启用）：RemotePreferences "
+                    +"主通道尚未同步，目标进程只能靠 Provider 兜底读文件，"
+                    +"可能读不到。请先在 LSPosed 启用「APK AI 工坊」模块，"
+                    +"再回插件中心点「重试同步」，然后重启目标看日志。";
+            else if("partial".equals(verdict))
+                pluginSyncWarning="配置已落盘到文件，但 RemotePreferences "
+                    +"同步失败（已重试 3 次并回读校验）：目标进程可能读旧"
+                    +"配置（已关闭插件可能复活/已打开可能不生效）。"
+                    +"请点「重试同步」，仍失败请重启手机后再试。";
+            else
+                pluginSyncWarning="插件配置落盘校验失败，未宣称已保存，"
+                    +"请重试保存。";
+            return verdict;
+        }
+        /** 写文件并回读校验（逐字一致才算落盘），失败重试一次。 */
+        private boolean writePluginConfigVerified(String text){
+            for(int i=0;i<2;i++){
+                try{
+                    writeBytesAtomic(PluginConfigProvider.configFile(
+                            MainActivity.this),text.getBytes("UTF-8"));
+                    String back=PluginConfigProvider.readConfigForHook(
+                            MainActivity.this);
+                    if(text.equals(back))return true;
+                }catch(Exception e){ /* 重试 */ }
+            }
+            return false;
+        }
+        /** 首次无配置：默认探针真正落盘（带序号盖过旧配置）。 */
         private String firstPersistPluginConfig()throws Exception{
             java.io.File f=PluginConfigProvider.configFile(MainActivity.this);
             String raw=PluginConfigProvider.readConfigForHook(MainActivity.this);
             if(raw!=null||f.isFile())return null;
-            String first=PluginConfig.firstPersistText(null,readPluginPrefs());
-            writeBytesAtomic(f,first.getBytes("UTF-8"));
-            pluginSyncWarning=syncPluginPrefs(first)?"":
-                "默认探针已写文件，但 SharedPreferences 同步失败："
-                +"目标进程可能读不到探针配置，请点一次开关重试保存，"
-                +"再重启目标看 BRIDGE_OK 日志，不要只看已打开状态。";
+            long seq=PluginConfig.nextSeq(readPluginPrefs(),
+                    readRemotePluginPrefs());
+            String first=PluginConfig.withSeq(
+                    PluginConfig.defaultText(),seq);
+            boolean fileOk=writePluginConfigVerified(first);
+            syncPluginChannels(first,fileOk);
             return first;
         }
-        /** 打开列表时按序号修复双通道并返回生效文本（与注入端
-         *  chooseConfig 取新一致）；修复失败写 pluginSyncWarning
-         *  明示，绝不拿旧文件覆盖较新 prefs。 */
+        /** 打开列表时按序号修复各通道并返回生效文本。 */
         private String reconcilePluginChannels(String fileText)
                 throws Exception{
-            pluginSyncWarning="";
-            String prefs=readPluginPrefs();
-            int act=PluginConfig.reconcileAction(prefs,fileText);
-            if(act==2){
-                try{
-                    writeBytesAtomic(PluginConfigProvider.configFile(
-                            MainActivity.this),prefs.getBytes("UTF-8"));
-                }catch(Exception e){
-                    pluginSyncWarning="插件配置 prefs 序号较新、已按 "
-                        +"prefs 显示，但写回文件失败（"+e.getMessage()
-                        +"）：Provider 通道可能读旧配置，请重试保存。";
-                }
-                return prefs;
+            if(fileText==null){pluginSyncState="unknown";
+                pluginSyncWarning="";return null;}
+            String remote=readRemotePluginPrefs();
+            String local=readPluginPrefs();
+            String best=fileText;
+            if(remote!=null&&PluginConfig.seqOf(remote)
+                    >PluginConfig.seqOf(best))best=remote;
+            if(local!=null&&PluginConfig.seqOf(local)
+                    >PluginConfig.seqOf(best))best=local;
+            boolean fileOk=best.equals(fileText)
+                    ||writePluginConfigVerified(best);
+            if(!fileOk){
+                pluginSyncState="failed";
+                pluginSyncWarning="插件配置序号较新的一份写回文件失败，"
+                    +"Provider 通道可能读旧配置，请点「重试同步」。";
+                return best;
             }
-            if(act==1&&!syncPluginPrefs(fileText))
-                pluginSyncWarning="插件配置已在文件里，但 "
-                    +"SharedPreferences 同步失败：目标进程可能读旧配置"
-                    +"（已关闭插件可能复活/已打开可能不生效），"
-                    +"请点一次开关重试保存，再重启目标看日志。";
-            return fileText;
+            boolean connected=xposedService!=null;
+            boolean remoteOk=best.equals(remote);
+            boolean localOk=best.equals(local);
+            if(remoteOk&&localOk){
+                pluginSyncState=connected?"ok":"file_only";
+                pluginSyncWarning=connected?""
+                    :"配置已落盘，但 LSPosed service 未连接（模块总开关"
+                    +"可能未启用）：RemotePreferences 主通道未确认，"
+                    +"请启用模块后点「重试同步」。";
+            }else{
+                syncPluginChannels(best,true);
+            }
+            return best;
         }
         @JavascriptInterface
         public String lsposedPluginList(){
             try{
-                // 首次无配置落盘默认探针；已有配置按序号修复双通道
                 String first=firstPersistPluginConfig();
                 if(first!=null)return first;
                 return reconcilePluginChannels(
@@ -4606,13 +4725,7 @@ public class MainActivity extends Activity {
             }
             catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
-        /**
-         * 带 saved 标记的插件列表：JSON {"saved":bool,"text":"..."}。
-         * saved=false 表示从未保存、text 只是默认探针展示（未落盘、
-         * 未生效），前端据此明示，不再靠同 id 启发式猜；用户真保存
-         * 了仅一个同 id 全作用域探针时 saved=true，不误标。配置
-         * 文件损坏/过大仍回 ERROR，不拿默认探针冒充。
-         */
+        /** 带 saved+同步状态的插件列表 JSON。 */
         @JavascriptInterface
         public String lsposedPluginListEx(){
             try{
@@ -4623,9 +4736,6 @@ public class MainActivity extends Activity {
                     text=reconcilePluginChannels(
                         PluginConfigProvider.readConfig(MainActivity.this));
                 }else{
-                    // v3.8.1 首次打开插件中心即落盘默认探针，
-                    // saved 回 true 与实际生效一致（不再展示假打开）；
-                    // 落盘竞态下文件刚出现则按已保存重读，不回空 text
                     text=firstPersistPluginConfig();
                     if(text==null)text=reconcilePluginChannels(
                         PluginConfigProvider.readConfig(MainActivity.this));
@@ -4635,36 +4745,65 @@ public class MainActivity extends Activity {
                 o.put("saved",saved);
                 o.put("text",text);
                 o.put("warning",pluginSyncWarning);
+                o.put("syncState",pluginSyncState);
+                o.put("serviceConnected",xposedService!=null);
+                o.put("fileSeq",PluginConfig.seqOf(
+                        PluginConfigProvider.readConfigForHook(
+                                MainActivity.this)));
+                o.put("remoteSeq",PluginConfig.seqOf(
+                        readRemotePluginPrefs()));
+                o.put("localSeq",PluginConfig.seqOf(readPluginPrefs()));
                 return o.toString();
             }
             catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
+        /** 手动重试同步：重新同步各通道并回读校验。 */
+        @JavascriptInterface
+        public String lsposedPluginSyncRetry(){
+            try{
+                String text=reconcilePluginChannels(
+                        PluginConfigProvider.readConfig(MainActivity.this));
+                if(text==null)
+                    return "ERROR: 还没有插件配置，先新建/保存一次插件";
+                boolean fileOk=writePluginConfigVerified(text);
+                String verdict=syncPluginChannels(text,fileOk);
+                if("ok".equals(verdict))
+                    return "OK 同步成功：配置已写入 RemotePreferences "
+                        +"并回读校验一致（seq="+PluginConfig.seqOf(text)
+                        +"）。重启目标应用后看 BRIDGE_OK/屏幕提示确认注入。";
+                if("file_only".equals(verdict)
+                        ||"partial".equals(verdict))
+                    return "PARTIAL "+pluginSyncWarning;
+                return "ERROR: "+pluginSyncWarning;
+            }catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
         @JavascriptInterface
         public String lsposedPluginSave(String text){
             try{
                 java.util.List<PluginConfig.Plugin> list=PluginConfig.parse(text);
-                // 空列表合法：删掉最后一个插件后保存为空配置（fail-closed，无探针生效）
                 for(PluginConfig.Plugin pl:list){
                     if(!pl.target.isEmpty()&&!isValidPkg(pl.target))
                         return "ERROR: 目标包名不合法: "+pl.target;
                 }
-                long seq=PluginConfig.nextSeq(
+                long seq=Math.max(PluginConfig.nextSeq(
                         PluginConfigProvider.readConfigForHook(
                                 MainActivity.this),
-                        readPluginPrefs());
+                        readPluginPrefs()),
+                        PluginConfig.seqOf(readRemotePluginPrefs())+1);
                 String serialized=PluginConfig.withSeq(
                         PluginConfig.serialize(list),seq);
-                writeBytesAtomic(PluginConfigProvider.configFile(MainActivity.this),
-                        serialized.getBytes("UTF-8"));
-                boolean prefsOk=syncPluginPrefs(serialized);
-                if(!prefsOk)
-                    // PARTIAL 前缀明示：文件已写但 prefs 同步失败，
-                    // 目标进程可能读旧配置（已禁用插件可能复活），
-                    // 不得宣称已生效；前端 lpSaveVerdict 兼容此格式。
-                    return "PARTIAL 已保存 "+list.size()+" 个插件到文件，但 "
-                            +"SharedPreferences 同步失败：目标进程可能读旧配置"
-                            +"（已禁用插件可能复活），请重试保存。";
-                return "OK 已保存 "+list.size()+" 个插件。重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。";
+                boolean fileOk=writePluginConfigVerified(serialized);
+                String verdict=syncPluginChannels(serialized,fileOk);
+                if("failed".equals(verdict))
+                    return "ERROR: 插件配置落盘校验失败，未保存，"
+                        +"请重试（旧配置未被宣称覆盖）。";
+                if("partial".equals(verdict)||"file_only".equals(verdict))
+                    return "PARTIAL 已保存 "+list.size()+" 个插件到文件"
+                        +"（seq="+seq+"，落盘回读校验通过），但 "
+                        +pluginSyncWarning;
+                return "OK 已保存 "+list.size()+" 个插件（seq="+seq
+                    +"，RemotePreferences 同步并回读校验通过）。"
+                    +"重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。";
             }catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
 
