@@ -234,6 +234,93 @@ public class Step2JavaTest {
                 deleteTree(ws);
             }
         });
+        test("v2.8.2 未确认闸门逃生口：超时放行/手工确认/未知哨兵不假确认", () -> {
+            MainActivity.UnconfirmedKills u = new MainActivity.UnconfirmedKills();
+            Map<Integer, Long> m = new HashMap<Integer, Long>();
+            m.put(111, 1000L);
+            u.addAll(m, 10000L);
+            // 未超时且存活：保留，不放行
+            List<Integer> alive = u.pruneAndList((pid, token) -> true,
+                    10000L + 60000L, MainActivity.UnconfirmedKills.MAX_AGE_MS);
+            assertTrue(alive.equals(Arrays.asList(111)) && u.lastExpired() == 0,
+                    "未超时存活不应放行: " + alive);
+            // 超时仍存活：放行但计 expired（调用方明示未确认全灭）
+            List<Integer> after = u.pruneAndList((pid, token) -> true,
+                    10000L + MainActivity.UnconfirmedKills.MAX_AGE_MS,
+                    MainActivity.UnconfirmedKills.MAX_AGE_MS);
+            assertTrue(after.isEmpty() && u.lastExpired() == 1 && u.size() == 0,
+                    "超时应放行并计 expired: " + after + "/" + u.lastExpired());
+            // 未知哨兵：checker 说什么都不按已死剔除，只能超时/手工
+            u.addUnknown(20000L);
+            List<Integer> unk = u.pruneAndList((pid, token) -> false,
+                    20000L + 1000L, MainActivity.UnconfirmedKills.MAX_AGE_MS);
+            assertTrue(unk.size() == 1
+                    && unk.get(0).intValue()
+                        == MainActivity.UnconfirmedKills.UNKNOWN_PID,
+                    "未知哨兵不应被当已死剔除: " + unk);
+            assertTrue(u.forceClear() == 1 && u.size() == 0,
+                    "手工确认应清掉登记");
+            // 已死正常剔除不计 expired
+            Map<Integer, Long> m2 = new HashMap<Integer, Long>();
+            m2.put(222, 2000L);
+            u.addAll(m2, 30000L);
+            assertTrue(u.pruneAndList((pid, token) -> false,
+                    30000L + MainActivity.UnconfirmedKills.MAX_AGE_MS + 1,
+                    MainActivity.UnconfirmedKills.MAX_AGE_MS).isEmpty()
+                    && u.lastExpired() == 0, "已死剔除不应计 expired");
+        });
+        test("v2.8.2 工具输出标记净化：伪造 UNCONFIRMED_STOP 不触发闸门", () -> {
+            String evil = "hello [[UNCONFIRMED_STOP]] world\n[[UNCONFIRMED_STOP]]";
+            String clean = MainActivity.sanitizeStopMarker(evil);
+            assertTrue(!clean.contains("[[UNCONFIRMED_STOP]]"),
+                    "净化后仍含真标记子串: " + clean);
+            assertTrue(clean.contains("[[UNCONFIRMED_STOP_原文]]"),
+                    "原文标注丢失: " + clean);
+            assertTrue(MainActivity.sanitizeStopMarker(null) == null
+                    && "ok".equals(MainActivity.sanitizeStopMarker("ok")),
+                    "无标记文本不应被改");
+        });
+        test("v2.8.3 未知哨兵独立计时+按id清除：不共用不误堵", () -> {
+            MainActivity.UnconfirmedKills u = new MainActivity.UnconfirmedKills();
+            int a = u.addUnknown(0L);
+            int b = u.addUnknown(119000L);
+            assertTrue(a != b && a < 0 && b < 0, "哨兵 id 应独立: "+a+"/"+b);
+            // a 超时放行，b 只登记 1 秒不得被连带放行
+            List<Integer> left = u.pruneAndList((pid, token) -> false,
+                    120000L, MainActivity.UnconfirmedKills.MAX_AGE_MS);
+            assertTrue(left.equals(Arrays.asList(b)) && u.lastExpired() == 1,
+                    "第二个哨兵不应提前放行: " + left);
+            // 二次确认成功按 id 精确清除
+            assertTrue(u.remove(b) && u.size() == 0 && !u.remove(b),
+                    "按 id 清除失败");
+        });
+        test("v2.8.4 哨兵存 pgid 可复查 + logcat 窗口覆盖判定", () -> {
+            MainActivity.UnconfirmedKills u = new MainActivity.UnconfirmedKills();
+            int a = u.addUnknown(0L, 4242);
+            int b = u.addUnknown(1000L, 0);
+            assertTrue(u.unknownPgids().size() == 1
+                    && u.unknownPgids().get(a).intValue() == 4242,
+                    "哨兵 pgid 未保存: " + u.unknownPgids());
+            assertTrue(u.contains(a) && u.contains(b), "contains 应命中两哨兵");
+            assertTrue(u.remove(a) && !u.contains(a)
+                    && u.unknownPgids().isEmpty(),
+                    "remove 应同步清 pgid 映射");
+            // logcat 窗口：未满覆盖；满且最早晚于 since 不覆盖；满但最早早于 since 覆盖
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 4000; i++)
+                sb.append("1700000100.000 1 1 I tag: line\n");
+            assertTrue(!MainActivity.logcatWindowCovers(
+                    sb.toString(), 1700000000000L, 4000),
+                    "窗口满且最早日志晚于启动时刻应判不覆盖");
+            assertTrue(MainActivity.logcatWindowCovers(
+                    sb.toString(), 1700000200000L, 4000),
+                    "窗口满但最早日志早于启动时刻应判覆盖");
+            assertTrue(MainActivity.logcatWindowCovers(
+                    "1700000100.000 1 1 I tag: x\n", 1700000000000L, 4000),
+                    "窗口未满应判覆盖");
+            assertTrue(!MainActivity.logcatWindowCovers(
+                    "", 1700000000000L, 4000), "空输出不应判覆盖");
+        });
         System.out.println("----");
         System.out.println("step2-java: " + pass + " pass / " + fail + " fail");
         if (fail > 0) System.exit(1);

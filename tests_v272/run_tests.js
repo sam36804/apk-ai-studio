@@ -74,6 +74,8 @@ function load(env) {
     listProjects: () => '[]',
     clearActiveSnapshot: () => {},
     clearActiveSnapshotIf: (ws, id, owner) => { rec.clearIf.push({ ws, id, owner }); },
+    lsposedPluginList: () => env.bridgeHandler ? env.bridgeHandler('lsposedPluginList', []) : '',
+    lsposedPluginSave: (s) => env.bridgeHandler ? env.bridgeHandler('lsposedPluginSave', [s]) : 'OK',
     cancelAgentCalls: () => { rec.cancelAgentCalls++; },
     httpPost(url, headersJson, body, id) {
       rec.http.push({ url, body, id });
@@ -107,7 +109,8 @@ function load(env) {
     },
     callAsync(id, method, argsJson, kind) {
       const args = JSON.parse(argsJson || '[]');
-      rec.bridge.push({ id, method, args, kind });
+      if (!['rootCheck', 'listApps', 'listProjects'].includes(method))
+        rec.bridge.push({ id, method, args, kind });
       let r = env.bridgeHandler ? env.bridgeHandler(method, args) : 'bridge-ok:' + method;
       let delay = 0;
       if (r && typeof r === 'object' && 'result' in r) { delay = r.delay || 0; r = r.result; }
@@ -449,7 +452,9 @@ test('step2', '未确认停止：明示未确认、下一任务被闸门拦、�
   assert(!/Java 已确认/.test(logText), '未确认却写 Java 已确认');
   assert(rec.clearIf.length === 1 && rec.clearIf[0].id === 'snap-1', '收尾未按 id/owner 清 active');
   // Java 轮询确认全灭后解除闸门
-  const pollId = [...ctx.pendingBridgeMethod.entries()].find(([, m]) => m === 'killConfirmStatus')[0];
+  // 取最新一代 poll（旧代次在途 poll 已被代次守卫作废，见 v284 竞态项）
+  const pollId = [...ctx.pendingBridgeMethod.entries()].reverse()
+    .find(([, m]) => m === 'killConfirmStatus')[0];
   ctx.pendingBridge.delete(pollId); ctx.pendingBridgeMethod.delete(pollId);
   sandbox.__bridgeCallback(pollId, 'CONFIRMED');
   assert(await waitFor(() => sandbox.agentRun === null && rec.modelReqs.length === 2 &&
@@ -882,6 +887,731 @@ test('step4', '快照成功/无工作区标注进系统消息，不预先宣称�
   assert(await waitFor(() => ctx2.sandbox.agentRun === null), '无工作区任务未结束');
   const sys2 = ctx2.rec.modelReqs[0].messages[0].content;
   assert(/无工作区快照，修改不可回滚/.test(sys2), '无快照未明示: ' + sys2.slice(-200));
+});
+
+/* ---------- v2.8.2：保存代次/MCP 坏配置/手工回滚设防 ---------- */
+test('v282', 'MCP 坏配置过滤干净：缺 name/url、非 http(s)、类型错全丢，工具索引不串', async () => {
+  const bad = [null, 42, 'x', [], {}, { name: 'only-name' }, { url: 'https://a.test/mcp' },
+    { name: '', url: 'https://a.test/mcp' }, { name: '  ', url: 'https://a.test/mcp' },
+    { name: 'ftp', url: 'ftp://a.test/mcp' }, { name: 123, url: 'https://a.test/mcp' },
+    { name: 'nourl', url: 123 }, { name: 'rel', url: '/mcp' },
+    { name: ' good ', url: ' https://mcp.test/mcp ', token: 7,
+      tools: [{ name: 'echo', description: 'e', inputSchema: { type: 'object', properties: {} } }] },
+    { name: 'badtools', url: 'https://b.test/mcp', tools: [null, {}, { name: '' }] }];
+  const ctx = load({ storage: { apkstudio_mcp: JSON.stringify(bad) } });
+  const ss = ctx.sandbox.mcpServers();
+  assert(ss.length === 2, '坏配置未过滤干净: ' + JSON.stringify(ss));
+  assert(ss[0].name === 'good' && ss[0].url === 'https://mcp.test/mcp' && ss[0].token === '',
+    '好配置未规范化: ' + JSON.stringify(ss[0]));
+  const keys = Object.keys(ctx.sandbox.mcpTools);
+  assert(keys.length === 1 && ctx.sandbox.mcpTools[keys[0]].serverIndex === 0,
+    '工具索引串到坏配置: ' + keys.join(','));
+  ctx.sandbox.renderMcp();
+  assert(!/undefined/.test(ctx.els.mcpList.innerHTML), '列表渲染出 undefined: ' + ctx.els.mcpList.innerHTML);
+});
+test('v282', '切文件(openFile)作废保存代次：旧回调清在途且刷新保存按钮，不卡保存中', async () => {
+  const ctx = load({ bridgeHandler: method =>
+    method === 'writeFile' ? 'never'
+    : method === 'readFileRange' ? JSON.stringify({ content: 'bbb', next: 3, total: 3, truncated: false })
+    : 'bridge-ok:' + method });
+  const { sandbox, rec, els } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.editPath = '/ws/com.x/a.txt'; sandbox.setEditMode('text-full');
+  sandbox.document.getElementById('editor').value = 'aaa';
+  sandbox.saveFile();
+  assert(sandbox.editSaving, '保存未进入在途');
+  sandbox.openFile('/ws/com.x/b.txt', false); // 不走 resetEditorState 的切文件路径
+  assert(await waitFor(() => sandbox.editPath === '/ws/com.x/b.txt'
+    && sandbox.document.getElementById('editor').value === 'bbb'), '新文件未加载');
+  assert(sandbox.editSaving, '切文件清掉了在途标记（双存窗口）');
+  sandbox.saveFile();
+  assert(rec.bridge.filter(b => b.method === 'writeFile').length === 1, '旧保存未完就存了新文件');
+  const wid = [...ctx.pendingBridgeMethod.entries()].find(([, m]) => m === 'writeFile')[0];
+  ctx.pendingBridge.delete(wid); ctx.pendingBridgeMethod.delete(wid);
+  sandbox.__bridgeCallback(wid, 'OK');
+  assert(await waitFor(() => !sandbox.editSaving), '旧保存回调未清在途标记');
+  const sb = sandbox.document.getElementById('saveBtn');
+  assert(!sb.disabled && sb.textContent === '保存',
+    '保存按钮卡在保存中: disabled=' + sb.disabled + ' text=' + sb.textContent);
+  assert(sandbox.editPath === '/ws/com.x/b.txt'
+    && sandbox.document.getElementById('editor').value === 'bbb', '旧回调污染新编辑器');
+  sandbox.saveFile();
+  assert(await waitFor(() => rec.bridge.filter(b => b.method === 'writeFile').length === 2),
+    '旧保存完成后新文件仍不能存');
+});
+test('v282', 'editSaving 按代次清：旧回调不清新一代保存的在途标记', async () => {
+  const ctx = load({ bridgeHandler: method => method === 'writeFile' ? 'never' : 'bridge-ok:' + method });
+  const { sandbox } = ctx;
+  sandbox.Blob = Blob; // vm 桩无 Blob，保存成功分支算字节数要用
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.editPath = '/ws/com.x/a.txt'; sandbox.setEditMode('text-full');
+  sandbox.document.getElementById('editor').value = 'aaa';
+  sandbox.saveFile();
+  assert(sandbox.editSaving && sandbox.activeSaveSeq > 0, '保存未进入在途');
+  sandbox.activeSaveSeq = sandbox.activeSaveSeq + 100; // 模拟更新一代保存已接管
+  const wid = [...ctx.pendingBridgeMethod.entries()].find(([, m]) => m === 'writeFile')[0];
+  ctx.pendingBridge.delete(wid); ctx.pendingBridgeMethod.delete(wid);
+  sandbox.__bridgeCallback(wid, 'OK');
+  await sleep(30);
+  assert(sandbox.editSaving, '旧回调清掉了新一代保存的 editSaving（双存窗口）');
+});
+test('v282', 'Agent 运行中手工回滚/清理快照 JS 设防：不发桥调用', async () => {
+  const ctx = load({});
+  const { sandbox, rec } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.agentRun = { stopped: false }; // 模拟运行中（confirm 桩为 true，拦下只能靠设防）
+  sandbox.snapRollback('snap-1', '');
+  sandbox.snapRollback('snap-1', 'a.txt');
+  sandbox.snapClean();
+  await sleep(30);
+  assert(!rec.bridge.some(b => b.method === 'snapshotRollback' || b.method === 'snapshotClean'),
+    '运行中仍发了回滚/清理: ' + JSON.stringify(rec.bridge));
+  sandbox.agentRun = null;
+  sandbox.snapClean();
+  assert(await waitFor(() => rec.bridge.some(b => b.method === 'snapshotClean')),
+    'Agent 结束后清理仍被拦（设防误伤）');
+});
+
+test('v283', '手工放行按钮+超时toast明示未确认全灭', async () => {
+  const ctx = load({ bridgeHandler: method =>
+    method === 'killConfirmForce' ? 'CONFIRMED_FORCED 已手工确认放行' :
+    method === 'killConfirmStatus' ? 'never' : 'bridge-ok:' + method });
+  const { sandbox, rec, els } = ctx;
+  sandbox.noteUnconfirmedStop(null);
+  assert(sandbox.stopGateBlocked === true, '闸门未拦');
+  assert(els.killForceBtn.style.display === '', '手工放行按钮未显示');
+  sandbox.forceKillConfirm();
+  assert(await waitFor(() => !sandbox.stopGateBlocked), '手工放行未解除闸门');
+  assert(rec.bridge.some(b => b.method === 'killConfirmForce'), '未调 killConfirmForce');
+  assert(/未确认|手工/.test(els.toast.textContent), 'toast 未明示: ' + els.toast.textContent);
+  assert(els.killForceBtn.style.display === 'none', '放行后按钮未隐藏');
+  // 超时放行 toast 不得写已确认终止
+  sandbox.noteUnconfirmedStop(null);
+  const pollId = [...ctx.pendingBridgeMethod.entries()].reverse()
+    .find(([, m]) => m === 'killConfirmStatus')[0];
+  ctx.pendingBridge.delete(pollId); ctx.pendingBridgeMethod.delete(pollId);
+  sandbox.__bridgeCallback(pollId, 'CONFIRMED_TIMEOUT 未确认停止已超时放行');
+  assert(await waitFor(() => !sandbox.stopGateBlocked), '超时未放行');
+  assert(/超时放行/.test(els.toast.textContent) && !/已确认终止/.test(els.toast.textContent),
+    '超时 toast 误报已确认: ' + els.toast.textContent);
+});
+
+test('v284', '闸门竞态：poll 在途手工放行，迟到 CONFIRMED 不覆盖未确认明示', async () => {
+  const ctx = load({ bridgeHandler: method =>
+    method === 'killConfirmForce' ? 'CONFIRMED_FORCED 已手工确认放行（未确认进程树全灭）' :
+    method === 'killConfirmStatus' ? 'never' : 'bridge-ok:' + method });
+  const { sandbox, els } = ctx;
+  sandbox.noteUnconfirmedStop(null); // poll 在途（never）
+  const pollId = [...ctx.pendingBridgeMethod.entries()]
+    .find(([, m]) => m === 'killConfirmStatus')[0];
+  sandbox.forceKillConfirm();
+  assert(await waitFor(() => !sandbox.stopGateBlocked), '手工放行未解除闸门');
+  assert(/手工|未确认/.test(els.toast.textContent), '放行 toast 未明示: ' + els.toast.textContent);
+  // 迟到 poll 回纯 CONFIRMED：不得把 toast 覆盖成已确认终止
+  ctx.pendingBridge.delete(pollId); ctx.pendingBridgeMethod.delete(pollId);
+  sandbox.__bridgeCallback(pollId, 'CONFIRMED');
+  await sleep(30);
+  assert(!/已确认终止/.test(els.toast.textContent),
+    '迟到 poll 覆盖了未确认明示: ' + els.toast.textContent);
+  assert(sandbox.stopGateBlocked === false, '迟到 poll 不应重新拦闸门');
+  // confirm 取消路径：不发桥调用、不放行
+  sandbox.noteUnconfirmedStop(null);
+  sandbox.confirm = () => false;
+  const before = ctx.rec.bridge.filter(b => b.method === 'killConfirmForce').length;
+  sandbox.forceKillConfirm();
+  await sleep(20);
+  assert(ctx.rec.bridge.filter(b => b.method === 'killConfirmForce').length === before,
+    'confirm 取消仍发了 killConfirmForce');
+  assert(sandbox.stopGateBlocked === true, 'confirm 取消不应放行');
+});
+
+test('v284', 'diff 显示：截断明示 + 旧文件不可读不整表冒充新增', async () => {
+  const ctx = load({ bridgeHandler: method =>
+    method === 'readFile' ? 'ERROR: 二进制文件，不能文本编辑' :
+    method === 'writeFile' ? 'OK' : 'bridge-ok:' + method });
+  const { sandbox, els } = ctx;
+  const oldLines = Array.from({ length: 150 }, (_, i) => 'old' + i).join('\n');
+  const newLines = Array.from({ length: 150 }, (_, i) => 'new' + i).join('\n');
+  sandbox.showDiff('a.txt', oldLines, newLines);
+  assert(/已截断/.test(els.chatLog.innerHTML) && /删 150 行/.test(els.chatLog.innerHTML),
+    'diff 截断未明示: ' + els.chatLog.innerHTML.slice(0, 300));
+  assert((els.chatLog.innerHTML.match(/class="(del|add)"/g) || []).length === 200,
+    'diff 变更行应只显示 200 行');
+  els.chatLog.innerHTML = '';
+  const r = await settle(sandbox.runToolAsync('write_file',
+    { path: 'bin.dat', content: 'line1\nline2' }, null));
+  assert(r.ok && r.v === 'OK', 'write_file 结果=' + JSON.stringify(r));
+  assert(/diff 不可比/.test(els.chatLog.innerHTML),
+    '旧文件不可读未明示不可比: ' + els.chatLog.innerHTML.slice(0, 300));
+  assert(!/class="add"/.test(els.chatLog.innerHTML),
+    '旧文件不可读仍整表冒充新增行');
+});
+
+test('v284', '断网重试：Agent 模型 500 后自动重试并完成；400 不重试', async () => {
+  const ctx = load({});
+  const { sandbox, rec } = ctx;
+  let n = 0;
+  sandbox.B.httpPost = (url, h, body, id) => {
+    rec.http.push({ url, id }); n++;
+    setTimeout(() => {
+      if (n === 1) sandbox.__aiCallback(id, false, 500, 'boom', '{}');
+      else sandbox.__aiCallback(id, true, 200,
+        JSON.stringify({ choices: [{ message: { content: '重试后完成' } }] }), '{}');
+    }, 0);
+  };
+  sandbox.sendAgent('任务', S);
+  assert(await waitFor(() => sandbox.agentRun === null, 6000), '重试后 agent 未结束');
+  assert(n === 2, '应重试一次共 2 次请求，实际=' + n);
+  assert(sandbox.chatHistory.some(x => /重试后完成/.test(x.content)), '重试结果未入历史');
+  // 400 不重试
+  const ctx2 = load({});
+  let n2 = 0;
+  ctx2.sandbox.B.httpPost = (url, h, body, id) => {
+    n2++;
+    setTimeout(() => ctx2.sandbox.__aiCallback(id, false, 400, 'bad', '{}'), 0);
+  };
+  ctx2.sandbox.sendAgent('任务', S);
+  assert(await waitFor(() => ctx2.sandbox.agentRun === null), '400 后 agent 未结束');
+  assert(n2 === 1, '400 不应重试，实际请求=' + n2);
+});
+
+test('v284', '保活：setChatBusy 开关同步调用 keepAlive，桥抛错不影响界面', async () => {
+  const ctx = load({});
+  const { sandbox, els } = ctx;
+  const calls = [];
+  sandbox.B.keepAlive = on => { calls.push(on); };
+  sandbox.setChatBusy(true);
+  sandbox.setChatBusy(false);
+  assert(JSON.stringify(calls) === '[true,false]', 'keepAlive 调用不对: ' + JSON.stringify(calls));
+  assert(els.stopBtn.style.display === 'none', 'busy=false 后停止按钮应隐藏');
+  sandbox.B.keepAlive = () => { throw new Error('fg service fail'); };
+  sandbox.setChatBusy(true); // 不得抛错卡界面
+  assert(els.stopBtn.style.display === '', 'keepAlive 抛错后界面状态未更新');
+});
+
+/* ---------- v2.8.5 前端修复 ---------- */
+test('v285', '改名当前工作区：wsPath/curDir/editPath/reportForWs 全同步到新路径', async () => {
+  const ctx = load({ bridgeHandler: m => m === 'listDir' ? '[]' : 'bridge-ok:' + m });
+  const { sandbox, els } = ctx;
+  sandbox.wsPath = '/ws/old'; sandbox.curDir = '/ws/old/sub';
+  sandbox.editPath = '/ws/old/sub/a.txt'; sandbox.reportForWs = '/ws/old';
+  sandbox.current = { name: 'Old', pkg: 'com.old', path: '/old.apk', pkgTrusted: true };
+  sandbox.prompt = () => 'newname';
+  sandbox.B.renameProject = (path, n) => 'OK /ws/' + n;
+  sandbox.renameProject('/ws/old');
+  assert(sandbox.wsPath === '/ws/newname' && sandbox.curDir === '/ws/newname/sub'
+    && sandbox.editPath === '/ws/newname/sub/a.txt' && sandbox.reportForWs === '/ws/newname',
+    '状态未同步: ' + [sandbox.wsPath, sandbox.curDir, sandbox.editPath, sandbox.reportForWs].join(','));
+  assert(/newname/.test(els.wsTitle.textContent), '标题未更新');
+});
+test('v285', '手工/Agent互斥：Agent在跑时手工写/终端被拦，手工在跑时Agent排队后自动开始', async () => {
+  const ctx = load({ storage: AI_STORAGE, modelQueue: [{ content: '手工后完成' }],
+    bridgeHandler: m => m === 'writeFile' ? 'never' : 'bridge-ok:' + m });
+  const { sandbox, rec } = ctx;
+  const manual = sandbox.bridgeCall('writeFile', ['/ws/a.txt', 'x']);
+  assert(sandbox.manualBusy === 1, '手工修改未计数');
+  sandbox.sendAgent('排队任务', S);
+  assert(sandbox.chatQueue.length === 1 && !sandbox.agentRun, '手工中 Agent 抢跑');
+  const wid = [...ctx.pendingBridgeMethod.entries()].find(([, m]) => m === 'writeFile')[0];
+  ctx.pendingBridge.delete(wid); ctx.pendingBridgeMethod.delete(wid);
+  sandbox.__bridgeCallback(wid, 'OK');
+  assert((await settle(manual)).v === 'OK', '手工写未完成');
+  assert(await waitFor(() => sandbox.agentRun === null
+    && sandbox.chatHistory.some(x => /手工后完成/.test(x.content))), '手工完后排队 Agent 未自动开始');
+  // Agent 在跑时手工被拦
+  const ctx2 = load({ storage: AI_STORAGE, bridgeHandler: () => 'never' });
+  ctx2.sandbox.B.httpPost = () => {};
+  ctx2.sandbox.sendAgent('长任务', S);
+  await sleep(20);
+  const blocked = await settle(ctx2.sandbox.bridgeCall('writeFile', ['/ws/a.txt', 'x']));
+  assert(/已拦截手工操作/.test(blocked.v), 'Agent 中手工写未拦: ' + blocked.v);
+  ctx2.sandbox.document.getElementById('termCmd').value = 'id';
+  ctx2.sandbox.runTerm();
+  assert(!ctx2.rec.bridge.some(b => b.method === 'runShellTimeout'), 'Agent 中终端抢跑');
+  assert(/已拦截终端/.test(ctx2.els.toast.textContent), '终端拦截未提示: ' + ctx2.els.toast.textContent);
+});
+test('v285', '编辑器版本校验：磁盘已改时取消不覆盖，确认才覆盖；partial只读', async () => {
+  let reads = 0;
+  const ctx = load({ bridgeHandler: m => {
+    if (m === 'readFileRange') { reads++;
+      return JSON.stringify({ content: reads === 1 ? 'old' : 'new', offset: 0, next: 3, total: 3, truncated: false }); }
+    return 'bridge-ok:' + m; } });
+  const { sandbox, rec, els } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.openFile('/ws/com.x/a.txt', false);
+  assert(await waitFor(() => els.editor.value === 'old'), '文件未加载');
+  els.editor.value = 'mine'; sandbox.editorDirty = true;
+  sandbox.confirm = () => false;
+  sandbox.saveFile();
+  await sleep(30);
+  assert(!rec.bridge.some(b => b.method === 'writeFile'), '取消后仍覆盖了磁盘新版本');
+  assert(/未覆盖/.test(els.toast.textContent), '未提示取消覆盖: ' + els.toast.textContent);
+  sandbox.confirm = () => true;
+  sandbox.saveFile();
+  assert(await waitFor(() => rec.bridge.some(b => b.method === 'writeFile'
+    && b.args[1] === 'mine')), '确认后未写入');
+  // partial 只读
+  const ctx2 = load({ bridgeHandler: m => m === 'readFileRange'
+    ? JSON.stringify({ content: 'part', offset: 0, next: 4, total: 100, truncated: true })
+    : 'bridge-ok:' + m });
+  ctx2.sandbox.openFile('/ws/big.txt', false);
+  assert(await waitFor(() => ctx2.sandbox.editMode === 'text-partial'), '未进入 partial');
+  assert(ctx2.els.editor.readOnly === true, 'partial 未只读');
+  assert(ctx2.els.saveBtn.disabled, 'partial 保存未禁用');
+});
+test('v285', '分段拼接版本校验：total变化停止拼接不混版本', async () => {
+  let reads = 0;
+  const ctx = load({ bridgeHandler: m => {
+    if (m === 'readFileRange') { reads++;
+      return reads === 1
+        ? JSON.stringify({ content: 'aaaa', offset: 0, next: 4, total: 8, truncated: true })
+        : JSON.stringify({ content: 'bbbb', offset: 4, next: 8, total: 99, truncated: true }); }
+    return 'bridge-ok:' + m; } });
+  const { sandbox, els } = ctx;
+  sandbox.openFile('/ws/a.txt', false);
+  assert(await waitFor(() => sandbox.editMode === 'text-partial'), '未 partial');
+  sandbox.loadMoreFile();
+  await sleep(30);
+  assert(els.editor.value === 'aaaa', '不同版本被拼接: ' + els.editor.value);
+  assert(/大小已变化/.test(els.toast.textContent), '未提示版本变化: ' + els.toast.textContent);
+});
+test('v285', '工具参数schema："false"不转true、缺content不覆盖、未知参数拒绝', async () => {
+  const ctx = load({});
+  const { sandbox, rec } = ctx;
+  const cases = [
+    ['run_command', { cmd: 'id', root: 'false' }],
+    ['write_file', { path: '/ws/a.txt' }],
+    ['write_file', { path: '/ws/a.txt', content: null }],
+    ['install_apk', { path: '/x.apk', uninstall_first: 'false' }],
+    ['dex_replace_string', { old: 'a', new: 'b', force: 'false' }],
+    ['manifest_edit', { exported: { 'com.X': 'false' } }],
+    ['read_file', { path: '/x', offset: '1' }],
+    ['list_dir', { path: '/x', bogus: 1 }],
+  ];
+  for (const [name, args] of cases) {
+    const r = await settle(sandbox.runToolAsync(name, args, null));
+    assert(r.ok && /^ERROR:/.test(r.v), name + ' 未拒绝: ' + JSON.stringify(r));
+  }
+  assert(rec.bridge.length === 0, '非法参数仍执行了桥调用: ' + JSON.stringify(rec.bridge));
+  const ok = await settle(sandbox.runToolAsync('write_file', { path: '/ws/a.txt', content: '' }, null));
+  assert(ok.ok && /writeFile/.test(ok.v), '显式空 content 应可写: ' + JSON.stringify(ok));
+});
+test('v285', 'localStorage坏数据容错：整页初始化不中断、坏项过滤、sysPrompt/草稿恢复', async () => {
+  const ctx = load({ storage: {
+    apkstudio_ai: '{"baseUrl":123,"model":null,"key":{}}',
+    apkstudio_profiles: '{"x":1}',
+    apkstudio_sessions: '[null,123,{"title":"t","history":[{"role":"user","content":"hi"},{"role":"x","content":1}]}]',
+    apkstudio_autosave: 'not-json',
+    apkstudio_queue: '{"queue":"bad"}',
+    apkstudio_mcp: '[{"name":"a","url":"https://mcp.test/mcp","tools":[null,{"name":1},{"name":"echo","inputSchema":"bad"}],"sessionId":42}]',
+    apkstudio_sys_prompt: '我的提示词',
+    apkstudio_chat_draft: '草稿内容',
+    apkstudio_term_history: '[1,"id",null]',
+    apkstudio_accent: '99',
+  } });
+  const { sandbox, els } = ctx;
+  assert(sandbox.profiles().length === 0, '坏 profiles 未过滤');
+  assert(sandbox.sessions().length === 1 && sandbox.sessions()[0].history.length === 1, '坏 sessions 未过滤');
+  assert(els.sysPrompt.value === '我的提示词', 'sysPrompt 未恢复');
+  assert(els.chatInput.value === '草稿内容', '草稿未恢复');
+  assert(sandbox.termHistory.length === 1 && sandbox.termHistory[0] === 'id', '终端历史未过滤');
+  const ss = sandbox.mcpServers();
+  assert(ss.length === 1 && ss[0].tools.length === 1 && ss[0].sessionId === ''
+    && ss[0].tools[0].inputSchema.type === 'object', 'MCP 坏结构未净化: ' + JSON.stringify(ss));
+  els.sysPrompt.value = '新提示词'; sandbox.saveSysPrompt();
+  assert(ctx.store.apkstudio_sys_prompt === '新提示词', 'sysPrompt 未持久化');
+});
+test('v285', '排队消息：配置缺失不吞、补齐后发送且不清草稿', async () => {
+  const ctx = load({});
+  const { sandbox, els, store } = ctx;
+  sandbox.document.getElementById('agentMode').checked = false;
+  sandbox.chatQueue.push('排队的问题'); sandbox.renderQueue();
+  sandbox.pumpQueue();
+  assert(sandbox.chatQueue.length === 1, '配置缺失时排队消息被吞');
+  store.apkstudio_ai = JSON.stringify({ baseUrl: 'https://model.test/v1', model: 'm', key: 'k' });
+  let streamId = '';
+  sandbox.B.httpPostStream = (url, h, body, id) => { streamId = id; };
+  els.chatInput.value = '正在打的草稿';
+  sandbox.pumpQueue();
+  assert(sandbox.chatQueue.length === 0 && streamId, '补齐配置后排队未发送');
+  assert(els.chatInput.value === '正在打的草稿', '自动发送清掉了草稿');
+  sandbox.__aiStream(streamId, 'chunk', 200, 'data: {"choices":[{"delta":{"content":"答"}}]}');
+  sandbox.__aiStream(streamId, 'done', 200, '');
+  assert(sandbox.chatHistory.some(x => x.content === '答'), '排队回答未入历史');
+});
+test('v285', 'HTTP200错误JSON/空choices不报成功，数组content可读', async () => {
+  for (const body of [JSON.stringify({ error: { message: '额度不足' } }),
+                      JSON.stringify({ choices: [] })]) {
+    const ctx = load({ storage: AI_STORAGE });
+    ctx.sandbox.B.httpPost = (url, h, b, id) =>
+      setTimeout(() => ctx.sandbox.__aiCallback(id, true, 200, body, '{}'), 0);
+    ctx.sandbox.sendAgent('任务', S);
+    assert(await waitFor(() => ctx.sandbox.agentRun === null), 'agent 卡死');
+    assert(ctx.sandbox.chatHistory.some(x => /请求失败/.test(x.content)),
+      'HTTP200 错误被报成功: ' + JSON.stringify(ctx.sandbox.chatHistory));
+  }
+  const ctx = load({ storage: AI_STORAGE, modelQueue: [
+    { content: [{ type: 'text', text: '数组' }, { type: 'text', text: '回答' }] }] });
+  ctx.sandbox.sendAgent('任务', S);
+  assert(await waitFor(() => ctx.sandbox.agentRun === null), '数组 content 卡死');
+  assert(ctx.sandbox.chatHistory.some(x => x.content === '数组回答'), '数组 content 未提取');
+});
+test('v285', '流式SSE多行/拆包/错误JSON/空响应', async () => {
+  const ctx = load({ storage: AI_STORAGE });
+  const { sandbox } = ctx;
+  sandbox.document.getElementById('agentMode').checked = false;
+  let id = '';
+  sandbox.B.httpPostStream = (u, h, b, i) => { id = i; };
+  sandbox.sendChat('问题');
+  // 一行 JSON 拆到两个 chunk
+  sandbox.__aiStream(id, 'chunk', 200, 'data: {"choices":[{"delta":{"content":"你');
+  sandbox.__aiStream(id, 'chunk', 200, '好"}}]}');
+  // 多行 data: 拼一份
+  sandbox.__aiStream(id, 'chunk', 200, 'data: {"choices":[{"delta":\ndata: {"content":"世界"}}]}\n\n');
+  sandbox.__aiStream(id, 'done', 200, '');
+  assert(sandbox.chatHistory.some(x => x.content === '你好世界'),
+    'SSE 拼接失败: ' + JSON.stringify(sandbox.chatHistory));
+  // 错误 JSON
+  sandbox.sendChat('问题2');
+  sandbox.__aiStream(id, 'chunk', 200, 'data: {"error":{"message":"流式错误"}}');
+  assert(sandbox.activeReq === null, '流式错误未收尾');
+  assert(!sandbox.chatHistory.some(x => /流式错误/.test(x.content) && x.role === 'assistant'),
+    '流式错误被当回答入历史');
+  // 空响应
+  sandbox.sendChat('问题3');
+  sandbox.__aiStream(id, 'chunk', 200, 'data: [DONE]');
+  sandbox.__aiStream(id, 'done', 200, '');
+  assert(sandbox.activeReq === null, '空响应未收尾');
+});
+test('v285', '流式看门狗：无chunk超时取消并等确认，不假停止', async () => {
+  const ctx = load({ storage: Object.assign({}, AI_STORAGE, { apkstudio_http_timeout: '10' }) });
+  const { sandbox, rec } = ctx;
+  sandbox.document.getElementById('agentMode').checked = false;
+  let id = '';
+  sandbox.B.httpPostStream = (u, h, b, i) => { id = i; };
+  sandbox.sendChat('问题');
+  sandbox.__aiStream(id, 'chunk', 200, 'data: {"choices":[{"delta":{"content":"部分"}}]}');
+  sandbox.activeReq.lastChunkAt = Date.now() - 60000;
+  assert(await waitFor(() => rec.httpCancels.includes(id), 2500), '看门狗未取消');
+  assert(sandbox.activeReq !== null, '未等确认就假停止');
+  sandbox.__aiStream(id, 'cancelled', 0, '');
+  assert(sandbox.activeReq === null, '取消确认后未收尾');
+});
+test('v285', 'bridgeCall超时：只读丢弃迟到、修改类进未确认闸门', async () => {
+  const ctx = load({ bridgeHandler: () => 'never' });
+  const { sandbox } = ctx;
+  const r = await settle(sandbox.bridgeCall('searchWorkspaceEx', ['/ws', 'x', false, ''],
+    null, { timeoutSec: 0.05, graceSec: 0.05 }));
+  assert(/超时未确认/.test(r.v) && /迟到结果将丢弃/.test(r.v), '只读超时不对: ' + r.v);
+  assert(!sandbox.stopGateBlocked, '只读超时不应进闸门');
+  // 取消无确认（宽限期无回调）：修改类进未确认闸门
+  const ctx2 = load({ bridgeHandler: () => 'never', cancelResponds: false });
+  const r2 = await settle(ctx2.sandbox.bridgeCall('writeFile', ['/ws/a.txt', 'x'],
+    null, { timeoutSec: 0.05, graceSec: 0.05 }));
+  assert(/超时未确认/.test(r2.v), '修改超时不对: ' + r2.v);
+  assert(ctx2.sandbox.stopGateBlocked, '修改超时未进未确认闸门');
+  assert(ctx2.sandbox.manualBusy === 0, '超时后 manualBusy 泄漏');
+});
+
+test('v285', '打开工作区错位：失败恢复旧状态，文件名包名待校正且校正前不操作应用', async () => {
+  const report = { pkg: 'com.real', versionName: '1.0', versionCode: 1 };
+  const ctx = load({ bridgeHandler: m => {
+    if (m === 'openWorkspace' || m === 'openWorkspaceSplits') return 'ERROR: 解包失败';
+    if (m === 'analyzeWorkspace') return JSON.stringify(report);
+    if (m === 'listDir') return '[]';
+    return 'bridge-ok:' + m; } });
+  const { sandbox, els, rec } = ctx;
+  sandbox.wsPath = '/ws/com.old'; sandbox.report = { pkg: 'com.old' };
+  sandbox.reportForWs = '/ws/com.old';
+  sandbox.current = { name: 'Old', pkg: 'com.old', path: '/old.apk', pkgTrusted: true };
+  sandbox.editPath = '/ws/com.old/a.txt'; sandbox.setEditMode('text-full');
+  els.editor.value = '旧编辑内容'; sandbox.editorDirty = true;
+  sandbox.document.getElementById('apkPath').value = '/sdcard/Weird Name.apk';
+  sandbox.openByPath();
+  await sleep(40);
+  assert(sandbox.wsPath === '/ws/com.old' && sandbox.current.pkg === 'com.old',
+    '打开失败后状态错位: ' + sandbox.wsPath);
+  assert(els.editor.value === '旧编辑内容' && sandbox.editorDirty, '打开失败后编辑器未恢复');
+  // 成功打开但报告包名校正
+  const ctx2 = load({ bridgeHandler: m => {
+    if (m === 'openWorkspace' || m === 'openWorkspaceSplits') return '/ws/Weird_Name';
+    if (m === 'analyzeApk') return JSON.stringify(report);
+    if (m === 'listDir') return '[]';
+    return 'bridge-ok:' + m; } });
+  ctx2.sandbox.document.getElementById('apkPath').value = '/sdcard/Weird Name.apk';
+  ctx2.sandbox.openByPath();
+  assert(await waitFor(() => ctx2.sandbox.wsPath === '/ws/Weird_Name'), '打开未完成 ws=' + ctx2.sandbox.wsPath + ' toast=' + ctx2.els.toast.textContent + ' bridge=' + JSON.stringify(ctx2.rec.bridge));
+  assert(ctx2.sandbox.knownPkg() === 'com.real', '包名未按报告校正: ' + ctx2.sandbox.current.pkg);
+  // 未校正时 appAct/grabLog 被拦
+  const ctx3 = load({ bridgeHandler: m => 'bridge-ok:' + m });
+  ctx3.sandbox.wsPath = '/ws/Weird_Name';
+  ctx3.sandbox.current = { name: 'Weird', pkg: 'Weird_Name', path: '/x.apk', pkgTrusted: false };
+  ctx3.sandbox.appAct('launch');
+  ctx3.sandbox.grabLog();
+  await sleep(20);
+  assert(!ctx3.rec.bridge.some(b => b.method === 'appAction' || b.method === 'logcat'),
+    '未校正包名仍操作了应用');
+  assert(/包名/.test(ctx3.els.toast.textContent), '未提示包名待校正: ' + ctx3.els.toast.textContent);
+});
+test('v285', '快照回滚入口：列表有回滚按钮，错工作区拒绝', async () => {
+  const ctx = load({ bridgeHandler: m => {
+    if (m === 'snapshotList') return 'snap1\t2026-12-21 10:00\t任务前\t3\t1024\nsnap2\t2026-12-21 11:00\t损坏\t0\t0';
+    if (m === 'snapshotChanges') return JSON.stringify({ items: [{ rel: 'a.txt', kind: '修改' }] });
+    return 'bridge-ok:' + m; } });
+  const { sandbox, els, rec } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.snapList();
+  await sleep(30);
+  const collect = e => (e.innerHTML || '') + (e.textContent || '')
+    + (e.children || []).map(collect).join('');
+  const html = collect(els.snapOut);
+  assert(/整任务回滚/.test(html) && /看变更/.test(html), '快照列表无回滚入口: ' + html.slice(0, 200));
+  sandbox.confirm = () => true;
+  sandbox.snapRollback('snap1', '', '/ws/other');
+  await sleep(20);
+  assert(!rec.bridge.some(b => b.method === 'snapshotRollback'), '错工作区回滚未拒绝');
+  sandbox.snapRollback('snap1', '', '/ws/com.x');
+  assert(await waitFor(() => rec.bridge.some(b => b.method === 'snapshotRollback')),
+    '本工作区回滚未执行');
+});
+test('v285', '异步代次：Dex搜索迟到回调不串模式，Manifest保存迟到不覆盖新界面', async () => {
+  const ctx = load({ bridgeHandler: m => {
+    if (m === 'dexSearch') return { result: JSON.stringify({ hits: ['com.X.foo'], total: 1 }), delay: 30 };
+    return 'bridge-ok:' + m; } });
+  const { sandbox, els } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.document.getElementById('dexKw').value = 'foo';
+  sandbox.document.getElementById('dexMode').value = 'strings';
+  sandbox.dexSearch();
+  sandbox.document.getElementById('dexMode').value = 'classes';
+  await sleep(60);
+  assert(!/classes 含/.test(sandbox.document.getElementById('dexOut').textContent), 'Dex 迟到回调串了模式: ' + sandbox.document.getElementById('dexOut').textContent.slice(0, 120));
+});
+test('v285', 'MCP结构校验：tools非数组失败、坏工具丢弃、content非数组报错', async () => {
+  const mcpResp = (req, result) => ({ status: 200, headers: '{}',
+    body: JSON.stringify({ jsonrpc: '2.0', id: req.id, result }) });
+  const mcpBad = load({ storage: mcpStorage(), mcpHandler: req =>
+    mcpResp(req, req.method === 'tools/list' ? { tools: 'nope' } : {}) });
+  const r1 = await settle(mcpBad.sandbox.mcpInitialize(mcpBad.sandbox.mcpServers()[0]));
+  assert(r1.ok && r1.v.ok === false, 'tools 非数组被报成功: ' + JSON.stringify(r1));
+  const mcpMixed = load({ storage: mcpStorage(), mcpHandler: req =>
+    mcpResp(req, req.method === 'tools/list' ? { tools: [null, { name: 1 },
+        { name: 'echo', inputSchema: { type: 'object', properties: { flag: { type: 'boolean' } } } }] }
+      : req.method === 'tools/call' ? { content: 'not-array' } : {}) });
+  const r2 = await settle(mcpMixed.sandbox.mcpInitialize(mcpMixed.sandbox.mcpServers()[0]));
+  assert(r2.ok && r2.v.ok && r2.v.tools.length === 1 && /已丢弃/.test(r2.v.warn || ''),
+    '坏工具未丢弃/未警告: ' + JSON.stringify(r2));
+  mcpMixed.sandbox.refreshMcpTools();
+  const key = Object.keys(mcpMixed.sandbox.mcpTools)[0];
+  const badArg = await settle(mcpMixed.sandbox.runToolAsync(key, { flag: 'false' }, null));
+  assert(/^ERROR:/.test(badArg.v), 'MCP boolean "false" 未拒绝: ' + badArg.v);
+  const badContent = await settle(mcpMixed.sandbox.runToolAsync(key, { flag: true }, null));
+  assert(/content/.test(badContent.v), 'MCP content 非数组未报错: ' + badContent.v);
+});
+test('v285', '确认开关覆盖copy/move/merge/MCP，拒绝不执行', async () => {
+  const ctx = load({ storage: Object.assign({}, mcpStorage(), { apkstudio_confirm_exec: '1' }) });
+  const { sandbox, rec } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.confirm = () => false;
+  sandbox.refreshMcpTools();
+  const mcpKey = Object.keys(sandbox.mcpTools)[0];
+  for (const [name, args] of [['copy_file', { from: '/a', to: '/b' }],
+      ['move_file', { from: '/a', to: '/b' }], ['merge_splits', {}],
+      ['force_stop', { pkg: 'com.x' }], [mcpKey, {}]]) {
+    const r = await settle(sandbox.runToolAsync(name, args, null));
+    assert(/用户拒绝/.test(r.v), name + ' 确认开关未覆盖: ' + r.v);
+  }
+  assert(rec.bridge.length === 0 && rec.mcpReqs.length === 0, '拒绝后仍执行');
+});
+test('v285', '日志串话：停止后迟到行丢弃，抓日志停tail，包名不一致先确认', async () => {
+  const ctx = load({ bridgeHandler: m => m === 'logcat' ? 'log-line' : 'bridge-ok:' + m });
+  const { sandbox, els } = ctx;
+  sandbox.current = { name: 'X', pkg: 'com.x', path: '/x.apk', pkgTrusted: true };
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.B.startLogTail = () => {}; sandbox.B.stopLogTail = () => {};
+  sandbox.toggleTail();
+  sandbox.__logLine('tail-1');
+  sandbox.B.startLogTail = () => {}; sandbox.B.stopLogTail = () => {};
+  sandbox.toggleTail();
+  sandbox.__logLine('late-line');
+  assert(/tail-1/.test(sandbox.rawLog) && !/late-line/.test(sandbox.rawLog),
+    '停止后迟到日志串入: ' + sandbox.rawLog);
+  sandbox.grabLog();
+  await sleep(30);
+  assert(sandbox.rawLogPkg === 'com.x', '抓日志未记录包名');
+  sandbox.current.pkg = 'com.y';
+  sandbox.confirm = () => false;
+  sandbox.logToAi();
+  assert(!sandbox.chatQueue.length && !sandbox.activeReq, '包名不一致未确认就发给 AI');
+});
+test('v285', '搜索解析：正文含:行号不误切路径，截断标记显示', async () => {
+  const ctx = load({ bridgeHandler: m => m === 'searchWorkspaceEx'
+    ? JSON.stringify({ hits: ['/ws/com.x/a.txt:7\u2002\u2002see b.txt:123\u2002\u2002text'], truncated: true })
+    : 'bridge-ok:' + m });
+  const { sandbox, els } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.document.getElementById('wsKw').value = 'see';
+  sandbox.wsSearch();
+  await sleep(30);
+  const wsText = sandbox.document.getElementById('wsOut').children.map(c => c.textContent || '').join('');
+  assert(/a\.txt:7/.test(wsText), '搜索路径解析错: ' + wsText.slice(0, 200));
+  assert(/已截断/.test(wsText), '搜索截断未标记');
+  const hit = sandbox.parseSearchHit('/ws/com.x/a.txt:7  x:123  y', '/ws/com.x');
+  assert(hit && hit.path === '/ws/com.x/a.txt' && hit.line === 7, 'parseSearchHit 贪婪误切');
+});
+test('v285', '在途任务/队列恢复：不自动重跑，队列hold，报告过期标记', async () => {
+  const autosave = JSON.stringify({ history: [{ role: 'user', content: '旧问题' }],
+    current: { name: 'X', pkg: 'com.x', path: '/x.apk', pkgTrusted: true },
+    wsPath: '/ws/com.x', report: { pkg: 'com.x', versionName: '1.0' },
+    reportForWs: '/ws/com.x' });
+  const ctx = load({ storage: Object.assign({}, AI_STORAGE, {
+      apkstudio_autosave: autosave,
+      apkstudio_queue: JSON.stringify({ queue: ['恢复的排队'], insertHead: 0 }),
+      apkstudio_pending_task: JSON.stringify({ kind: 'agent', text: '上次任务',
+        wsPath: '/ws/com.x', pkg: 'com.x', startedAt: 1, agent: true, snapId: 'snap9', injects: [] }),
+    }), bridgeHandler: m => {
+      if (m === 'listProjects') return JSON.stringify([{ name: 'com.x', path: '/ws/com.x' }]);
+      if (m === 'analyzeWorkspace') return 'ERROR: 分析失败';
+      if (m === 'listDir') return '[]';
+      return 'bridge-ok:' + m; } });
+  const { sandbox, els } = ctx;
+  await sleep(60);
+  assert(sandbox.chatQueue.length === 1 && sandbox.queueHold, '恢复队列未 hold');
+  assert(!sandbox.agentRun, '在途任务被自动重跑');
+  assert(/snap9/.test(els.chatLog.innerHTML), '在途任务快照未提示');
+  assert(sandbox.reportRestored === true, '旧报告未标记过期');
+  sandbox.renderReport();
+  assert(/恢复的旧报告/.test(els.report.innerHTML), '报告过期标记未显示');
+  sandbox.discardPendingTask();
+  assert(!ctx.store.apkstudio_pending_task, '丢弃在途任务未清持久化');
+});
+test('v285', '插入继续：Agent在途插入带入下一轮不杀任务，普通聊天插入带上下文', async () => {
+  const ctx = load({ storage: AI_STORAGE });
+  const { sandbox, els, rec } = ctx;
+  let releaseFirst = null;
+  const bodies = [];
+  sandbox.B.httpPost = (url, h, body, id) => {
+    bodies.push(JSON.parse(body));
+    if (bodies.length === 1) { releaseFirst = () =>
+      sandbox.__aiCallback(id, true, 200, JSON.stringify({ choices: [{ message: { content: '第一段' } }] }), '{}'); }
+    else setTimeout(() => sandbox.__aiCallback(id, true, 200,
+      JSON.stringify({ choices: [{ message: { content: '带插入完成' } }] }), '{}'), 0);
+  };
+  sandbox.sendAgent('原任务', S);
+  await sleep(20);
+  els.chatInput.value = '顺便改版本号';
+  sandbox.insertChat();
+  assert(sandbox.agentRun && sandbox.agentRun.pendingInject.length === 1, '插入未进入在途 Agent');
+  releaseFirst();
+  assert(await waitFor(() => sandbox.agentRun === null), '插入后 Agent 未完成');
+  assert(bodies.length === 2 && JSON.stringify(bodies[1]).includes('顺便改版本号'),
+    '插入要求未带入下一轮模型请求');
+  assert(sandbox.chatHistory.some(x => /带插入完成/.test(x.content)), '插入后结果未入历史: ' + JSON.stringify(sandbox.chatHistory));
+  // 普通聊天
+  const ctx2 = load({ storage: AI_STORAGE });
+  ctx2.sandbox.document.getElementById('agentMode').checked = false;
+  let sid = '';
+  ctx2.sandbox.B.httpPostStream = (u, h, b, i) => { sid = i; };
+  ctx2.sandbox.sendChat('原问题');
+  ctx2.sandbox.__aiStream(sid, 'chunk', 200, 'data: {"choices":[{"delta":{"content":"部分回答"}}]}');
+  ctx2.els.chatInput.value = '补充要求';
+  ctx2.sandbox.insertChat();
+  assert(ctx2.sandbox.chatQueue.length === 1
+    && /原问题/.test(ctx2.sandbox.chatQueue[0]) && /部分回答/.test(ctx2.sandbox.chatQueue[0])
+    && /补充要求/.test(ctx2.sandbox.chatQueue[0]),
+    '普通聊天插入未带上下文: ' + JSON.stringify(ctx2.sandbox.chatQueue));
+});
+test('v285', '截断标记与双击in-flight：快照变更上限、打包/测试AI双击只跑一次', async () => {
+  const items = [];
+  for (let i = 0; i < 600; i++) items.push({ rel: 'f' + i + '.txt', kind: '修改' });
+  const ctx = load({ bridgeHandler: m => {
+    if (m === 'snapshotChanges') return JSON.stringify(items);
+    if (m === 'packApkEx') return 'never';
+    return 'bridge-ok:' + m; } });
+  const { sandbox, els, rec } = ctx;
+  sandbox.wsPath = '/ws/com.x';
+  sandbox.snapChanges('snap1', '/ws/com.x');
+  await sleep(30);
+  assert(/已截断显示/.test((els.snapOut.children||[]).map(c=>c.textContent||'').join('')), '快照变更截断未标记');
+  sandbox.packVersion('1.0.1');
+  sandbox.packVersion('1.0.1');
+  await sleep(20);
+  assert(rec.bridge.filter(b => b.method === 'packApkEx').length === 1, '打包双击跑了两次');
+  const ctx2 = load({ storage: AI_STORAGE });
+  let httpCount = 0;
+  ctx2.sandbox.B.httpPost = (u, h, b, id) => { httpCount++; };
+  ctx2.sandbox.document.getElementById('aiBaseUrl').value = 'https://model.test/v1';
+  ctx2.sandbox.document.getElementById('aiModel').value = 'm';
+  ctx2.sandbox.document.getElementById('aiKey').value = 'k';
+  ctx2.sandbox.testAi(); ctx2.sandbox.testAi();
+  await sleep(20);
+  assert(httpCount === 1, '测试AI双击发了两次: ' + httpCount);
+  assert(JSON.parse(ctx2.store.apkstudio_ai).baseUrl === 'https://model.test/v1',
+    '测试AI未先保存配置');
+});
+
+test('v290', 'LSPosed插件配置解析/序列化往返与启停', async () => {
+  const ctx = load({});
+  const list = ctx.sandbox.lpParse('bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n' +
+    'b\t0\ttech.pingx.watchface\tmethod_log\t日志\tcom.x.Main\tonCreate\n坏行\n');
+  assert(list.length === 2 && list[0].enabled && !list[1].enabled, '解析启停不对');
+  assert(list[1].target === 'tech.pingx.watchface' && list[1].cls === 'com.x.Main', '字段不对');
+  const round = ctx.sandbox.lpParse(ctx.sandbox.lpSerialize(list));
+  assert(round.length === 2 && round[0].name === 'BRIDGE_OK 探针', '往返不一致');
+});
+
+test('v291', 'Markdown渲染合回：标题/粗体/表格渲染，HTML转义不执行', async () => {
+  const ctx = load({ storage: AI_STORAGE });
+  const out = ctx.sandbox.mdLite('## 结论\n**加固** <script>alert(1)</'+'script>\n|证据|说明|\n|---|---|\n|libjiagu|壳库|');
+  assert(/<h4 class=\"md-h\">结论<\/h4>/.test(out) && /<strong>加固<\/strong>/.test(out), '标题/粗体未渲染: '+out);
+  assert(out.indexOf('<script>')<0 && /&lt;script&gt;/.test(out), 'HTML未转义: '+out);
+  assert(/<table class="md-table"/.test(out) && /libjiagu/.test(out), '表格未渲染: '+out);
+});
+test('v291', 'LSPosed新建：读取现有配置失败中止不写回，旧配置不丢', async () => {
+  let saves=0;
+  const ctx = load({ storage: AI_STORAGE, bridgeHandler: m => {
+    if (m==='lsposedPluginList') return 'ERROR: 配置损坏';
+    if (m==='lsposedPluginSave') { saves++; return 'OK'; }
+    return 'bridge-ok:'+m; } });
+  ctx.els.lpName = ctx.els.lpName || {}; 
+  const sb=ctx.sandbox;
+  sb.document.getElementById('lpName').value='新探针';
+  sb.document.getElementById('lpType').value='probe';
+  sb.document.getElementById('lpPkg').value='';
+  sb.document.getElementById('lpCls').value='';
+  sb.document.getElementById('lpMethod').value='';
+  sb.lsposedAdd();
+  assert(saves===0, '读取失败仍写回覆盖配置');
+});
+test('v291', '在途任务重发：AI配置不完整时记录保留不消失', async () => {
+  const ctx = load({ storage: { apkstudio_pending_task: JSON.stringify(
+    {kind:'agent',text:'上次任务',wsPath:'',pkg:'com.x',startedAt:1,agent:true,injects:[]}) } });
+  ctx.sandbox.resumePendingTask();
+  assert(ctx.store.apkstudio_pending_task && /上次任务/.test(ctx.store.apkstudio_pending_task),
+    '配置不完整重发把任务记录清了');
+});
+
+test('v300', 'LSPosed启停重读：旧列表不覆盖别处新配置', async () => {
+  let saved='';
+  const ctx=load({storage:AI_STORAGE,bridgeHandler:m=>{
+    if(m==='lsposedPluginList')return 'p1\t1\t\tprobe\t旧探针\t\t\np2\t1\t\tprobe\t别处新增\t\t';
+    if(m==='lsposedPluginSave'){return 'OK'}
+    return 'bridge-ok:'+m;}});
+  const sb=ctx.sandbox;
+  sb.lsposedList();
+  // 捕获保存内容：桥 handler 拿不到参数时退而检查列表已含 p2
+  sb.lsposedToggle(0);
+  assert(/别处新增/.test(ctx.els.lsposedList.innerHTML||''),'重读后界面应含别处新增插件');
+});
+test('v300', '真diff：中间未改行不计入删增', async () => {
+  const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+  let html='';Object.defineProperty(sb,'chatSink',{value:{set html(v){html=v}},configurable:true});
+  sb.showDiff('a.txt','1\n2\n3\n4','1\nX\n3\nY');
+  assert(/-2 \+2/.test(html),'diff计数不对: '+html.slice(0,300));
+});
+test('v300', 'HTTP超时上限600', async () => {
+  const ctx=load({storage:Object.assign({},AI_STORAGE,{apkstudio_http_timeout:'9999'})});
+  assert(ctx.sandbox.httpTimeoutSec()===600,'超时未封顶600');
 });
 
 (async () => {

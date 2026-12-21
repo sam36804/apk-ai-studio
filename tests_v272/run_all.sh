@@ -1,30 +1,127 @@
 #!/usr/bin/env bash
-# v2.7.2 第0/1/2/3/4步可复跑测试：JS 行为测试 + 进程树桌面模拟 + Java 编译与桌面逻辑测试
-# 用法: bash run_all.sh [index.html 路径]   默认 ../app/assets/index.html
+# 可复跑测试：JS 行为测试 + 进程树桌面模拟 + Java 编译与桌面逻辑测试
+# 用法: bash tests_v272/run_all.sh [index.html 路径]
+#   无参：先跑 tools/assemble.py 拼最新前端，再测 app/assets/index.html
+#         （不拼前端会测到旧 bundle 假绿）；拼装失败直接 FAIL 退出。
+#   带参：测指定 HTML（不拼装，调用方自负其新旧）。
+# 夹具 APK 固定选择（不再任意挑 output/ 里第一个旧包）：
+#   FIXTURE_APK 环境变量 > output/APK_AI工坊_v<build.sh 版本>.apk
+#   > 同版 CI-temp 产物；都没有直接 FAIL（先 bash build.sh 或设 FIXTURE_APK）。
+# Java 工具链缺失 = FAIL（旧版 SKIP 还报绿）；设 JAVAC/JAVA/ANDROID_JAR 覆盖路径。
 set -u
 cd "$(dirname "$0")/.."
-HTML="${1:-app/assets/index.html}"
+ROOT="$PWD"
+export LANG="${LANG:-C.UTF-8}" LC_ALL="${LC_ALL:-C.UTF-8}"
 fail=0
-node tests_v272/run_tests.js "$HTML" || fail=1
-node tests_v272/process_tree_test.js || fail=1
-echo "---- javac 编译全部 Java 源文件 + 第2步桌面逻辑测试 ----"
+note_fail(){ echo "FAIL $*"; fail=1; }
+
+command -v node >/dev/null 2>&1 || { echo "FAIL 缺 node，JS 测试无法运行（不 SKIP）"; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "FAIL 缺 python3，无法拼前端/验夹具（不 SKIP）"; exit 1; }
+
+if [ $# -ge 1 ]; then
+  HTML="$1"
+  echo "---- 使用指定 HTML（未拼装）: $HTML ----"
+else
+  echo "---- 拼前端 tools/assemble.py ----"
+  if ! python3 tools/assemble.py; then
+    echo "FAIL assemble 拼前端失败，终止（不测旧 bundle）"
+    exit 1
+  fi
+  HTML="app/assets/index.html"
+fi
+[ -f "$HTML" ] || { echo "FAIL HTML 不存在: $HTML"; exit 1; }
+
+node tests_v272/run_tests.js "$HTML" || note_fail "[js] run_tests.js"
+node tests_v272/process_tree_test.js || note_fail "[js] process_tree_test.js"
+
+echo "---- 固定夹具 APK ----"
+VERSION_NAME="$(sed -n 's/^VERSION_NAME="${VERSION_NAME:-\([^}]*\)}".*/\1/p' build.sh | head -n 1)"
+FIXTURE=""
+if [ -n "${FIXTURE_APK:-}" ]; then
+  FIXTURE="$FIXTURE_APK"
+elif [ -n "$VERSION_NAME" ] && [ -f "output/APK_AI工坊_v${VERSION_NAME}.apk" ]; then
+  FIXTURE="output/APK_AI工坊_v${VERSION_NAME}.apk"
+elif [ -n "$VERSION_NAME" ] \
+     && [ -f "output/APK_AI工坊_v${VERSION_NAME}_CI-temp-signed-NOT-upgradeable.apk" ]; then
+  FIXTURE="output/APK_AI工坊_v${VERSION_NAME}_CI-temp-signed-NOT-upgradeable.apk"
+fi
+if [ -z "$FIXTURE" ] || [ ! -f "$FIXTURE" ]; then
+  echo "FAIL 找不到固定夹具 APK（期望 output/APK_AI工坊_v${VERSION_NAME:-?}.apk 或其 CI-temp 版；先 bash build.sh，或 FIXTURE_APK=<路径> 指定）"
+  exit 1
+fi
+case "$FIXTURE" in
+  /*) FIXTURE_ABS="$FIXTURE" ;;
+  *)  FIXTURE_ABS="$ROOT/$FIXTURE" ;;
+esac
+echo "FIXTURE_APK=$FIXTURE_ABS"
+if ! python3 tools/verify_apk.py "$FIXTURE_ABS"; then
+  echo "FAIL 夹具 APK 结构断言失败: $FIXTURE_ABS"
+  exit 1
+fi
+
+echo "---- javac 编译全部 Java 源文件 + Java 桌面逻辑测试 ----"
+# 工具链：环境变量优先，其次 JAVA_HOME，最后借用别工程（警告，缺失即 FAIL 不 SKIP）
+if [ -z "${JAVAC:-}" ] && [ -n "${JAVA_HOME:-}" ]; then JAVAC="$JAVA_HOME/bin/javac"; fi
+if [ -z "${JAVA:-}" ] && [ -n "${JAVA_HOME:-}" ]; then JAVA="$JAVA_HOME/bin/java"; fi
 JAVAC="${JAVAC:-$HOME/workspace/kaiadan_apk/tools/jdk/bin/javac}"
 JAVA="${JAVA:-$HOME/workspace/kaiadan_apk/tools/jdk/bin/java}"
 ANDROID_JAR="${ANDROID_JAR:-$HOME/workspace/kaiadan_apk/tools/android-sdk/platforms/android-34/android.jar}"
-OUT="$(mktemp -d)"
-if [ -x "$JAVAC" ] && [ -f "$ANDROID_JAR" ]; then
-  if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar" \
-      -d "$OUT" app/src/com/lvmancang/apkaistudio/*.java \
-      tests_v272/Step2JavaTest.java tests_v272/Step3JavaTest.java tests_v272/Step4JavaTest.java 2>"$OUT/javac.log"; then
-    echo "PASS [baseline] javac 编译 7 个 Java 源文件（含第4步 Verify.java）"
-    "$JAVA" -Dfile.encoding=UTF-8 -cp "$OUT:$ANDROID_JAR" com.lvmancang.apkaistudio.Step2JavaTest || fail=1
-    "$JAVA" -Dfile.encoding=UTF-8 -cp "$OUT:$ANDROID_JAR" com.lvmancang.apkaistudio.Step3JavaTest || fail=1
-    "$JAVA" -Dfile.encoding=UTF-8 -cp "$OUT:$ANDROID_JAR:$PWD/libs/apksigner.jar" com.lvmancang.apkaistudio.Step4JavaTest || fail=1
-  else
-    echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
-  fi
-else
-  echo "SKIP javac（工具链不在预期路径：JAVAC=$JAVAC ANDROID_JAR=$ANDROID_JAR）"
+missing=""
+[ -x "$JAVAC" ] || missing="$missing JAVAC=$JAVAC"
+[ -x "$JAVA" ] || missing="$missing JAVA=$JAVA"
+[ -f "$ANDROID_JAR" ] || missing="$missing ANDROID_JAR=$ANDROID_JAR"
+[ -f "$ROOT/libs/apksigner.jar" ] || missing="$missing libs/apksigner.jar"
+if [ -n "$missing" ]; then
+  echo "FAIL Java 工具链缺失（不 SKIP、不报绿）:$missing"
+  echo "     设 JAVAC/JAVA/ANDROID_JAR 指向 JDK 17 与 android-34 后重跑"
+  exit 1
 fi
-rm -rf "$OUT"
+if ! python3 tools/verify_apk.py --jar "$ROOT/libs/apksigner.jar" >/dev/null; then
+  echo "FAIL libs/apksigner.jar 不是合法 jar"
+  exit 1
+fi
+
+OUT="$(mktemp -d)"
+trap 'rm -rf "$OUT"' EXIT
+JAVA_SOURCES=("$ROOT"/app/src/com/lvmancang/apkaistudio/*.java)
+mkdir -p "$OUT/xposed-api-classes"
+find "$ROOT/xposed-api/src" -name '*.java' > "$OUT/xposed-sources.txt"
+"$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR" \
+    -d "$OUT/xposed-api-classes" @"$OUT/xposed-sources.txt" 2>"$OUT/javac.log" \
+  || { echo "FAIL xposed-api 桩编译"; cat "$OUT/javac.log"; exit 1; }
+if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.jar:$OUT/xposed-api-classes" \
+    -d "$OUT/classes" "${JAVA_SOURCES[@]}" \
+    "$ROOT/tests_v272/Step2JavaTest.java" \
+    "$ROOT/tests_v272/Step3JavaTest.java" \
+    "$ROOT/tests_v272/Step4JavaTest.java" \
+    "$ROOT/tests_v272/LsposedJavaTest.java" 2>"$OUT/javac.log"; then
+  echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
+  # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
+  # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
+  # 里把首选路径软链到上面选定的夹具，杜绝任意挑旧包（不改测试 Java 源码）。
+  mkdir -p "$OUT/run/gh_v271"
+  ln -s "$FIXTURE_ABS" "$OUT/run/gh_v271/apk-ai-studio-v2.7.1.apk"
+  (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR" com.lvmancang.apkaistudio.Step2JavaTest) \
+    || note_fail "[java] Step2JavaTest"
+  (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR" com.lvmancang.apkaistudio.Step3JavaTest) \
+    || note_fail "[java] Step3JavaTest"
+  (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar" \
+     com.lvmancang.apkaistudio.Step4JavaTest) \
+    || note_fail "[java] Step4JavaTest"
+  (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR" \
+     com.lvmancang.apkaistudio.LsposedJavaTest) \
+    || note_fail "[java] LsposedJavaTest"
+else
+  echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
+fi
+
+if [ "$fail" -eq 0 ]; then
+  echo "RUN_ALL_OK (JS + process_tree + Java，夹具 $FIXTURE_ABS)"
+else
+  echo "RUN_ALL_FAIL（见上 FAIL 项）"
+fi
 exit $fail

@@ -214,6 +214,30 @@ public class Step3JavaTest {
             } finally { deleteTree(ws); }
         });
 
+        test("v2.8.2 logcat 未知（crash=null）新 pid 也只 PARTIAL 不 OK", () -> {
+            String unknown = MainActivity.launchVerdict("com.x", "111", "222", null);
+            assertTrue(unknown.startsWith("PARTIAL")
+                    && unknown.contains("logcat 取不到"),
+                    "logcat 未知不应 OK: " + unknown);
+            String noneUnknown = MainActivity.launchVerdict("com.x", "", "", null);
+            assertTrue(noneUnknown.startsWith("PARTIAL")
+                    && noneUnknown.contains("崩溃情况未知"),
+                    "未检出+logcat 未知文案不对: " + noneUnknown);
+            // findCrashSegment 纯逻辑：新段命中、旧段/别包不命中
+            long since = 1700000000000L;
+            String log = "1700000001.000 1 2 E AndroidRuntime: FATAL EXCEPTION: main\n"
+                    + "1700000001.001 1 2 E AndroidRuntime: Process: com.x, PID: 222\n"
+                    + "1700000001.002 1 2 E AndroidRuntime: java.lang.RuntimeException\n";
+            assertTrue(MainActivity.findCrashSegment(log, "com.x", since) != null,
+                    "新崩溃段未找到");
+            assertTrue(MainActivity.findCrashSegment(log, "com.y", since) == null,
+                    "别包崩溃段误命中");
+            assertTrue(MainActivity.findCrashSegment(log, "com.x",
+                    since + 60000L) == null, "旧崩溃段误命中");
+            assertTrue(MainActivity.findCrashSegment("", "com.x", since) == null
+                    && MainActivity.findCrashSegment(null, "com.x", since) == null,
+                    "空日志不应有崩溃段");
+        });
         System.out.println("----");
         System.out.println("step3-java: " + pass + " pass / " + fail + " fail");
         if (fail > 0) System.exit(1);
