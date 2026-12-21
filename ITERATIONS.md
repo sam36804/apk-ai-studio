@@ -1,3 +1,6 @@
+## v2.5
+图标按用户提供的图形式更换：裁内层圆角方块生成五档 mipmap（48/72/96/144/192）、圆形 ic_launcher_round、自适应图标（anydpi-v26，前景 80% 缩放保 APK 字样不被遮罩裁掉）；Manifest 加 icon/roundIcon。
+
 ## v2.4
 Agent 工具默认开启并持久化；系统提示硬性规则（运行在手机工坊内、必须实际调用工具、禁止声称不能写入/只给脚本，自定义提示词也追加）；新增 pack_apk（打包到工作区 out/ 回报路径大小，Packer 排除 out/）与 copy/move/delete 文件工具；tool_choice=auto。
 
