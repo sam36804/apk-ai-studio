@@ -5,203 +5,329 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>APK AI 工坊</title>
 <style>
-:root{--bg:#0e1512;--panel:#16211b;--panel2:#1c2b22;--line:#2a3d31;--text:#e6f2ea;--muted:#93a89b;--accent:#35c759;--accent2:#1f7a44;--warn:#ffb340}
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);padding-bottom:72px}
-header{background:linear-gradient(135deg,#123524,#1b4332);padding:18px 16px 14px;position:sticky;top:0;z-index:5}
-body.light{--bg:#f2f6f3;--panel:#ffffff;--panel2:#e8f1ea;--line:#cfe0d4;--text:#17301f;--muted:#5c7263}
-body.light input,body.light textarea{background:#fff;color:var(--text)}
-body.light #editor{background:#fbfefc;color:#17301f}
-body.light pre{background:#fbfefc;color:#17301f}
-body.light nav{background:rgba(255,255,255,.97)}
-header h1{margin:0;font-size:21px;letter-spacing:.5px}
-header .sub{color:#a9d6ba;font-size:12px;margin-top:4px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px}
+:root{--bg:#0d1117;--panel:#161c24;--panel2:#1e2733;--line:#2a3644;--text:#e8eef5;--muted:#8fa0b3;--accent:#35c759;--accent2:#1f7a44;--warn:#ffb340;--radius:16px}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);padding-bottom:76px}
+body.light{--bg:#f2f5f7;--panel:#ffffff;--panel2:#e9eff4;--line:#d3dee8;--text:#16232e;--muted:#5f7285}
+body.light input,body.light textarea,body.light select{background:#fff;color:var(--text)}
+body.light #editor,body.light pre{background:#fbfdff;color:#16232e}
+body.light nav,body.light header,body.light #composer{background:rgba(255,255,255,.97)}
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(13,17,23,.96);border-bottom:1px solid var(--line)}
+header .ttl{flex:1;min-width:0}header h1{margin:0;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .sub{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:8px 11px;font-size:15px}
+.chip{display:inline-block;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:20px;padding:6px 12px;font-size:12.5px;margin:3px 4px 3px 0;cursor:pointer}
+.chip.on{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin:12px}
 .label{font-weight:700;margin-bottom:10px;font-size:15px}
 .small{font-size:12.5px;color:var(--muted);line-height:1.55}
-button{background:var(--accent2);color:#fff;border:0;border-radius:11px;padding:11px 16px;font-size:14.5px;font-weight:600}
+button{background:var(--accent2);color:#fff;border:0;border-radius:11px;padding:11px 16px;font-size:14.5px;font-weight:600;cursor:pointer}
 button:active{opacity:.8}button.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
-input,textarea{width:100%;padding:12px;border:1.5px solid var(--line);border-radius:11px;margin:6px 0;font-size:14.5px;background:#0b120e;color:var(--text)}
+button.danger{background:#8c2f2f}button:disabled{opacity:.45}
+input,textarea,select{width:100%;padding:12px;border:1.5px solid var(--line);border-radius:11px;margin:6px 0;font-size:14.5px;background:#0a0e13;color:var(--text)}
 .row{display:flex;gap:10px;align-items:center}.grow{flex:1}
 .app-row{display:flex;align-items:center;gap:12px;padding:13px 6px;border-bottom:1px solid var(--line);cursor:pointer}
-.app-ico{width:42px;height:42px;border-radius:11px;background:linear-gradient(135deg,#2d6a4f,#40916c);display:flex;align-items:center;justify-content:center;font-size:19px;flex:none}
+.app-ico{width:42px;height:42px;border-radius:11px;background:linear-gradient(135deg,var(--accent2),var(--accent));display:flex;align-items:center;justify-content:center;font-size:19px;flex:none;color:#fff}
 .app-row b{font-size:15px}.app-row .pkg{font-size:12px;color:var(--muted)}
-.badge{display:inline-block;background:#234434;color:#8fe3ae;border-radius:20px;padding:2px 10px;font-size:11.5px;margin:2px 4px 2px 0}
-.badge.warn{background:#4a3a17;color:var(--warn)}
+.badge{display:inline-block;background:var(--panel2);color:var(--accent);border:1px solid var(--line);border-radius:20px;padding:2px 10px;font-size:11.5px;margin:2px 4px 2px 0;cursor:pointer}
+.badge.warn{color:var(--warn)}
 .kv{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13.5px}
 .kv b{text-align:right;word-break:break-all}
-.crumb{font-size:12.5px;color:var(--muted);word-break:break-all;margin-bottom:8px}
-.crumb span{color:var(--accent);cursor:pointer}
+.crumb{font-size:12.5px;color:var(--muted);word-break:break-all;margin-bottom:8px}.crumb span{color:var(--accent);cursor:pointer}
 .file-row{display:flex;align-items:center;gap:11px;padding:11px 6px;border-bottom:1px solid var(--line);cursor:pointer}
-.file-ico{font-size:19px;width:26px;text-align:center;flex:none}
-.file-row .nm{flex:1;word-break:break-all;font-size:14px}
-.file-row .sz{font-size:11.5px;color:var(--muted)}
-#editor{width:100%;height:52vh;background:#0b120e;color:#d6f5df;border:1px solid var(--line);border-radius:12px;padding:12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55}
-pre{white-space:pre-wrap;word-break:break-all;background:#0b120e;color:#c8f7d4;padding:12px;border-radius:12px;font-size:11.5px;max-height:46vh;overflow:auto;border:1px solid var(--line)}
-.chat-me{background:#1f4a33;border-radius:14px 14px 4px 14px;padding:11px 13px;margin:8px 0 8px 36px;font-size:14px;line-height:1.6}
+.file-ico{font-size:19px;width:26px;text-align:center;flex:none}.file-row .nm{flex:1;word-break:break-all;font-size:14px}.file-row .sz{font-size:11.5px;color:var(--muted)}
+#editor{width:100%;height:52vh;background:#0a0e13;color:#d6f5df;border:1px solid var(--line);border-radius:12px;padding:12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55}
+pre{white-space:pre-wrap;word-break:break-all;background:#0a0e13;color:#c8f7d4;padding:12px;border-radius:12px;font-size:11.5px;max-height:46vh;overflow:auto;border:1px solid var(--line)}
+/* 对话（成品式 Agent 首页） */
+#page-chat{padding-bottom:8px}
+.welcome{margin:18px 16px 6px}.welcome .big{font-size:24px;font-weight:800;line-height:1.35}
+.welcome .sub{color:var(--muted);font-size:13px;margin-top:6px;line-height:1.6}
+#chatLog{padding:6px 12px}
+.chat-me{background:var(--accent2);color:#fff;border-radius:16px 16px 4px 16px;padding:11px 13px;margin:10px 0 10px 44px;font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.chat-ai{background:var(--panel);border:1px solid var(--line);border-radius:16px 16px 16px 4px;padding:11px 13px;margin:10px 24px 10px 0;font-size:14px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
 .think{border:1px dashed var(--line);border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12.5px;color:var(--muted)}
-.think summary{cursor:pointer;font-weight:600}
-.think .think-body{white-space:pre-wrap;word-break:break-word;margin-top:6px;max-height:32vh;overflow:auto}
+.think summary{cursor:pointer;font-weight:600}.think .think-body{white-space:pre-wrap;word-break:break-word;margin-top:6px;max-height:32vh;overflow:auto}
 .chat-status{font-size:12px;color:var(--muted);margin-bottom:6px}
 .queue-item{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin:6px 0;font-size:13px}
-button.danger{background:#8c2f2f}
-button:disabled{opacity:.45}
-.chat-ai{background:var(--panel2);border-radius:14px 14px 14px 4px;padding:11px 13px;margin:8px 36px 8px 0;font-size:14px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
-nav{position:fixed;bottom:0;left:0;right:0;background:rgba(18,28,22,.97);display:flex;border-top:1px solid var(--line);z-index:5}
-nav button{flex:1;background:none;color:var(--muted);border-radius:0;padding:10px 0 8px;font-size:12px;font-weight:500}
+#composer{position:sticky;bottom:64px;z-index:15;margin:8px 12px;background:rgba(22,28,36,.98);border:1px solid var(--line);border-radius:18px;padding:10px;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+#composer textarea{border:0;background:transparent;margin:0;padding:4px 6px;resize:none;outline:none}
+#attachRow{display:none;flex-wrap:wrap;margin-bottom:6px}
+.modebar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:0 12px}
+/* 工具箱网格 */
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px}
+.tool{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 8px;text-align:center;cursor:pointer}
+.tool .ico{font-size:27px;display:block;margin-bottom:7px}.tool b{font-size:13.5px;display:block}.tool span{font-size:11px;color:var(--muted);display:block;margin-top:3px;line-height:1.4}
+.sect{margin:16px 16px 2px;font-size:13px;font-weight:700;color:var(--muted);letter-spacing:1px}
+.menurow{display:flex;align-items:center;gap:12px;padding:14px 6px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14.5px}
+.menurow .arr{margin-left:auto;color:var(--muted)}
+.swatch{width:34px;height:34px;border-radius:50%;display:inline-block;margin:4px;cursor:pointer;border:3px solid transparent}
+.swatch.on{border-color:var(--text)}
+/* 抽屉 */
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30;display:none}
+#drawer{position:fixed;top:0;left:0;bottom:0;width:78vw;max-width:320px;background:var(--panel);z-index:31;transform:translateX(-105%);transition:transform .25s;padding:18px 16px;overflow:auto;border-right:1px solid var(--line)}
+#drawer.open{transform:none}
+#drawer h2{margin:4px 0 2px;font-size:19px}
+nav{position:fixed;bottom:0;left:0;right:0;background:rgba(13,17,23,.98);display:flex;border-top:1px solid var(--line);z-index:20}
+nav button{flex:1;background:none;color:var(--muted);border-radius:0;padding:9px 0 7px;font-size:11.5px;font-weight:500}
 nav button .ico{display:block;font-size:20px;margin-bottom:2px}
 nav button.on{color:var(--accent);font-weight:700}
 .page{display:none}.page.on{display:block}
-.toast{position:fixed;left:50%;bottom:88px;transform:translateX(-50%);background:#000d;color:#fff;padding:10px 18px;border-radius:24px;font-size:13.5px;display:none;z-index:9;max-width:88vw;text-align:center}
+.backbar{display:flex;align-items:center;gap:10px;padding:12px 14px 0}.backbar b{font-size:16px}
+.toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:#000d;color:#fff;padding:10px 18px;border-radius:24px;font-size:13.5px;display:none;z-index:40;max-width:88vw;text-align:center}
 </style>
 </head>
 <body>
 <header>
-  <h1>🔧 APK AI 工坊</h1>
-  <div class="sub" id="rootStatus">检测 root 中…</div>
-  <button class="ghost" id="themeBtn" onclick="toggleTheme()" style="position:absolute;right:14px;top:16px;padding:7px 12px">☀️ 浅色</button>
+  <button class="iconbtn" onclick="toggleDrawer(true)">☰</button>
+  <div class="ttl"><h1 id="pageTitle">对话</h1><div class="sub" id="rootStatus">检测 root 中…</div></div>
+  <span class="chip" id="modelChip" onclick="switchPage('me')">未配置模型</span>
+  <button class="iconbtn" id="themeBtn" onclick="toggleTheme()">☀️</button>
 </header>
 
-<section class="page on" id="page-home">
-  <div class="card">
-    <div class="label">📂 我的工作区</div>
-    <div id="projectList" class="small">暂无项目，从下面选一个应用开始</div>
+<div id="scrim" onclick="toggleDrawer(false)"></div>
+<aside id="drawer">
+  <h2>🔧 APK AI 工坊</h2>
+  <div class="small">v2.0 · AI Agent 逆向工作台<br>原包不覆盖 · 改文件先确认 · Key 只存本机</div>
+  <div class="sect" style="margin-left:0">导航</div>
+  <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
+  <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
+  <div class="menurow" onclick="navTo('tools')">🧰 工具箱</div>
+  <div class="menurow" onclick="navTo('term')">💻 终端</div>
+  <div class="menurow" onclick="navTo('me')">👤 我的 / 设置</div>
+  <div class="sect" style="margin-left:0">会话</div>
+  <div class="row"><button class="ghost grow" onclick="newChat()">＋ 新对话</button><button class="ghost grow" onclick="saveSession()">保存会话</button></div>
+  <div id="sessionList" class="small" style="margin-top:8px"></div>
+  <div class="sect" style="margin-left:0">最近工作区</div>
+  <div id="drawerProjects" class="small">暂无</div>
+</aside>
+
+<!-- 对话 Agent（首页核心） -->
+<section class="page on" id="page-chat">
+  <div class="welcome" id="welcomeBox">
+    <div class="big">你好，我是工坊 Agent</div>
+    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；开 Agent 模式还能自己读文件、搜 Dex、抓日志、改文件（先经你确认）。</div>
+    <div style="margin-top:10px">
+      <span class="chip" onclick="suggest('分析当前 APK：框架、加固、敏感权限和主要组件')">🔍 分析当前 APK</span>
+      <span class="chip" onclick="suggest('这个 APK 的广告可能在哪？给出可验证的定位步骤')">📢 广告定位</span>
+      <span class="chip" onclick="suggest('帮我看看 AndroidManifest 的组件和权限有没有异常')">📄 看 Manifest</span>
+      <span class="chip" onclick="navTo('apps')">📱 先选应用</span>
+    </div>
   </div>
-  <div class="card">
-    <div class="label">选择应用打开工作区</div>
-    <input type="search" id="appSearch" placeholder="搜应用名或包名">
-    <div id="appList" class="small">加载中…</div>
+  <div class="modebar">
+    <select id="skillSel" style="flex:1;padding:9px;border-radius:20px;margin:6px 0"><option value="">技能：无</option><option value="ad">技能：广告定位</option><option value="crash">技能：崩溃分析</option><option value="packer">技能：加固判断</option><option value="perm">技能：权限审计</option><option value="hook">技能：Hook 方案</option></select>
+    <span class="chip" id="agentChip" onclick="toggleAgent()">🤖 Agent 工具</span>
+    <input type="checkbox" id="agentMode" style="display:none">
   </div>
-  <div class="card">
-    <div class="label">从系统文件管理器选择</div>
-    <button onclick="pickFromSystem()" style="width:100%;padding:15px;font-size:16px">📂 打开系统文件管理器选 APK</button>
-    <div class="small" style="margin-top:8px">在系统文件管理器里浏览任意目录，点选 APK 后自动复制进工坊并打开工作区。</div>
-    <div class="small" id="storageInfo" style="margin-top:8px"></div>
-    <button class="ghost" onclick="B&&B.requestAllFiles()" style="margin-top:8px">授权全部文件访问（工作区存到 /sdcard/APK工坊）</button>
-  </div>
-  <div class="card">
-    <div class="label">或输入 APK 路径</div>
-    <input type="text" id="apkPath" placeholder="/sdcard/Download/xxx.apk">
-    <button onclick="openByPath()">打开工作区</button>
+  <div id="todoList" style="padding:0 12px"></div>
+  <div id="chatLog"></div>
+  <div class="small" id="chatCtxInfo" style="padding:0 16px"></div>
+  <div id="composer">
+    <div id="attachRow">
+      <span class="chip" onclick="attachCtx('report')">📊 附分析报告</span>
+      <span class="chip" onclick="attachCtx('file')">📄 附当前文件</span>
+      <span class="chip" onclick="attachCtx('log')">🧪 附日志</span>
+      <span class="chip" onclick="attachCtx('dex')">🧩 附 Dex 结果</span>
+      <span class="chip" onclick="navTo('apps')">📱 选应用/APK</span>
+    </div>
+    <textarea id="chatInput" rows="2" placeholder="问 Agent，或下达任务…"></textarea>
+    <div id="queueList"></div>
+    <div class="row">
+      <button class="iconbtn" onclick="toggleAttach()" title="附件">＋</button>
+      <button class="iconbtn" onclick="startVoice()" title="语音输入">🎤</button>
+      <span class="grow"></span>
+      <button class="ghost" onclick="clearChat()">清空</button>
+      <button class="danger" id="stopBtn" onclick="stopChat()" style="display:none">⏹ 停止</button>
+      <button id="sendBtn" onclick="sendChat()">发送 ➤</button>
+    </div>
+    <div class="row" id="insertRow" style="display:none;margin-top:8px"><button class="grow" onclick="insertChat()">➕ 插入并继续</button><button class="ghost" onclick="queueChat()">排队发送</button></div>
   </div>
 </section>
 
+<!-- 应用与工作区 -->
+<section class="page" id="page-apps">
+  <div class="card"><div class="label">📂 我的工作区</div>
+    <div id="projectList" class="small">暂无项目，从下面选一个应用开始</div></div>
+  <div class="card"><div class="label">选择应用打开工作区</div>
+    <input type="search" id="appSearch" placeholder="搜应用名或包名">
+    <div id="appList" class="small">加载中…</div></div>
+  <div class="card"><div class="label">从系统文件管理器选择</div>
+    <button onclick="pickFromSystem()" style="width:100%;padding:15px;font-size:16px">📂 打开系统文件管理器选 APK</button>
+    <div class="small" style="margin-top:8px">浏览任意目录，点选 APK 后自动复制进工坊并打开工作区。</div>
+    <div class="small" id="storageInfo" style="margin-top:8px"></div>
+    <button class="ghost" onclick="B&&B.requestAllFiles()" style="margin-top:8px">授权全部文件访问（工作区存到 /sdcard/APK工坊）</button></div>
+  <div class="card"><div class="label">或输入 APK 路径</div>
+    <input type="text" id="apkPath" placeholder="/sdcard/Download/xxx.apk">
+    <button onclick="openByPath()">打开工作区</button></div>
+</section>
+
+<!-- 工具箱 -->
+<section class="page" id="page-tools">
+  <div class="sect">逆向工具</div>
+  <div class="grid">
+    <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
+    <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
+    <div class="tool" onclick="switchPage('analysis')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
+    <div class="tool" onclick="switchPage('test')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
+    <div class="tool" onclick="switchPage('test')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
+    <div class="tool" onclick="switchPage('plugin')"><span class="ico">🪝</span><b>插件模板</b><span>Hook 脚本骨架</span></div>
+  </div>
+  <div class="sect">扩展</div>
+  <div class="grid">
+    <div class="tool" onclick="switchPage('mcp')"><span class="ico">🔌</span><b>MCP</b><span>服务器配置 / 测试</span></div>
+    <div class="tool" onclick="switchPage('me')"><span class="ico">🎓</span><b>技能与提示词</b><span>预设 / 自定义</span></div>
+    <div class="tool" onclick="switchPage('perf')"><span class="ico">📈</span><b>性能</b><span>设备 / 内存 / 电量</span></div>
+    <div class="tool" onclick="switchPage('browser')"><span class="ico">🌐</span><b>浏览器</b><span>打开网页查资料</span></div>
+    <div class="tool" onclick="switchPage('term')"><span class="ico">💻</span><b>终端</b><span>shell / root</span></div>
+    <div class="tool" onclick="switchPage('exp')"><span class="ico">🧬</span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
+  </div>
+</section>
+
+<!-- 工作区文件（辅助） -->
 <section class="page" id="page-files">
-  <div class="card">
-    <div class="label" id="wsTitle">工作区</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>工作区文件</b></div>
+  <div class="card"><div class="label" id="wsTitle">工作区</div>
     <div class="crumb" id="crumb"></div>
     <div class="row"><input type="search" id="wsKw" placeholder="工作区全文搜索" style="margin:0"><button class="ghost" onclick="wsSearch()">搜索</button><button class="ghost" onclick="newFile()">新建</button></div>
     <pre id="wsOut" style="display:none"></pre>
-    <div id="fileList" class="small">先选一个应用</div>
-  </div>
+    <div id="fileList" class="small">先选一个应用</div></div>
   <div class="card" id="editorCard" style="display:none">
     <div class="row"><div class="label grow" id="editorTitle" style="margin:0">编辑</div>
-      <button class="ghost" onclick="closeEditor()">关闭</button>
-      <button onclick="saveFile()">保存</button></div>
-    <div class="row" style="margin:8px 0">
-      <input type="search" id="findText" placeholder="在当前文件查找" style="margin:0">
-      <button class="ghost" onclick="findInFile()">查找</button>
-      <button class="ghost" onclick="toggleWrap()">换行</button>
-      <button class="ghost" onclick="fontStep(1)">A+</button>
-      <button class="ghost" onclick="fontStep(-1)">A-</button></div>
+      <button class="ghost" onclick="closeEditor()">关闭</button><button onclick="saveFile()">保存</button></div>
+    <div class="row" style="margin:8px 0"><input type="search" id="findText" placeholder="在当前文件查找" style="margin:0">
+      <button class="ghost" onclick="findInFile()">查找</button><button class="ghost" onclick="toggleWrap()">换行</button>
+      <button class="ghost" onclick="fontStep(1)">A+</button><button class="ghost" onclick="fontStep(-1)">A-</button></div>
     <textarea id="editor" spellcheck="false" wrap="off"></textarea>
-    <div class="small" id="editorHint"></div>
-  </div>
+    <div class="small" id="editorHint"></div></div>
 </section>
 
+<!-- 分析 + Dex（辅助） -->
 <section class="page" id="page-analysis">
-  <div class="card"><div class="label">🔍 分析报告</div>
-    <div id="report" class="small">先打开一个工作区</div></div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>分析 / Dex 搜索</b></div>
+  <div class="card"><div class="label">🔍 分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
   <div class="card"><div class="label">🧩 Dex 搜索</div>
     <div class="small">在当前 APK 的 dex 里搜字符串 / 类名 / 方法名（静态搜索，加固包可能无结果）。</div>
     <input type="search" id="dexKw" placeholder="关键词，如 admob / onCreate / http">
     <div class="row"><select id="dexMode" style="flex:1;padding:12px;border-radius:11px"><option value="strings">字符串</option><option value="classes">类名</option><option value="methods">方法</option></select>
     <button onclick="dexSearch()">搜索</button><button class="ghost" onclick="dexToAi()">发给 AI</button></div>
-    <pre id="dexOut" style="display:none"></pre>
-  </div>
+    <pre id="dexOut" style="display:none"></pre></div>
 </section>
 
-<section class="page" id="page-ai">
-  <div class="card"><div class="label">🤖 AI 设置</div>
+<!-- 日志 + 打包（辅助） -->
+<section class="page" id="page-test">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>日志 / 打包</b></div>
+  <div class="card"><div class="label">🧪 日志</div>
+    <div class="small">抓取当前应用的 logcat 崩溃日志，可发给 AI 分析</div>
+    <div class="row" style="margin-top:10px"><button onclick="grabLog()">抓日志</button>
+      <button class="ghost" onclick="logToAi()">发给 AI</button><button class="ghost" onclick="copyLog()">复制</button></div>
+    <div class="row" style="margin-top:8px"><input type="search" id="logFilter" placeholder="过滤关键词（留空看全部）" style="margin:0" oninput="renderLog()">
+      <button class="ghost" onclick="setLogLevel('E')">只看错误</button><button class="ghost" onclick="setLogLevel()">全部</button></div>
+    <pre id="logOut" style="display:none"></pre></div>
+  <div class="card"><div class="label">📦 修改版本号并打包</div>
+    <div class="small">改当前工作区版本号，重打包并用工坊测试签名（与原版不同，安装前需卸载原版）。</div>
+    <input type="text" id="newVersion" placeholder="新版本号，如 9.9.9（与原版同长度）">
+    <button onclick="packVersion()">修改并打包</button>
+    <div class="small" id="packResult"></div></div>
+</section>
+
+<!-- 终端 -->
+<section class="page" id="page-term">
+  <div class="card"><div class="label">💻 终端</div>
+    <div class="small">普通 shell 或 root 执行，60 秒超时。危险命令先想清楚再跑。</div>
+    <div class="row" style="margin:8px 0;flex-wrap:wrap"><button class="ghost" onclick="quickCmd('id')">id</button><button class="ghost" onclick="quickCmd('getprop ro.build.version.release')">安卓版本</button><button class="ghost" onclick="quickCmd('df -h /sdcard')">存储</button><button class="ghost" onclick="quickCmd('pm list packages -3 | head -20')">第三方包</button></div>
+    <input type="text" id="termCmd" placeholder="输入命令，如 ls /sdcard">
+    <div class="row"><label class="small grow"><input type="checkbox" id="termRoot" style="width:auto"> root 执行</label><button onclick="runTerm()">执行</button></div>
+    <pre id="termOut" style="display:none"></pre>
+    <div class="small" id="termHist"></div></div>
+  <div class="card"><div class="label">📱 当前应用操作</div>
+    <div class="row"><button class="ghost" onclick="appAct('launch')">启动</button><button class="ghost" onclick="appAct('forceStop')">强制停止</button><button class="ghost" onclick="appAct('clearData')">清除数据</button></div></div>
+</section>
+
+<!-- 插件模板 -->
+<section class="page" id="page-plugin">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>脚本插件模板</b></div>
+  <div class="card"><div class="label">🪝 生成插件模板</div>
+    <div class="small">生成插件骨架（info.prop + main.java Hook 模板），部署与 API 以你用的模块框架文档为准。</div>
+    <input type="text" id="plName" placeholder="插件名"><input type="text" id="plPkg" placeholder="目标包名">
+    <input type="text" id="plCls" placeholder="目标类名，如 com.example.MainActivity"><input type="text" id="plMethod" placeholder="目标方法名，如 onCreate">
+    <button onclick="makePlugin()">生成模板</button><div class="small" id="plResult"></div></div>
+</section>
+
+<!-- MCP -->
+<section class="page" id="page-mcp">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>MCP 服务器</b></div>
+  <div class="card"><div class="label">🔌 添加 MCP 服务器</div>
+    <div class="small">填 HTTP 型 MCP 服务器地址，可测试 initialize 握手并列工具。配置只存本机；Agent 自动调用 MCP 工具为后续版本，当前先配置与连通性测试。</div>
+    <input type="text" id="mcpName" placeholder="名称，如 本地工具">
+    <input type="text" id="mcpUrl" placeholder="地址，如 http://127.0.0.1:8080/mcp">
+    <input type="text" id="mcpToken" placeholder="令牌（可选，只存本机）">
+    <button onclick="addMcp()">保存服务器</button>
+    <div id="mcpList" style="margin-top:10px"></div>
+    <pre id="mcpOut" style="display:none"></pre></div>
+</section>
+
+<!-- 性能 -->
+<section class="page" id="page-perf">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>性能 / 设备</b></div>
+  <div class="card"><div class="label">📈 设备与性能</div><div id="devInfo" class="small">加载中…</div>
+    <div id="perfInfo" class="small" style="margin-top:8px"></div>
+    <button class="ghost" style="margin-top:10px" onclick="refreshPerf()">刷新</button></div>
+</section>
+
+<!-- 浏览器 -->
+<section class="page" id="page-browser">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>浏览器</b></div>
+  <div class="card"><div class="label">🌐 打开网页</div>
+    <input type="text" id="webUrl" placeholder="https://…">
+    <button onclick="openWeb()">用系统浏览器打开</button>
+    <div class="small" style="margin-top:8px">查文档、SDK 说明等资料用；下载的 APK 可回「应用」页从文件管理器打开。</div></div>
+</section>
+
+<!-- 实验功能 -->
+<section class="page" id="page-exp">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>实验功能</b></div>
+  <div class="card small"><b>🧬 预留（架构级，当前未实现）</b><br><br>
+    • LSPosed 注入与界面检查：需把工坊做成 LSPosed 模块注入宿主进程，与现有 WebView 架构不同，界面先预留。<br>
+    • BSH 运行时 Hook：同上，当前提供插件模板生成替代。<br>
+    • Ubuntu 沙箱 / X11：需 proot/chroot 镜像与前台服务，体积大，当前用终端 shell/root 替代。<br>
+    • 性能悬浮窗：需悬浮窗权限与前台服务，后续按需单加；当前性能页可看设备/内存/电量。<br><br>
+    这些不是已可用功能，不要当已实现。</div>
+</section>
+
+<!-- 我的 / 设置 -->
+<section class="page" id="page-me">
+  <div class="card"><div class="label">🤖 模型服务商</div>
     <input type="text" id="aiBaseUrl" placeholder="接口地址，如 https://api.example.com/v1">
     <input type="text" id="aiModel" placeholder="模型名">
     <input type="password" id="aiKey" placeholder="API Key（只存本机）">
     <button onclick="saveAi()">保存设置</button>
     <div class="row" style="margin-top:8px"><input type="text" id="profileName" placeholder="配置名（多模型切换）" style="margin:0"><button class="ghost" onclick="saveProfile()">存为配置</button></div>
     <div id="profileList" class="small"></div>
+    <div class="small" id="aiStatus"></div></div>
+  <div class="card"><div class="label">🎓 技能与提示词</div>
+    <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认）">
-    <div class="small" id="aiStatus"></div>
-  </div>
-  <div class="card"><div class="label">AI 助手（带工作区上下文）</div>
-    <div class="row"><select id="skillSel" style="flex:1;padding:11px;border-radius:11px"><option value="">技能：无</option><option value="ad">广告定位</option><option value="crash">崩溃分析</option><option value="packer">加固判断</option><option value="perm">权限审计</option><option value="hook">Hook 方案</option></select>
-    <label class="small"><input type="checkbox" id="agentMode" style="width:auto"> Agent 工具模式</label></div>
-    <div class="small">Agent 模式：AI 可调用读文件/Dex 搜索/工作区搜索/改文件（先确认）/跑命令（先确认）/抓日志等工具，多步完成任务。接口需支持 tool calling，不支持会自动提示改普通模式。</div>
-    <div id="todoList"></div>
-    <div class="row" style="margin:6px 0"><button class="ghost" onclick="saveSession()">保存会话</button><button class="ghost" onclick="exportChat()">导出对话</button></div>
-    <div id="sessionList" class="small"></div>
-    <div id="chatLog"></div>
-    <textarea id="chatInput" rows="3" placeholder="比如：这个 APK 广告可能在哪？帮我看看 AndroidManifest"></textarea>
-    <div id="queueList"></div>
-    <div class="row"><button class="grow" id="sendBtn" onclick="sendChat()">发送</button><button class="danger" id="stopBtn" onclick="stopChat()" style="display:none">⏹ 停止</button><button class="ghost" onclick="clearChat()">清空</button></div>
-    <div class="row" id="insertRow" style="display:none;margin-top:8px"><button class="grow" onclick="insertChat()">➕ 插入并继续（停当前，带新要求续答）</button><button class="ghost" onclick="queueChat()">排队发送</button></div>
-    <div class="small" id="chatCtxInfo"></div>
-  </div>
-</section>
-
-<section class="page" id="page-test">
-  <div class="card"><div class="label">🧪 测试 / 日志</div>
-    <div class="small">抓取当前应用的 logcat 崩溃日志，可发给 AI 分析</div>
-    <div class="row" style="margin-top:10px">
-      <button onclick="grabLog()">抓日志</button>
-      <button class="ghost" onclick="logToAi()">发给 AI</button>
-      <button class="ghost" onclick="copyLog()">复制</button>
-    </div>
-    <div class="row" style="margin-top:8px">
-      <input type="search" id="logFilter" placeholder="过滤关键词（留空看全部）" style="margin:0" oninput="renderLog()">
-      <button class="ghost" onclick="setLogLevel('E')">只看错误</button>
-      <button class="ghost" onclick="setLogLevel()">全部</button>
-    </div>
-    <pre id="logOut" style="display:none"></pre>
-  </div>
-  <div class="card"><div class="label">📦 修改版本号并打包</div>
-    <div class="small">改当前工作区的版本号，重打包并用工坊测试签名签名（签名与原版不同，安装前需卸载原版）。</div>
-    <input type="text" id="newVersion" placeholder="新版本号，如 9.9.9（与原版同长度）">
-    <button onclick="packVersion()">修改并打包</button>
-    <div class="small" id="packResult"></div>
-  </div>
-  <div class="card small"><b>APK AI 工坊 v1.5</b><br>用法：首页选应用或 APK 建工作区 → 文件页浏览编辑 → 分析页看报告 → AI 页带上下文提问 → 测试页抓日志、改版本号打包。<br>边界：原包不覆盖；AI 改文件先预览确认；Key 只存本机；root 命令白名单；测试签名与原版不同，装打包产物前先卸载原版。<br>v1.5：借鉴成品工具补齐 Agent 工具调用（读/搜/改/命令/日志，改文件与命令先确认）、Dex 字符串/类/方法搜索、工作区全文搜索与文件新建/重命名/删除、终端（shell/root）、设备信息与应用启动/停止/清数据、脚本插件模板生成、技能预设、自定义提示词、多模型配置、会话保存/导出。v1.1：聊天流式回复、思考过程折叠展示（接口不返回思考时只显示发送/等待/字数/耗时状态）、回复中可停止/插入新要求/排队发送。v1.0：root 逐路径实测+授权引导、打包流式防大包溢出与 .so/arsc 对齐、工作区跟随存储回退、源 APK 变化提示重解包。v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
-</section>
-
-<section class="page" id="page-term">
-  <div class="card"><div class="label">💻 终端</div>
-    <div class="small">普通 shell 或 root 执行，60 秒超时。危险命令先想清楚再跑。</div>
-    <div class="row" style="margin:8px 0"><button class="ghost" onclick="quickCmd('id')">id</button><button class="ghost" onclick="quickCmd('getprop ro.build.version.release')">安卓版本</button><button class="ghost" onclick="quickCmd('df -h /sdcard')">存储</button><button class="ghost" onclick="quickCmd('pm list packages -3 | head -20')">第三方包</button></div>
-    <input type="text" id="termCmd" placeholder="输入命令，如 ls /sdcard">
-    <div class="row"><label class="small grow"><input type="checkbox" id="termRoot" style="width:auto"> root 执行</label><button onclick="runTerm()">执行</button></div>
-    <pre id="termOut" style="display:none"></pre>
-    <div class="small" id="termHist"></div>
-  </div>
-  <div class="card"><div class="label">📱 设备信息</div><div id="devInfo" class="small">加载中…</div>
-    <div class="row" style="margin-top:8px"><button class="ghost" onclick="appAct('launch')">启动当前应用</button><button class="ghost" onclick="appAct('forceStop')">强制停止</button><button class="ghost" onclick="appAct('clearData')">清除数据</button></div>
-  </div>
-  <div class="card"><div class="label">🧩 生成脚本插件模板</div>
-    <div class="small">生成插件骨架（info.prop + main.java Hook 模板），部署与 API 以你用的模块框架文档为准。</div>
-    <input type="text" id="plName" placeholder="插件名"><input type="text" id="plPkg" placeholder="目标包名">
-    <input type="text" id="plCls" placeholder="目标类名，如 com.example.MainActivity"><input type="text" id="plMethod" placeholder="目标方法名，如 onCreate">
-    <button onclick="makePlugin()">生成模板</button><div class="small" id="plResult"></div>
-  </div>
+    <button class="ghost" onclick="toast('提示词已生效（对话时读取）')">确认</button></div>
+  <div class="card"><div class="label">🎨 外观</div>
+    <div class="small">主题色</div><div id="palette"></div>
+    <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
+  <div class="card"><div class="label">💾 存储</div>
+    <div class="small" id="storageInfo2"></div>
+    <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
+  <div class="card small"><b>APK AI 工坊 v2.0</b><br>
+    界面大改：对话 Agent 为首页核心，应用/工具箱/终端/我的四区，工作区/分析/Dex/日志/打包作为工具融入；新增抽屉会话、附件上下文、语音输入入口、MCP 配置与连通测试、性能页、浏览器入口、主题色。<br>
+    边界：原包不覆盖；AI 改文件先预览确认；Key 只存本机；root 命令先确认；测试签名与原版不同，装打包产物前先卸载原版。<br>
+    历史：v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
 </section>
 
 <nav>
-  <button data-page="home" class="on"><span class="ico">🏠</span>首页</button>
-  <button data-page="files"><span class="ico">📁</span>文件</button>
-  <button data-page="analysis"><span class="ico">🔍</span>分析</button>
-  <button data-page="ai"><span class="ico">🤖</span>AI</button>
-  <button data-page="test"><span class="ico">🧪</span>测试</button>
+  <button data-page="chat" class="on"><span class="ico">💬</span>对话</button>
+  <button data-page="apps"><span class="ico">📱</span>应用</button>
+  <button data-page="tools"><span class="ico">🧰</span>工具箱</button>
   <button data-page="term"><span class="ico">💻</span>终端</button>
+  <button data-page="me"><span class="ico">👤</span>我的</button>
 </nav>
 <div class="toast" id="toast"></div>
-
 <script>
+
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,wsPath='',curDir='',editPath='';
 function $(id){return document.getElementById(id)}
@@ -215,14 +341,20 @@ document.querySelectorAll('nav button').forEach(function(b){
 });
 function toggleTheme(){var light=document.body.classList.toggle('light');
   localStorage.setItem('apkstudio_theme',light?'light':'dark');
-  $('themeBtn').textContent=light?'🌙 深色':'☀️ 浅色'}
+  $('themeBtn').textContent=light?'🌙':'☀️'}
 if(localStorage.getItem('apkstudio_theme')==='light'){document.body.classList.add('light');
-  setTimeout(function(){$('themeBtn').textContent='🌙 深色'},0)}
+  setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件模板',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools'};
 function switchPage(p){
+  var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
-    x.classList.toggle('on',x.dataset.page===p)});
+    x.classList.toggle('on',x.dataset.page===nav)});
   document.querySelectorAll('.page').forEach(function(x){
     x.classList.toggle('on',x.id==='page-'+p)});
+  $('pageTitle').textContent=PAGE_TITLES[p]||'APK AI 工坊';
+  window.scrollTo(0,0);
+  if(p==='perf')refreshPerf();
 }
 if(B){
   try{$('rootStatus').textContent='root: '+B.rootCheck();$('storageInfo').textContent='工作区位置：'+B.storageInfo()}catch(e){$('rootStatus').textContent='root 检测失败'}
@@ -630,7 +762,7 @@ function grabLog(){
 function logToAi(){
   var log=$('logOut').textContent;
   if(!log||log==='抓取中…'){toast('先抓日志');return}
-  switchPage('ai');
+  switchPage('chat');
   sendChat('分析这段日志，崩溃原因是什么？\n'+log.slice(0,6000));
 }
 
@@ -667,7 +799,7 @@ function dexSearch(){
     $('dexOut').textContent='共 '+d.total+' 条（显示前 '+d.hits.length+'）\n'+lastDex;
   },60);
 }
-function dexToAi(){if(!lastDex){toast('先搜索');return}switchPage('ai');sendChat('分析这些 Dex 搜索结果：\n'+lastDex.slice(0,6000))}
+function dexToAi(){if(!lastDex){toast('先搜索');return}switchPage('chat');sendChat('分析这些 Dex 搜索结果：\n'+lastDex.slice(0,6000))}
 function wsSearch(){
   if(!wsPath){toast('先打开工作区');return}
   var kw=$('wsKw').value.trim();if(!kw)return;
@@ -796,6 +928,112 @@ function sendAgent(text,s){
   }
   loop();
 }
+
+// ---- v2.0 界面 ----
+function toggleDrawer(open){
+  $('drawer').classList.toggle('open',!!open);
+  $('scrim').style.display=open?'block':'none';
+  if(open)renderDrawerProjects();
+}
+function navTo(p){toggleDrawer(false);switchPage(p)}
+function renderDrawerProjects(){
+  if(!B)return;var ps=[];try{ps=JSON.parse(B.listProjects()||'[]')}catch(e){}
+  $('drawerProjects').innerHTML=ps.length?ps.slice(0,8).map(function(p){
+    return '<div class="menurow" onclick="toggleDrawer(false);openProject(\''+esc(p.path)+'\',\''+esc(p.name)+'\')">📂 '+esc(p.name)+'</div>'}).join(''):'暂无';
+}
+function newChat(){toggleDrawer(false);clearChat();switchPage('chat')}
+function suggest(t){$('chatInput').value=t;sendChat()}
+function toggleAgent(){
+  var c=$('agentMode');c.checked=!c.checked;
+  $('agentChip').classList.toggle('on',c.checked);
+  toast(c.checked?'Agent 工具模式开：AI 可调工具多步执行':'Agent 工具模式关：普通聊天');
+}
+function toggleAttach(){var r=$('attachRow');r.style.display=r.style.display==='flex'?'none':'flex'}
+function attachCtx(kind){
+  toggleAttach();
+  var t='';
+  if(kind==='report')t=report?'【分析报告】'+JSON.stringify(report).slice(0,3000)+'\n':'（暂无报告，先打开工作区）';
+  if(kind==='file')t=editPath?'【当前文件 '+editPath+'】\n'+$('editor').value.slice(0,3000)+'\n':'（暂无打开文件）';
+  if(kind==='log')t=rawLog?'【日志】\n'+rawLog.slice(0,3000)+'\n':'（暂无日志，先到工具箱抓日志）';
+  if(kind==='dex')t=lastDex?'【Dex 搜索结果】\n'+lastDex.slice(0,3000)+'\n':'（暂无 Dex 结果，先到工具箱搜索）';
+  $('chatInput').value=t+$('chatInput').value;$('chatInput').focus();
+}
+function startVoice(){
+  if(B&&B.startVoice){toast('请说话…');B.startVoice()}
+  else toast('当前版本无语音桥，请打字输入');
+}
+window.__voiceCallback=function(t){
+  if(!t){toast('没听清，请重试');return}
+  $('chatInput').value=($('chatInput').value+t);$('chatInput').focus();
+};
+function refreshModelChip(){
+  try{var s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}');
+    $('modelChip').textContent=s.model?s.model.slice(0,18):'未配置模型';}catch(e){}
+}
+var _saveAi=saveAi;saveAi=function(){_saveAi();refreshModelChip()};
+var _useProfile=useProfile;useProfile=function(i){_useProfile(i);refreshModelChip()};
+refreshModelChip();
+// 主题色
+var PALETTE=[['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
+function applyAccent(i){
+  var c=PALETTE[i]||PALETTE[0];
+  document.documentElement.style.setProperty('--accent',c[0]);
+  document.documentElement.style.setProperty('--accent2',c[1]);
+  localStorage.setItem('apkstudio_accent',i);
+  document.querySelectorAll('.swatch').forEach(function(el,j){el.classList.toggle('on',j===i)});
+}
+$('palette').innerHTML=PALETTE.map(function(c,i){
+  return '<span class="swatch" style="background:'+c[0]+'" onclick="applyAccent('+i+')"></span>'}).join('');
+applyAccent(parseInt(localStorage.getItem('apkstudio_accent')||'0',10)||0);
+if(B){try{$('storageInfo2').textContent='工作区位置：'+B.storageInfo()}catch(e){}}
+// MCP 配置
+function mcpServers(){try{return JSON.parse(localStorage.getItem('apkstudio_mcp')||'[]')}catch(e){return[]}}
+function renderMcp(){
+  $('mcpList').innerHTML=mcpServers().map(function(m,i){
+    return '<div class="menurow"><div class="grow"><b>'+esc(m.name)+'</b><br><span class="small">'+esc(m.url)+'</span></div>'+
+    '<button class="ghost" onclick="testMcp('+i+')">测试</button>'+
+    '<button class="ghost" onclick="delMcp('+i+')">✕</button></div>'}).join('')||'<div class="small">暂无 MCP 服务器</div>';
+}
+function addMcp(){
+  var name=$('mcpName').value.trim(),url=$('mcpUrl').value.trim();
+  if(!name||!/^https?:\/\//.test(url)){toast('填名称和 http(s) 地址');return}
+  var ss=mcpServers();ss.push({name:name,url:url,token:$('mcpToken').value.trim()});
+  localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));renderMcp();toast('MCP 已保存（只存本机）');
+}
+function delMcp(i){var ss=mcpServers();ss.splice(i,1);localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));renderMcp()}
+function testMcp(i){
+  var m=mcpServers()[i];if(!m||!B)return;
+  $('mcpOut').style.display='block';$('mcpOut').textContent='连接 '+m.url+' …';
+  var id='cb'+(++seq);
+  aiCallbacks[id]=function(ok,status,body){
+    $('mcpOut').textContent='HTTP '+status+'\n'+String(body).slice(0,3000);
+  };
+  var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
+  if(m.token)headers['Authorization']='Bearer '+m.token;
+  B.httpPost(m.url,JSON.stringify(headers),JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',
+    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.0'}}}),id);
+}
+renderMcp();
+// 性能
+function refreshPerf(){
+  if(!B)return;
+  try{var di=JSON.parse(B.deviceInfo());
+    $('devInfo').innerHTML=kv('机型',di.model)+kv('系统',di.android)+kv('ABI',di.abi)+
+    kv('存储可用',Math.round(di.storageFreeMB/1024)+' / '+Math.round(di.storageTotalMB/1024)+' GB')+
+    kv('内存可用',di.ramFreeMB+' / '+di.ramTotalMB+' MB');
+  }catch(e){}
+  try{var p=JSON.parse(B.perfInfo());
+    $('perfInfo').innerHTML=kv('电量',p.battery+'%'+(p.charging?'（充电中）':''))+
+    kv('运行时间',Math.floor(p.uptimeMin/60)+' 小时 '+(p.uptimeMin%60)+' 分')+
+    kv('本应用内存',p.appMemMB+' MB')+kv('CPU 核心',p.cores);
+  }catch(e){$('perfInfo').textContent='性能信息不可用（旧桥）'}
+}
+function openWeb(){
+  var u=$('webUrl').value.trim();if(!u)return;
+  if(!/^https?:\/\//.test(u))u='https://'+u;
+  if(B&&B.openBrowser)B.openBrowser(u);else window.open(u);
+}
+
 </script>
 </body>
 </html>
