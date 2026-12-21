@@ -34,6 +34,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
     private WebView webView;
@@ -96,16 +97,79 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private Process execSu(String cmd) throws Exception {
-        String[] paths = {"su", "/system/bin/su", "/system/xbin/su",
-                "/sbin/su", "/data/adb/magisk/su", "/debug_ramdisk/su"};
-        Exception last = null;
-        for (String path : paths) {
-            try {
-                return Runtime.getRuntime().exec(new String[]{path, "-c", cmd});
-            } catch (Exception e) { last = e; }
+    private static final String[] SU_PATHS = {"su", "/system/bin/su",
+            "/system/xbin/su", "/sbin/su", "/data/adb/magisk/su",
+            "/debug_ramdisk/su"};
+    private String workingSu = null;
+    private String suProbeLog = "";
+
+    private static class CmdResult {
+        String out = "", err = "";
+        int exit = -1;
+        boolean timeout = false;
+    }
+
+    // 带超时运行命令，同时读 stdout/stderr 防管道堵死
+    private CmdResult runCmd(String[] argv, long timeoutMs) throws Exception {
+        final Process p = Runtime.getRuntime().exec(argv);
+        final StringBuilder out = new StringBuilder();
+        final StringBuilder err = new StringBuilder();
+        Thread t1 = new Thread(new Runnable() {
+            public void run() {
+                try { out.append(readAll(p.getInputStream())); }
+                catch (Exception ignored) {}
+            }
+        });
+        Thread t2 = new Thread(new Runnable() {
+            public void run() {
+                try { err.append(readAll(p.getErrorStream())); }
+                catch (Exception ignored) {}
+            }
+        });
+        t1.start(); t2.start();
+        CmdResult r = new CmdResult();
+        if (!p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+            r.timeout = true;
+            p.destroyForcibly();
+        } else {
+            r.exit = p.exitValue();
         }
-        throw last;
+        t1.join(2000); t2.join(2000);
+        r.out = out.toString();
+        r.err = err.toString();
+        return r;
+    }
+
+    // 逐个 su 路径实测 id，必须 uid=0 才算可用；记录每个路径失败原因
+    private synchronized String findSu() {
+        if (workingSu != null) return workingSu;
+        StringBuilder log = new StringBuilder();
+        for (String path : SU_PATHS) {
+            try {
+                CmdResult r = runCmd(new String[]{path, "-c", "id"}, 8000);
+                if (!r.timeout && r.out.contains("uid=0")) {
+                    workingSu = path;
+                    suProbeLog = log.toString();
+                    return path;
+                }
+                String why = r.timeout ? "超时（可能在等授权弹窗）"
+                        : ("exit=" + r.exit + " "
+                           + (r.err.trim().isEmpty() ? r.out.trim() : r.err.trim()));
+                log.append(path).append(": ").append(why).append("\n");
+            } catch (Exception e) {
+                log.append(path).append(": ").append(e.getMessage()).append("\n");
+            }
+        }
+        suProbeLog = log.toString();
+        return null;
+    }
+
+    private CmdResult runSu(String cmd, long timeoutMs) throws Exception {
+        String su = findSu();
+        if (su == null) throw new Exception("无可用 su\n" + suProbeLog);
+        CmdResult r = runCmd(new String[]{su, "-c", cmd}, timeoutMs);
+        if (r.timeout) throw new Exception("root 命令超时（" + timeoutMs / 1000 + " 秒）");
+        return r;
     }
 
     private File storageRoot() {
@@ -166,14 +230,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String rootCheck() {
-            try {
-                Process p = execSu("id");
-                String out = readAll(p.getInputStream());
-                p.waitFor();
-                return out.trim();
-            } catch (Exception e) {
-                return "ERROR: " + e.getMessage();
-            }
+            String su = findSu();
+            if (su != null) return "uid=0(root) 可用，经 " + su;
+            return "不可用。逐路径结果：\n" + suProbeLog
+                    + "处理：打开 Magisk → 超级用户 → 给「APK AI 工坊」授权，"
+                    + "或重新打开本应用时在授权弹窗点「允许」；"
+                    + "若 Magisk 里没有本应用记录，检查 Magisk 是否隐藏/拒绝列表。";
         }
 
         @JavascriptInterface
@@ -300,38 +362,67 @@ public class MainActivity extends Activity {
 
 
         private File workspaceRoot() {
-            File root = new File("/sdcard/APK工坊/projects");
+            File root = new File(storageRoot(), "projects");
             root.mkdirs();
             return root;
         }
 
         @JavascriptInterface
         public String openWorkspace(String apkPath, String pkg) {
+            return openWorkspaceInternal(apkPath, pkg, false);
+        }
+
+        @JavascriptInterface
+        public String reopenWorkspace(String apkPath, String pkg) {
+            return openWorkspaceInternal(apkPath, pkg, true);
+        }
+
+        private String openWorkspaceInternal(String apkPath, String pkg,
+                                             boolean force) {
             try {
-                File dir = new File(workspaceRoot(), pkg);
+                String safePkg = pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
+                if (safePkg.isEmpty() || safePkg.contains(".."))
+                    return "ERROR: 包名不合法";
+                File dir = new File(workspaceRoot(), safePkg);
                 File marker = new File(dir, ".opened");
-                if (!marker.exists()) {
-                    dir.mkdirs();
-                    ZipFile zip = new ZipFile(apkPath);
-                    Enumeration<? extends ZipEntry> en = zip.entries();
-                    byte[] buf = new byte[65536];
-                    while (en.hasMoreElements()) {
-                        ZipEntry e = en.nextElement();
-                        File out = new File(dir, e.getName());
-                        if (!out.getCanonicalPath().startsWith(
-                                dir.getCanonicalPath())) continue;
-                        if (e.isDirectory()) { out.mkdirs(); continue; }
-                        out.getParentFile().mkdirs();
-                        InputStream in = zip.getInputStream(e);
-                        FileOutputStream fos = new FileOutputStream(out);
-                        int n;
-                        while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                        fos.close(); in.close();
+                File apk = new File(apkPath);
+                String stamp = apkPath + "\n" + apk.length() + "\n"
+                        + apk.lastModified();
+                if (marker.exists() && !force) {
+                    String old = new String(java.nio.file.Files.readAllBytes(
+                            marker.toPath()), "UTF-8").trim();
+                    if (old.equals(stamp)) return dir.getAbsolutePath();
+                    if (!old.contains("\n") && old.equals(apkPath)) {
+                        // 旧版标记只有路径且相同：升级标记，不重解包以保留修改
+                        FileOutputStream mf = new FileOutputStream(marker);
+                        mf.write(stamp.getBytes("UTF-8")); mf.close();
+                        return dir.getAbsolutePath();
                     }
-                    zip.close();
-                    FileOutputStream mf = new FileOutputStream(marker);
-                    mf.write(apkPath.getBytes("UTF-8")); mf.close();
+                    return "STALE\n" + dir.getAbsolutePath()
+                            + "\n源 APK 已变化（路径/大小/时间与上次解包不同）";
                 }
+                dir.mkdirs();
+                ZipFile zip = new ZipFile(apkPath);
+                Enumeration<? extends ZipEntry> en = zip.entries();
+                byte[] buf = new byte[65536];
+                String dirCanon = dir.getCanonicalPath();
+                while (en.hasMoreElements()) {
+                    ZipEntry e = en.nextElement();
+                    File out = new File(dir, e.getName());
+                    if (!out.getCanonicalPath().equals(dirCanon)
+                            && !out.getCanonicalPath().startsWith(
+                                    dirCanon + File.separator)) continue;
+                    if (e.isDirectory()) { out.mkdirs(); continue; }
+                    out.getParentFile().mkdirs();
+                    InputStream in = zip.getInputStream(e);
+                    FileOutputStream fos = new FileOutputStream(out);
+                    int n;
+                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    fos.close(); in.close();
+                }
+                zip.close();
+                FileOutputStream mf = new FileOutputStream(marker);
+                mf.write(stamp.getBytes("UTF-8")); mf.close();
                 return dir.getAbsolutePath();
             } catch (Exception e) {
                 return "ERROR: " + e.getMessage();
@@ -440,14 +531,28 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String logcat(String pkg, int lines) {
+            if (pkg == null) pkg = "";
+            if (!pkg.isEmpty() && !pkg.matches("[A-Za-z0-9_.]+"))
+                return "ERROR: 包名不合法，已拒绝拼接命令";
+            int n = Math.max(100, Math.min(5000, lines));
+            String pattern = pkg.isEmpty() ? "AndroidRuntime|FATAL"
+                    : pkg.replace(".", "\\.") + "|AndroidRuntime|FATAL";
+            String cmd = "logcat -d -t " + n + " | grep -i -E '" + pattern
+                    + "' | tail -n 200";
             try {
-                Process p = execSu("logcat -d -t " + lines
-                        + " | grep -i -E '" + pkg + "|AndroidRuntime|FATAL' | tail -n 200");
-                String out = readAll(p.getInputStream());
-                p.waitFor();
-                return out;
+                CmdResult r = runSu(cmd, 30000);
+                if (!r.out.trim().isEmpty()) return r.out;
+                return r.err.trim().isEmpty() ? "" : "ERROR: " + r.err.trim();
             } catch (Exception e) {
-                return "ERROR: " + e.getMessage();
+                // 无 root 时退回普通 logcat（只能看本应用相关日志）
+                try {
+                    CmdResult r = runCmd(new String[]{"sh", "-c", cmd}, 30000);
+                    String note = "（无 root，仅本应用日志；root 原因见首页 root 状态）\n";
+                    return note + (r.out.trim().isEmpty()
+                            ? "（无日志）" : r.out);
+                } catch (Exception e2) {
+                    return "ERROR: " + e.getMessage();
+                }
             }
         }
 
