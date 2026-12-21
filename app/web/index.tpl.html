@@ -50,6 +50,18 @@
     <button onclick="openPicker()" id="targetBtn">选择应用</button>
     <button class="ghost" id="targetClear" onclick="clearTarget()" style="display:none">清除</button>
   </div>
+  <div class="card" style="margin:8px 12px;padding:10px 12px">
+    <div class="row" style="margin:0">
+      <button class="ghost grow" id="wmPack" onclick="setWorkMode('pack')">📦 改包模式</button>
+      <button class="ghost grow" id="wmInject" onclick="setWorkMode('inject')">🪝 插件注入模式</button>
+    </div>
+    <div class="small" id="wmDesc" style="margin-top:6px"></div>
+    <div id="wmInjectQuick" style="display:none;margin-top:6px">
+      <span class="chip" onclick="openPluginCenter()">🪝 插件中心</span>
+      <span class="chip" onclick="openPluginCenter();lsposedProbeLog()">📜 看注入日志</span>
+      <span class="chip" onclick="suggest('用插件注入模式：先定位目标类方法，再生成插件配置，不要改包')">🤖 AI 生成插件</span>
+    </div>
+  </div>
   <div class="modebar">
     <select id="skillSel" style="flex:1;padding:9px;border-radius:20px;margin:6px 0"><option value="">技能：无</option><option value="ad">技能：广告定位</option><option value="crash">技能：崩溃分析</option><option value="packer">技能：加固判断</option><option value="perm">技能：权限审计</option><option value="hook">技能：Hook 方案</option></select>
     <span class="chip" id="agentChip" onclick="toggleAgent()">🤖 Agent 工具</span>
@@ -108,12 +120,13 @@
 <section class="page" id="page-tools">
   <div class="sect">逆向工具</div>
   <div class="grid">
+    <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心</b><span>计划 / 记忆 / 对比 / 测试</span></div>
     <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
     <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
     <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
     <div class="tool" onclick="navTool('test','logCard')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
     <div class="tool" onclick="navTool('test','packCard')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
-    <div class="tool" onclick="switchPage('plugin')"><span class="ico">🪝</span><b>插件模板</b><span>Hook 脚本骨架</span></div>
+    <div class="tool" onclick="openPluginCenter()"><span class="ico">🪝</span><b>插件中心</b><span>打开/关闭 · 按目标分组</span></div>
     <div class="tool" onclick="navTool('analysis','mfCard')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
     <div class="tool" onclick="navTool('files','snapCard')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
   </div>
@@ -126,6 +139,47 @@
     <div class="tool" onclick="switchPage('term')"><span class="ico">💻</span><b>终端</b><span>shell / root</span></div>
     <div class="tool" onclick="switchPage('exp')"><span class="ico">🧬</span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
   </div>
+</section>
+
+
+<!-- 任务中心 v3.5 -->
+<section class="page" id="page-task">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>任务中心</b></div>
+  <div class="card"><div class="label">🧭 Agent 模式与自动修复</div>
+    <div class="row"><select id="agentModeSel" style="flex:1;margin:0" onchange="saveAgentModeSel()">
+      <option value="auto">自动模式（自主规划执行验证）</option>
+      <option value="collab">协作模式（高影响操作先说明）</option>
+      <option value="expert">专家模式（参数可配置）</option></select></div>
+    <div class="row" style="margin-top:8px"><label class="small">自动修复轮数上限</label>
+      <input type="number" id="repairRounds" min="0" max="20" style="width:80px;margin:0" onchange="saveAgentModeSel()">
+      <label class="small">单工具超时秒</label>
+      <input type="number" id="toolTimeoutSec" min="10" max="3600" style="width:90px;margin:0" onchange="saveAgentModeSel()"></div>
+    <div class="small" id="agentModeHint"></div></div>
+  <div class="card"><div class="label">📋 当前任务计划</div>
+    <div id="taskPlanOut" class="small">暂无结构化计划（Agent 用 task_plan 工具创建）</div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="renderTaskCenter()">刷新</button>
+    <button class="ghost" onclick="taskCenterPause()">暂停</button>
+    <button class="ghost" onclick="taskCenterResume()">继续</button>
+    <button class="ghost" onclick="taskCenterCancel()">取消任务</button></div></div>
+  <div class="card"><div class="label">🧠 项目记忆 .ai/</div>
+    <div class="small">由真实分析生成 project.json / architecture.md / file_index / symbol_index / task_history / decisions / known_issues，带时间与来源；源码变化后重建。</div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="rebuildAiMemory()">生成/重建 .ai 记忆</button>
+    <button class="ghost" onclick="showAiMemory()">查看</button></div>
+    <pre id="aiMemOut" style="display:none"></pre></div>
+  <div class="card"><div class="label">🔀 APK 对比 / 工作区 / 构建历史</div>
+    <div class="row"><input type="text" id="cmpA" placeholder="APK A 路径" style="flex:1;margin:0">
+    <input type="text" id="cmpB" placeholder="APK B 路径" style="flex:1;margin:0">
+    <button class="ghost" onclick="compareApksUi()">对比</button></div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="workspaceStatsUi()">工作区占用</button>
+    <button class="ghost" onclick="buildHistoryUi()">构建历史</button>
+    <button class="ghost" onclick="dexIndexUi()">Dex 索引</button></div>
+    <pre id="projOut" style="display:none"></pre></div>
+  <div class="card"><div class="label">🧪 测试脚本</div>
+    <div class="small">每行一步：launch 包名 / wait 毫秒 / tap x y / input 文本 / back / restart 包名 / screenshot / check 包名。经 root input 执行，结果逐步报告；无 root 时明示失败不冒充。</div>
+    <textarea id="testScript" rows="5" spellcheck="false" placeholder="launch com.example.app&#10;wait 2000&#10;screenshot&#10;check com.example.app"></textarea>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="runTestScriptUi()">执行测试脚本</button>
+    <button class="ghost" onclick="screenshotUi()">截屏</button></div>
+    <pre id="testOut" style="display:none"></pre></div>
 </section>
 
 <!-- 工作区文件（辅助） -->
@@ -145,7 +199,7 @@
     <div class="row" style="margin:8px 0"><input type="search" id="findText" placeholder="在当前文件查找" style="margin:0">
       <button class="ghost" onclick="findInFile()">查找</button><button class="ghost" onclick="toggleWrap()">换行</button>
       <button class="ghost" onclick="fontStep(1)">A+</button><button class="ghost" onclick="fontStep(-1)">A-</button></div>
-    <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+    <div class="row" style="align-items:stretch;gap:0"><pre id="editorGutter" aria-hidden="true" style="margin:0;padding:8px 6px;text-align:right;opacity:.55;overflow:hidden;flex:none;min-width:38px"></pre><textarea id="editor" spellcheck="false" wrap="off" style="flex:1" oninput="syncEditorGutter()" onscroll="syncEditorGutter()"></textarea></div>
     <div id="imgPreview"></div>
     <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
     <div class="small" id="editorHint"></div></div>
@@ -242,22 +296,31 @@
     <div class="row"><button class="ghost" onclick="appAct('launch')">启动</button><button class="ghost" onclick="appAct('forceStop')">强制停止</button><button class="ghost" onclick="appAct('clearData')">清除数据</button></div></div>
 </section>
 
-<!-- 插件模板 -->
+<!-- 插件中心 -->
 <section class="page" id="page-plugin">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>LSPosed 模块 / 插件</b></div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🪝 插件中心</b></div>
+  <div class="card"><div class="label">插件中心 · 写在工坊里的插件都在这里管</div>
+    <div class="small">按目标包分组，右边开关打开/关闭单个插件，也可整组全部打开/关闭（搜索时整组开关仍作用于全组）。开关即时保存到插件配置，<b>重启目标应用后生效</b>；状态以带时间的日志 BRIDGE_OK 为准。AI 用 lsposed_plugin_save 改的插件也会同步显示在这里，你改的开关 AI 用 lsposed_plugin_list 能读到。</div>
+    <div class="small" id="lpStats" style="margin-top:8px">点刷新加载插件</div>
+    <input type="search" id="lpSearch" placeholder="搜插件名 / 目标包 / 类名 / 方法名" oninput="lsposedRender()">
+    <div id="lsposedList" class="small" style="margin-top:4px">点刷新加载</div>
+    <pre id="lsposedLog" style="display:none"></pre></div>
   <div class="card"><div class="label">🪝 工坊本身就是 LSPosed 模块（合一）</div>
     <div class="small">不用再装 LSPilot。用法：① 打开 LSPosed → 模块 → 启用「APK AI 工坊」；② 点进工坊的作用域，勾选目标应用（如 tech.pingx.watchface，已预推荐）；③ 回到这里启用探针插件；④ 强停并重启目标应用；⑤ 在终端/logcat 里搜 BRIDGE_OK，看到 plugin loaded 与 Activity onCreate 且 PID 是目标进程，即注入成功。改插件后要重启目标应用才生效。真机注入效果以日志为准。</div>
     <div class="row" style="margin-top:8px"><button onclick="lsposedList()">刷新插件列表</button>
-    <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button></div>
-    <div id="lsposedList" class="small" style="margin-top:8px">点刷新加载</div>
-    <pre id="lsposedLog" style="display:none"></pre></div>
-  <div class="card"><div class="label">新建插件</div>
-    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定无参方法打日志（有参方法暂不支持）。目标包名留空=所有已勾作用域。</div>
+    <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button>
+    <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
+    <div class="small" style="margin-top:6px">作用域只能在 LSPosed 界面手动勾（模块→APK AI 工坊→作用域→勾目标应用），工坊内改不了。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
+  <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
+    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志（同名重载全覆盖）。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
     <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
     <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
     <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="method_log">方法调用日志</option></select></div>
-    <input type="text" id="lpCls" placeholder="类名（方法日志用）"><input type="text" id="lpMethod" placeholder="无参方法名（方法日志用）">
-    <button onclick="lsposedAdd()">新建并启用</button><div class="small" id="lpResult"></div></div>
+    <input type="text" id="lpCls" placeholder="类名（方法日志用）"><input type="text" id="lpMethod" placeholder="方法名（方法日志用）">
+    <input type="hidden" id="lpEditId">
+    <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
+    <button class="ghost" id="lpCancelEdit" onclick="lsposedCancelEdit()" style="display:none">取消编辑</button></div>
+    <div class="small" id="lpResult"></div></div>
   <div class="card"><div class="label">🪝 生成插件模板（旧）</div>
     <div class="small">生成插件骨架（info.prop + main.java Hook 模板），部署与 API 以你用的模块框架文档为准。</div>
     <input type="text" id="plName" placeholder="插件名"><input type="text" id="plPkg" placeholder="目标包名">
@@ -330,7 +393,7 @@
     <div class="small">当前版本 <span class="appVer"></span> · 从 GitHub（sam36804/apk-ai-studio）检测新版本，下载后校验签名再安装。</div>
     <div class="row" style="margin-top:10px"><button onclick="checkUpdate(true)">检查更新</button>
     <button class="ghost" onclick="openWebUrl('https://github.com/sam36804/apk-ai-studio/releases')">看 Releases</button></div>
-    <div class="small" id="updateStatus" style="margin-top:8px"></div></div>
+    <div class="small" id="updateStatus" style="margin-top:8px"></div><div class="row" style="margin-top:8px"><button class="ghost" id="updateOpenBtn" style="display:none" onclick="showUpdate()">查看更新 / 安装已下载包</button></div></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
@@ -365,11 +428,13 @@
 <div id="updateBox">
   <h3 id="updateTitle">发现新版本</h3>
   <div class="small" id="updateMeta"></div>
+  <div class="small" id="updateFile"></div>
   <div id="updateNotes"></div>
   <div id="updateBar"><div id="updateBarFill"></div></div>
   <div class="small" id="updateProg"></div>
   <div class="row" style="margin-top:14px">
-    <button class="ghost grow" onclick="closeUpdate()">以后再说</button>
+    <button class="ghost grow" id="updateLaterBtn" onclick="closeUpdate()">以后再说</button>
+    <button class="ghost grow" id="updateCancelBtn" onclick="cancelUpdateDownload()">取消下载</button>
     <button class="grow" id="updateBtn" onclick="updateAction()">下载并安装</button>
   </div>
 </div>

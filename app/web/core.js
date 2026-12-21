@@ -1,7 +1,7 @@
 
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.5.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.8.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -46,9 +46,26 @@ return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
 // 项目记忆与任务计划：按工作区路径隔离，保存在本机 localStorage。
 function projectStoreKey(kind){return 'apkstudio_'+kind+'_'+encodeURIComponent(String(wsPath||'__no_workspace__')).slice(0,500)}
 function projectMemory(){var v=lsGet(projectStoreKey('project_memory'));return typeof v==='string'?v:''}
+var PROJECT_STORE_KINDS=['project_memory','task_plan','task_plan_v35','build_history_note'];
+function projectStoreKeyFor(kind,path){var enc=encodeURIComponent(String(path||'__no_workspace__'));
+  if(enc.length<=500)return 'apkstudio_'+kind+'_'+enc;
+  var h=5381;for(var i=0;i<enc.length;i++)h=((h<<5)+h+enc.charCodeAt(i))>>>0;
+  return 'apkstudio_'+kind+'_'+enc.slice(0,480)+'_h'+h.toString(36)}
+function migrateProjectStore(oldPath,newPath){
+  if(!oldPath||!newPath||oldPath===newPath)return true;var ok=true;
+  PROJECT_STORE_KINDS.forEach(function(kind){
+    var v=lsGet(projectStoreKeyFor(kind,oldPath));
+    if(v===null||v===undefined)return;
+    if(lsSet(projectStoreKeyFor(kind,newPath),v))lsDel(projectStoreKeyFor(kind,oldPath));
+    else ok=false;});
+  return ok;}
+function clearProjectStore(path){
+  PROJECT_STORE_KINDS.forEach(function(kind){lsDel(projectStoreKeyFor(kind,path))});}
 function saveProjectMemory(){
   var el=$('projectMemoryInput');if(!el)return false;
+  if(!wsPath){toast('先打开工作区再保存项目记忆');return false}
   var value=String(el.value||'').slice(0,8000);
+  if(!value.trim()&&projectMemory()&&!confirm('记忆内容为空，确定清空当前工作区的项目记忆？'))return false;
   if(!lsSet(projectStoreKey('project_memory'),value)){toast('项目记忆保存失败：本机存储空间可能不足');return false}
   el.value=value;toast('项目记忆已保存（仅本机、当前工作区）');return true;
 }
@@ -64,18 +81,192 @@ function renderProjectPlan(){
   items.forEach(function(item,i){var row=document.createElement('label');row.className='queue-item';row.style.cssText='margin:4px 12px;align-items:flex-start';
     var cb=document.createElement('input');cb.type='checkbox';cb.checked=!!item.done;cb.style.cssText='width:auto;margin:2px 0;flex:none';
     var tx=document.createElement('span');tx.textContent=item.text;tx.style.flex='1';if(item.done)tx.style.textDecoration='line-through';
-    cb.onchange=function(){var latest=projectPlan();if(!latest[i])return;latest[i].done=cb.checked;saveProjectPlan(latest);renderProjectPlan()};
+    cb.onchange=function(){var latest=projectPlan();if(!latest[i])return;latest[i].done=cb.checked;if(!saveProjectPlan(latest)){toast('计划保存失败：本机存储空间可能不足')}renderProjectPlan()};
     row.appendChild(cb);row.appendChild(tx);host.appendChild(row);
   });
 }
 function setProjectPlan(items){
   var old=projectPlan(),next=(Array.isArray(items)?items:[]).slice(0,100).map(function(x,i){
-    var t=String(x==null?'':(isObj(x)?(x.title||x.name||x.text||''):x)).trim().slice(0,500);var prior=old.find(function(o){return o.text===t});
+    var t=String(x==null?'':x).trim().slice(0,500);var prior=old.find(function(o){return o.text===t});
     return {text:t,done:!!(prior&&prior.done)};
   }).filter(function(x){return !!x.text});
   if(!saveProjectPlan(next))return false;renderProjectPlan();return true;
 }
 function memorySecretLike(t){return /(sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|password|passwd|secret|token)\s*[:=]\s*\S{8,})/i.test(String(t||''))}
+/* 项目记忆写入计划（纯函数）：空写/无工作区/疑似密钥/超限一律拒绝并明示，
+ * append 超限不截掉新内容假报保存，replace 超限不静默截断。 */
+function projectMemoryWritePlan(oldValue,content,mode,hasWorkspace){
+  var memIn=String(content==null?'':content);
+  if(!memIn.trim())return {error:'project_memory_write 内容为空，已拒绝（原记忆未改动）'};
+  if(!hasWorkspace)return {error:'当前未打开工作区，项目记忆无处可存，已拒绝写入（未假报已保存）'};
+  if(memorySecretLike(memIn))return {error:'project_memory_write 疑似含密钥/口令，已拒绝写入项目记忆'};
+  var m=(mode==='append')?'append':'replace';
+  var old=String(oldValue||'');
+  var value=(m==='append'&&old)?(old.replace(/\s+$/,'')+'\n'+memIn):memIn;
+  if(value.length>8000)return {error:'项目记忆'+(m==='append'?'追加后':'')+'共 '+value.length+
+    ' 字，超过 8000 字上限，已拒绝未写入（不截断新内容冒充保存；请精简后用 mode=replace 整段更新）'};
+  return {value:value,mode:m};
+}
+/* ---- v3.8 合并：双工作模式（任务级开关）----
+ * pack 改包 / inject 插件注入。与自动/协作/专家三模式正交：三模式管自主程度，
+ * 本开关管任务路线。选择持久化；sendAgent 启动时把模式快照进 run.workMode，
+ * 运行中切换只影响下一个任务，不中途解锁当前任务的拦截。 */
+var WORK_MODE_KEY='apkstudio_work_mode';
+function workMode(){return lsGet(WORK_MODE_KEY)==='inject'?'inject':'pack'}
+function isInjectMode(mode){return (mode||workMode())==='inject'}
+function setWorkMode(m,quiet){
+  m=(m==='inject')?'inject':'pack';
+  var persisted=lsSet(WORK_MODE_KEY,m);
+  renderWorkMode();
+  if(!quiet){
+    if(!persisted)toast('工作模式切换未持久化（本机存储不可用），重启后可能恢复改包模式');
+    else if(typeof agentRun!=='undefined'&&agentRun&&agentRun.workMode&&agentRun.workMode!==m)
+      toast('已保存为下一个任务的模式；当前任务仍按'+(agentRun.workMode==='inject'?'插件注入':'改包')+
+        '模式执行，拦截不中途解锁');
+    else toast(m==='inject'
+      ?'已切到插件注入模式：不改 APK 包，靠 LSPosed 挂载插件注入目标'
+      :'已切到改包模式：修改 APK 后打包重新安装');
+  }
+  return m;
+}
+function renderWorkMode(){
+  var inject=isInjectMode();
+  var a=$('wmPack'),b=$('wmInject'),d=$('wmDesc'),q=$('wmInjectQuick');
+  if(a){a.classList.toggle('on',!inject);a.setAttribute('aria-pressed',String(!inject))}
+  if(b){b.classList.toggle('on',inject);b.setAttribute('aria-pressed',String(inject))}
+  if(d){
+    var txt=inject
+      ?'🪝 插件注入模式（下个 Agent 任务生效）：不修改、不重打包目标 APK。工坊在 LSPosed 里启用并勾选目标作用域，插件注入目标进程工作；改插件后强停重启目标生效。Agent 的改包/写文件/打包/安装工具与 shell 写文件、pm install 等命令会被拦截并明示。'
+      :'📦 改包模式（下个 Agent 任务生效）：修改工作区里的 APK 内容，打包签名后重新安装到手机。';
+    if(typeof agentRun!=='undefined'&&agentRun&&agentRun.workMode&&agentRun.workMode!==workMode())
+      txt+=' 当前运行中任务仍按'+(agentRun.workMode==='inject'?'插件注入':'改包')+'模式执行。';
+    d.textContent=txt;
+  }
+  if(q)q.style.display=inject?'block':'none';
+  var inp=$('chatInput');
+  if(inp)inp.placeholder=inject
+    ?'描述要注入的效果，AI 生成插件配置（不改包）…'
+    :'问 Agent，或下达改包任务…';
+}
+/* 注入模式禁止的改包/写文件类工具（只读分析、日志、插件配置、计划/记忆放行） */
+var INJECT_BLOCKED_TOOLS={write_file:1,replace_text:1,copy_file:1,move_file:1,
+  delete_file:1,pack_apk:1,install_apk:1,manifest_edit:1,dex_replace_string:1,
+  arsc_replace_string:1,merge_splits:1,screenshot:1,test_script:1,ai_memory_rebuild:1};
+function modeToolNameBlocked(name){
+  name=String(name||'');
+  return !!INJECT_BLOCKED_TOOLS[name]||name.indexOf('mcp__')===0;
+}
+/* run_command 注入模式拦截（纯函数，启发式而非沙箱）：只读命令放行，
+ * 明显写文件/改包/安装命令拦截并给出原因。个人自用口径，明示不静默。 */
+function injectShellBlockReason(cmd,ws){
+  var s=String(cmd==null?'':cmd);
+  if(!s.trim())return '命令为空';
+  var workspace=String(ws||'');
+  /* su/sh/bash -c '...' 内层命令递归检查，防套壳绕过 */
+  var inner=s.match(/\b(?:su|sh|bash|ash)\b[^\n;|&]*?\s-c\s+(?:'([^']*)'|"([^"]*)")/);
+  if(inner){
+    var r=injectShellBlockReason(inner[1]||inner[2]||'',workspace);
+    if(r)return r;
+  }
+  /* 重定向写文件（去掉引号内文本再查，grep 'a>b' 不误伤；>/dev/null、2>&1 放行） */
+  var noQuote=s.replace(/'[^']*'/g,"''").replace(/"[^"]*"/g,'""');
+  var redir=noQuote.match(/(?:^|[\s;|&])\d*>>?\s*([^\s;|&]+)/);
+  if(redir&&redir[1]!=='/dev/null'&&!/^&\d+$/.test(redir[1]))
+    return 'shell 重定向写文件（'+redir[1]+'）';
+  if(/>\s*\(/.test(noQuote))return 'shell 进程替换写出';
+  var segments=s.split(/\n|;|&&|\|\||\|/);
+  for(var i=0;i<segments.length;i++){
+    var seg=segments[i].trim();
+    if(!seg)continue;
+    var tokens=seg.split(/\s+/).filter(Boolean);
+    /* 跳过 env 赋值与 sudo/busybox/toybox/command/exec/xargs 前缀看真命令 */
+    var j=0;
+    while(j<tokens.length&&(/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[j])||
+      ['sudo','busybox','toybox','command','exec','nohup','xargs'].indexOf(tokens[j])>=0))j++;
+    if(j>=tokens.length)continue;
+    var base=tokens[j].replace(/^.*\//,'').replace(/^['"]|['"]$/g,'');
+    var rest=tokens.slice(j+1).join(' ');
+    var segNoQuote=seg.replace(/'[^']*'/g,"''").replace(/"[^"]*"/g,'""');
+    var touchesWs=!!workspace&&seg.indexOf(workspace)>=0;
+    var apkLike=/\.(apk|dex|arsc)\b|AndroidManifest\.xml/.test(seg);
+    var tmpOnly=function(tok){return /^(\/tmp\/|\/data\/local\/tmp\/)/.test(String(tok||'').replace(/^['"]|['"]$/g,''))};
+    var lastTok=tokens[tokens.length-1];
+    if((base==='pm'||(base==='cmd'&&/^package\b/.test(rest)))&&
+       /\b(install|uninstall|clear|enable|disable|grant|revoke|set-install)/.test(rest))
+      return 'pm/cmd package 安装或改包状态命令（'+seg.slice(0,80)+'）';
+    if(['rm','mv','cp','rsync','install','ln','shred'].indexOf(base)>=0){
+      /* cp/rsync 读工作区写临时目录是只读分析，放行；mv/rm 触及工作区仍拦 */
+      if((base==='cp'||base==='rsync')&&tmpOnly(lastTok))continue;
+      if(touchesWs||apkLike)return base+' 触及工作区/APK 文件（'+seg.slice(0,80)+'）';
+      if(!tmpOnly(lastTok))return base+' 写非临时路径（注入模式只允许写 /tmp 或 /data/local/tmp）';
+      continue;
+    }
+    if(['mkdir','touch','rmdir','chmod','chown','chattr'].indexOf(base)>=0){
+      if(touchesWs||apkLike||!tmpOnly(lastTok))
+        return base+' 修改文件/权限（注入模式只允许临时目录）';
+      continue;
+    }
+    if((base==='sed'||base==='perl'||base==='ruby')&&/(^|\s)-[a-zA-Z]*i/.test(rest))
+      return base+' -i 原地改文件';
+    if(base==='dd'&&/\bof=/.test(rest))return 'dd 写文件（of=）';
+    if(base==='tee'&&rest&&rest.indexOf('/dev/null')<0)return 'tee 写文件';
+    if(base==='truncate')return 'truncate 改文件大小';
+    if(base==='unzip'&&!/(^|\s)-[a-zA-Z]*[lp]/.test(rest))return 'unzip 解包写文件（只读请用 unzip -l/-p）';
+    if(['zip','jar','apksigner','zipalign','apktool','baksmali','smali','d8','dx'].indexOf(base)>=0){
+      if(base==='jar'&&/(^|\s)-?[a-zA-Z]*t/.test(rest))continue;
+      return base+' 打包/改包工具';
+    }
+    if((base==='aapt'||base==='aapt2')&&!/(^|\s)(dump|list|version)\b/.test(rest))
+      return base+' 非只读子命令（只允许 dump/list）';
+    if(base==='curl'&&/(^|\s)(-o|-O|--output|--remote-name)\b/.test(rest))return 'curl 下载写文件';
+    if(base==='wget'&&!/(-O\s*-|--output-document[= ]-)/.test(rest))return 'wget 下载写文件';
+    if(['python','python3','node','perl','ruby','php'].indexOf(base)>=0&&
+       /(^|\s)-[ce]\b/.test(seg)&&
+       /\b(open|write|unlink|remove|rename|mkdir|rmdir|system|popen|exec|spawn|writeFile|createWriteStream)\b/.test(seg))
+      return base+' 内联脚本含写文件/执行系统命令操作';
+    if(base==='settings'&&/(^|\s)put\b/.test(rest))return 'settings put 改系统设置';
+    if(['setprop','mount','reboot','svc'].indexOf(base)>=0)return base+' 改系统状态';
+    if(base==='eval'){
+      var er=injectShellBlockReason(rest.replace(/^['"]|['"]$/g,''),workspace);
+      if(er)return er;
+    }
+    if(touchesWs&&['cat','grep','ls','head','tail','wc','md5sum','sha256sum','file','stat','find','du','strings','xxd','od','hexdump','logcat','dumpsys','getprop','ps','pidof','am','echo','printf','true','false','test','['].indexOf(base)<0&&segNoQuote.indexOf(workspace)>=0)
+      return base+' 触及工作区且不在只读名单';
+  }
+  return '';
+}
+/* 工具执行前拦截判定（纯函数）：返回 '' 放行，否则为明示原因 */
+function modeToolBlockReason(name,args,mode,ws){
+  if(!isInjectMode(mode))return '';
+  name=String(name||'');
+  if(name.indexOf('mcp__')===0)
+    return '当前任务是插件注入模式（不改包），MCP 工具 '+name+' 能力未知，已拦截；要改包请切回改包模式后发新任务';
+  if(INJECT_BLOCKED_TOOLS[name])
+    return '当前任务是插件注入模式（不改包），工具 '+name+' 已拦截。注入请用 lsposed_plugin_save 生成插件配置；要改包请切回改包模式后发新任务';
+  if(name==='run_command'){
+    var r=injectShellBlockReason(args&&args.cmd,ws===undefined?wsPath:ws);
+    if(r)return '当前任务是插件注入模式（不改包），run_command 已拦截：'+r+
+      '。只读命令（cat/grep/logcat/am force-stop 等）可继续；要改包请切回改包模式后发新任务';
+  }
+  return '';
+}
+function modeToolAllowed(name,args,mode,ws){return !modeToolBlockReason(name,args,mode,ws)}
+function filterToolsForMode(tools,mode){
+  if(!isInjectMode(mode))return (tools||[]).slice();
+  return (tools||[]).filter(function(t){
+    return t&&t.function&&!modeToolNameBlocked(t.function.name)});
+}
+function workModeSystemPrompt(mode){
+  if(isInjectMode(mode))return '当前任务工作模式：插件注入模式（不改包，本任务内锁定，运行中切换只影响下一个任务）。'+
+  '目标 APK 不修改、不重打包、不重装。工坊本身是 LSPosed 模块：用户在 LSPosed 启用工坊并勾选目标应用作用域后，插件配置注入目标进程工作。'+
+  '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe 或方法日志 method_log，填 target 包名、cls 全限定类名、method 方法名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
+  '改包类工具（write_file/replace_text/pack_apk/install_apk/manifest_edit/dex_replace_string 等）、MCP 工具已被系统拦截，run_command 只允许只读命令（写文件重定向、rm/mv/cp 写工作区、pm install、sed -i、解包打包等会被拦截并明示原因）；拦截在前端与 Java 桥层双重执行（任务模式随桥调用传给 Java），但 shell 判定是启发式而非沙箱，不要尝试绕过，也不要建议改包；用户要改包时请他切回改包模式发新任务。'+
+  '插件能力边界如实说明：当前插件类型只有探针与方法日志（hookAllMethods 覆盖同名重载），不能任意改返回值/逻辑；超出能力时明示做不到，不要假装已实现。'+
+  '作用域勾选只能用户在 LSPosed 界面手动完成，你不能代替；未确认作用域时先引导用户勾选。'+
+  '双向同步：你新建/启停/删除的插件会同步显示在插件中心（按目标包分组，用户可用开关打开/关闭、整组开关、搜索）；用户在插件中心改的开关你用 lsposed_plugin_list 能读到最新状态（分组报已打开/已关闭数）。保存结果若报 prefs 同步失败/partial，不得宣称已生效。';
+  return '当前任务工作模式：改包模式（本任务内锁定）。修改工作区 APK 内容后打包签名并重新安装，走改→pack_apk→install_apk 闭环。'+
+  '插件中心与 lsposed_plugin_* 工具也可用于查看/管理已有插件；如用户不想改包、想靠 LSPosed 插件注入，请他切到插件注入模式发新任务，不要在改包模式里生成插件配置冒充注入。';
+}
 function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
   return /\/chat\/completions$/i.test(b)?b:b+'/chat/completions'}
 function updateTargetBar(){
@@ -267,8 +458,8 @@ if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
   setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
 else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
-var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件模板',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能'};
-var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools'};
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools'};
 function switchPage(p){
   var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
@@ -278,6 +469,8 @@ function switchPage(p){
   $('pageTitle').textContent=PAGE_TITLES[p]||'APK AI 工坊';
   window.scrollTo(0,0);
   if(p==='perf')refreshPerf();
+  if(p==='task'&&typeof renderTaskCenter==='function')renderTaskCenter();
+  if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
 }
 function navTool(page,cardId){
   switchPage(page);
