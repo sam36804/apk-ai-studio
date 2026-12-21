@@ -11,11 +11,14 @@
         </intent>
     </queries>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <application android:label="APK AI 工坊" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true">
         <activity android:name=".MainActivity" android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|keyboard|keyboardHidden|density|fontScale|locale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -63,5 +66,6 @@
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.APK"/>
             </intent-filter>
         </activity>
+        <service android:name=".KeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>
     </application>
 </manifest>
