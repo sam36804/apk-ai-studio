@@ -131,7 +131,7 @@ public class Step3JavaTest {
         });
 
         test("arsc 替换未命中：substringEntries 与 note 带子串提示", () -> {
-            File apk = new File("gh_v271/apk-ai-studio-v2.7.1.apk");
+            File apk = fixtureApk();
             assertTrue(apk.isFile(), "夹具 APK 不存在: " + apk.getAbsolutePath());
             ZipFile zip = new ZipFile(apk);
             byte[] arsc;
@@ -217,5 +217,14 @@ public class Step3JavaTest {
         System.out.println("----");
         System.out.println("step3-java: " + pass + " pass / " + fail + " fail");
         if (fail > 0) System.exit(1);
+    }
+
+    static File fixtureApk() {
+        String[] cands = {"gh_v271/apk-ai-studio-v2.7.1.apk",
+            "output/APK_AI工坊_v2.8.1.apk", "dist/apk-ai-studio.apk"};
+        for (String c : cands) { File f = new File(c); if (f.isFile()) return f; }
+        File[] outs = new File("output").listFiles((d, n) -> n.endsWith(".apk"));
+        if (outs != null && outs.length > 0) return outs[0];
+        return new File(cands[0]);
     }
 }

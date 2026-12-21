@@ -106,7 +106,7 @@ public class Step4JavaTest {
     }
 
     public static void main(String[] args) throws Exception {
-        final File fixture = new File("gh_v271/apk-ai-studio-v2.7.1.apk");
+        final File fixture = fixtureApk();
         assertTrue(fixture.isFile(), "夹具 APK 不存在: " + fixture.getAbsolutePath());
 
         test("结构化档位 JSON：四档 status 字段，不靠文本前缀", () -> {
@@ -389,5 +389,14 @@ public class Step4JavaTest {
         System.out.println("----");
         System.out.println("step4-java: " + pass + " pass / " + fail + " fail");
         if (fail > 0) System.exit(1);
+    }
+
+    static File fixtureApk() {
+        String[] cands = {"gh_v271/apk-ai-studio-v2.7.1.apk",
+            "output/APK_AI工坊_v2.8.1.apk", "dist/apk-ai-studio.apk"};
+        for (String c : cands) { File f = new File(c); if (f.isFile()) return f; }
+        File[] outs = new File("output").listFiles((d, n) -> n.endsWith(".apk"));
+        if (outs != null && outs.length > 0) return outs[0];
+        return new File(cands[0]);
     }
 }
