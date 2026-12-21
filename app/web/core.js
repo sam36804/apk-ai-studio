@@ -1,7 +1,7 @@
 
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.8.2'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.9.2'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -259,11 +259,11 @@ function filterToolsForMode(tools,mode){
 function workModeSystemPrompt(mode){
   if(isInjectMode(mode))return '当前任务工作模式：插件注入模式（不改包，本任务内锁定，运行中切换只影响下一个任务）。'+
   '目标 APK 不修改、不重打包、不重装。工坊本身是 LSPosed 模块：用户在 LSPosed 启用工坊并勾选目标应用作用域后，插件配置注入目标进程工作。'+
-  '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe 或方法日志 method_log，填 target 包名、cls 全限定类名、method 方法名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
+  '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe、方法日志 method_log 填 cls+method，或屏幕提示 toast 填 text 提示文字默认注入成功；target 填目标包名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
   '改包类工具（write_file/replace_text/pack_apk/install_apk/manifest_edit/dex_replace_string 等）、MCP 工具已被系统拦截，run_command 只允许只读命令（写文件重定向、rm/mv/cp 写工作区、pm install、sed -i、解包打包等会被拦截并明示原因）；拦截在前端与 Java 桥层双重执行（任务模式随桥调用传给 Java），但 shell 判定是启发式而非沙箱，不要尝试绕过，也不要建议改包；用户要改包时请他切回改包模式发新任务。'+
   '插件能力边界如实说明：当前插件类型只有探针与方法日志（hookAllMethods 覆盖同名重载），不能任意改返回值/逻辑；超出能力时明示做不到，不要假装已实现。'+
   '作用域勾选只能用户在 LSPosed 界面手动完成，你不能代替；未确认作用域时先引导用户勾选。'+
-  '双向同步：你新建/启停/删除的插件会同步显示在插件中心（按目标包分组，用户可用开关打开/关闭、整组开关、搜索）；用户在插件中心改的开关你用 lsposed_plugin_list 能读到最新状态（分组报已打开/已关闭数）。保存结果若报 prefs 同步失败/partial，不得宣称已生效。';
+  '双向同步：你新建/启停/删除的插件会同步显示在插件中心（按目标包分组，用户可用开关打开/关闭、整组开关、搜索）；用户在插件中心改的开关你用 lsposed_plugin_list 能读到最新状态（分组报已打开/已关闭数）。保存结果若报同步失败/partial/file_only，不得宣称已生效，先点插件中心「重试同步」并确认 LSPosed 模块总开关已启用。';
   return '当前任务工作模式：改包模式（本任务内锁定）。修改工作区 APK 内容后打包签名并重新安装，走改→pack_apk→install_apk 闭环。'+
   '插件中心与 lsposed_plugin_* 工具也可用于查看/管理已有插件；如用户不想改包、想靠 LSPosed 插件注入，请他切到插件注入模式发新任务，不要在改包模式里生成插件配置冒充注入。';
 }

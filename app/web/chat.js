@@ -114,7 +114,7 @@ function lpClean(v){var t=String(v==null?'':v);
 t=t.replace(/\\u([0-9a-fA-F]{4})/g,function(m,h){return String.fromCharCode(parseInt(h,16))});
 return t.replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').replace(/\s+/g,' ').trim()}
 function lpName(p){var n=lpClean(p&&p.name);if(n)return n;
-return (p&&p.type==='method_log'?'方法日志插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
+return (p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
 function lpParse(text){var out=[];String(text||'').split('\n').forEach(function(line){
 if(!line.trim())return;var f=[],cur='',i,c,n;
 for(i=0;i<line.length;i++){c=line[i];
@@ -122,22 +122,25 @@ if(c==='\\'&&i+1<line.length){n=line[++i];cur+=n==='t'?'\t':n==='n'?'\n':n==='r'
 else if(c==='\t'){f.push(cur);cur=''}else cur+=c}
 f.push(cur);if(f.length<4||!f[0].trim())return;
 out.push({id:lpClean(f[0]),enabled:f[1].trim()==='1',target:lpClean(f[2]),
-type:f[3].trim()==='method_log'?'method_log':'probe',name:lpClean(f[4]),
-cls:lpClean(f[5]),method:lpClean(f[6])})});return out}
+type:(f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:lpClean(f[4]),
+cls:lpClean(f[5]),method:lpClean(f[6]),text:lpClean(f[7])})});return out}
 function lpEsc(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/\t/g,'\\t').replace(/\n/g,'\\n').replace(/\r/g,'\\r')}
-function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method].map(lpEsc).join('\t')}).join('\n')+'\n'}
+function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||''].map(lpEsc).join('\t')}).join('\n')+'\n'}
+function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_log'?'方法日志':'探针 BRIDGE_OK（只验证注入）'}
 /* 默认探针判定（纯函数）：Java 无配置时回默认探针文本供展示，未落盘不生效。
 * v3.8 起优先走 lsposedPluginListEx 的 saved 真值区分「未落盘默认探针」与
 * 「用户真保存的同 id 探针」；旧桥无 Ex 时 saved=null，退回同 id 启发式明示。 */
 var lsposedSaved=null;
 var lsposedWarn=''; /* 双通道同步失败警告（Java ListEx warning），明示不假装已生效 */
+var lsposedSync=null; /* {syncState,serviceConnected,fileSeq,remoteSeq,localSeq} */
+function lpSyncLabel(){if(!lsposedSync)return '';var m={ok:'同步：RemotePreferences 已确认',file_only:'同步：仅落盘文件（LSPosed service 未连接）',partial:'同步：RemotePreferences 失败',failed:'同步：落盘校验失败'};return (m[lsposedSync.syncState]||('同步：'+lsposedSync.syncState))+'（文件 seq='+lsposedSync.fileSeq+' 远端 seq='+lsposedSync.remoteSeq+'）'}
 function lpReadConfig(){
 if(B&&B.lsposedPluginListEx){
 var r;try{r=String(B.lsposedPluginListEx())}
 catch(e){return {error:'ERROR: 读取插件配置失败：'+((e&&e.message)||e)}}
 if(r.indexOf('ERROR:')===0)return {error:r};
 try{var o=JSON.parse(r);
-if(o&&typeof o.text==='string')return {text:o.text,saved:o.saved===true,warning:String(o.warning||'')};
+if(o&&typeof o.text==='string')return {text:o.text,saved:o.saved===true,warning:String(o.warning||''),sync:{syncState:String(o.syncState||'unknown'),serviceConnected:o.serviceConnected===true,fileSeq:o.fileSeq|0,remoteSeq:o.remoteSeq|0,localSeq:o.localSeq|0}};
 }catch(e){}
 return {error:'ERROR: lsposedPluginListEx 返回结构不合法，未假装为空'};
 }
@@ -188,7 +191,7 @@ if(s.indexOf('PARTIAL')===0)return {ok:false,partial:true,msg:s};
 if(s.indexOf('OK')!==0)return {ok:false,partial:false,msg:s};
 if(/SharedPreferences 同步失败|prefs 同步失败|同步失败/.test(s))
 return {ok:false,partial:true,
-msg:'插件配置已写文件，但 SharedPreferences 同步失败：目标进程可能读旧配置（已禁用插件可能复活），请重试保存。原始返回：'+s.slice(0,300)};
+msg:'插件配置已写文件，但同步未确认（RemotePreferences/service）：目标进程可能读旧配置（已禁用插件可能复活），请点「重试同步」。原始返回：'+s.slice(0,300)};
 return {ok:true,partial:false,msg:s};
 }
 /* 重启目标结果判定（纯函数）：强停/启动任一 ERROR/PARTIAL/非零 exit 都明示，不恒报已重启 */
@@ -243,13 +246,13 @@ if(stats)stats.textContent=st.defaultOnly
 ?'仅有默认探针（Java 已确认未落盘、未生效）：点开关或新建保存后才落盘生效。'
 :'仅有默认探针展示（可能未落盘、未生效）：点开关或新建保存后才落盘；若你已保存过同名探针则为已保存配置（桥暂不能区分）。')
 :'共 '+st.total+' 个插件 · 已打开 '+st.enabled+' · 已关闭 '+st.disabled+' · '+
-st.groups+' 个目标分组。开关即时保存，重启目标应用后生效。'+(lsposedWarn?' ⚠️ '+lsposedWarn:'');
+st.groups+' 个目标分组。开关即时保存，重启目标应用后生效。'+(lpSyncLabel()?' '+lpSyncLabel()+'。':'')+(lsposedWarn?' ⚠️ '+lsposedWarn:'');
 if(!lsposedPlugins.length){pluginGroupsCache=[];
 el.innerHTML='<div class="small">暂无插件，在下方新建一个探针，写好后在这里打开/关闭。</div>';return}
 var kwEl=$('lpSearch'),kw=kwEl?String(kwEl.value||'').trim().toLowerCase():'';
 function visible(p){
 if(!kw)return true;
-return [p.name,p.id,p.target,p.type,p.cls,p.method].join(' ').toLowerCase().indexOf(kw)>=0;
+return [p.name,p.id,p.target,p.type,p.cls,p.method,p.text].join(' ').toLowerCase().indexOf(kw)>=0;
 }
 /* 分组与整组开关始终基于全量列表；搜索只过滤显示行 */
 var groups=pluginGroups(lsposedPlugins);
@@ -276,7 +279,8 @@ return '<div class="lp-row"><span style="flex:1;min-width:0;word-break:break-all
 (isDefault?' <span class="lp-state off">'+
 (lsposedSaved===false?'默认探针·未落盘':'默认展示·可能未落盘')+'</span>':'')+
 '<br><span class="small">管理目标：'+esc(p.target||'所有作用域（LSPosed 勾了哪个应用就管哪个）')+'</span>'+
-'<br><span class="small">类型：'+(p.type==='probe'?'探针 BRIDGE_OK（只验证注入）':'方法日志')+
+'<br><span class="small">类型：'+lpTypeLabel(p)+
+(p.type==='toast'?'<br>提示文字：'+esc(p.text||'注入成功（默认）'):'')+
 (p.cls?'<br>类：'+esc(p.cls)+'<br>方法：'+esc(p.method||'（未填）'):'')+
 '<br>id：'+esc(p.id)+'</span></span>'+
 '<label class="lp-switch" title="打开/关闭插件"><input type="checkbox" '+
@@ -299,7 +303,8 @@ var rc=lpReadConfig();
 if(rc.missing)return lsposedBridgeMissing(rc.missing);
 if(rc.error){toast(rc.error);var el=$('lsposedList');
 if(el)el.textContent='读取插件配置失败：'+rc.error;return false}
-lsposedPlugins=lpParse(rc.text);lsposedSaved=rc.saved;lsposedWarn=rc.warning||'';lsposedRender();return true}
+lsposedPlugins=lpParse(rc.text);lsposedSaved=rc.saved;lsposedWarn=rc.warning||'';lsposedSync=rc.sync||null;lsposedRender();return true}
+function lsposedSyncRetry(){if(!B||!B.lsposedPluginSyncRetry)return lsposedBridgeMissing('lsposedPluginSyncRetry');var r;try{r=String(B.lsposedPluginSyncRetry())}catch(e){toast('重试同步失败：'+((e&&e.message)||e));return false}var v=lpSaveVerdict(r);toast(v.msg.slice(0,300));var res=$('lpResult');if(res)res.textContent=v.msg;lsposedList();return v.ok}
 function lsposedSave(note){
 if(!B||!B.lsposedPluginSave)return lsposedBridgeMissing('lsposedPluginSave');
 var r;
@@ -340,7 +345,7 @@ if(!lsposedSave()&&wasLast)
 toast('删除最后一个插件保存未确认成功，列表已按文件真值刷新')}
 function lsposedEdit(i){var p=lsposedPlugins[i];if(!p)return;
 $('lpEditId').value=p.id;$('lpName').value=p.name||'';$('lpPkg').value=p.target||'';
-$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';
+$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';
 $('lpSaveBtn').textContent='保存修改';$('lpCancelEdit').style.display='';
 $('lpResult').textContent='编辑中：'+(p.name||p.id)+'（保存后重启目标生效）';
 var form=$('lpFormCard');if(form&&form.scrollIntoView)form.scrollIntoView({behavior:'smooth',block:'start'})}
@@ -369,7 +374,7 @@ function lsposedAdd(){var name=$('lpName').value.trim()||'BRIDGE_OK 探针';
 var type=$('lpType').value;
 var p={id:'p'+Date.now().toString(36),enabled:true,
 target:$('lpPkg').value.trim(),type:type,name:name,
-cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim()};
+cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:($('lpText')?$('lpText').value.trim():'')||(type==='toast'?'注入成功':'')};
 if(type==='method_log'&&(!p.cls||!p.method)){toast('方法日志要填类名和方法名');return}
 if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回，旧配置未动）');return}
 var editId=$('lpEditId').value;
@@ -378,7 +383,7 @@ var idx=-1;lsposedPlugins.forEach(function(x,j){if(x.id===editId)idx=j});
 if(idx<0){toast('要编辑的插件已不存在，列表已刷新');lsposedCancelEdit();return}
 p.id=editId;p.enabled=lsposedPlugins[idx].enabled;
 lsposedPlugins[idx]=p;
-if(lsposedSave()){$('lpResult').textContent='已保存修改。强停重启目标应用后生效，看 BRIDGE_OK 日志。';
+if(lsposedSave()){$('lpResult').textContent='已保存修改。强停重启目标应用后生效，看 BRIDGE_OK 日志/屏幕提示。';
 lsposedCancelEdit()}
 return}
 if(lpIsDefaultOnly(lsposedPlugins)&&lsposedSaved!==true){
@@ -390,7 +395,7 @@ lsposedPlugins=[];
 if(lsposedPlugins.some(function(x){return x.name===name})&&
 !confirm('已有同名插件「'+name+'」，同名会让 AI 按名定位歧义，仍新建？'))return;
 lsposedPlugins.push(p);
-if(lsposedSave())$('lpResult').textContent='已新建并启用。重启目标应用后看 BRIDGE_OK 日志。'}
+if(lsposedSave())$('lpResult').textContent='已新建并启用。重启目标应用后看 BRIDGE_OK 日志/屏幕提示。'}
 function lsposedProbeLog(){return guardOnce('lsposedLog',function(){
 return bridgeCall('runShellTimeout',['logcat -d -t 3000 | grep -iE "BRIDGE_OK|INJECTED|HOOK_FAIL"',true,30]).then(function(r){
 var el=$('lsposedLog');el.style.display='block';
@@ -413,13 +418,13 @@ var action=String(args.action||'create');
 if(['create','update','enable','disable','delete'].indexOf(action)<0)
 return {error:'action 须为 create/update/enable/disable/delete'};
 var type=args.type===undefined?'probe':String(args.type);
-if(type!=='probe'&&type!=='method_log')
-return {error:'type 须为 probe 或 method_log'};
+if(type!=='probe'&&type!=='method_log'&&type!=='toast')
+return {error:'type 须为 probe、method_log 或 toast'};
 var cfg={action:action,id:String(args.id||'').trim(),
 name:String(args.name||'').trim().slice(0,80),
 target:String(args.target||'').trim(),
 type:type,cls:String(args.cls||'').trim(),
-method:String(args.method||'').trim(),
+method:String(args.method||'').trim(),text:String(args.text||'').trim().slice(0,100),
 enabled:args.enabled===undefined?undefined:args.enabled===true};
 if(cfg.target&&!/^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$/.test(cfg.target))
 return {error:'target 不是合法包名：'+cfg.target};
@@ -438,7 +443,7 @@ var rc=lpReadConfig();
 if(rc.missing)return 'ERROR: 桥不可用（无 lsposedPluginList），读不到插件配置，未假装为空';
 if(rc.error)return rc.error;
 var list=lpParse(rc.text);
-lsposedPlugins=list;lsposedSaved=rc.saved;lsposedWarn=rc.warning||'';lsposedRender();
+lsposedPlugins=list;lsposedSaved=rc.saved;lsposedWarn=rc.warning||'';lsposedSync=rc.sync||null;lsposedRender();
 if(!list.length)return '当前无插件配置。新建用 lsposed_plugin_save action=create，用户也可在插件中心新建。';
 var st=pluginCenterStats(list,rc.saved);
 var head='插件中心共 '+st.total+' 个插件（已打开 '+st.enabled+'，已关闭 '+st.disabled+'，'+st.groups+' 个目标分组），按目标包分组：';
@@ -449,8 +454,8 @@ var body=pluginGroups(list).map(function(g){
 var on=g.items.filter(function(x){return x.p.enabled}).length;
 return '目标应用：'+(g.target||'所有作用域')+'（'+on+'/'+g.items.length+' 已打开）\n'+g.items.map(function(x){var p=x.p;
 return '- '+(x.i+1)+'. '+lpName(p)+' id='+p.id+' '+(p.enabled?'[已打开]':'[已关闭]')+' 管理目标='+(p.target||'所有作用域')+
-' type='+p.type+(p.cls?' '+p.cls+'.'+p.method:'')}).join('\n')}).join('\n');
-return head+(rc.warning?'\n⚠️ '+rc.warning:'')+'\n'+body+'\n用户可在插件中心用开关打开/关闭（整组开关作用于全组），改动重启目标应用后生效。';
+' type='+p.type+(p.type==='toast'?' text='+(p.text||'注入成功'):'')+(p.cls?' '+p.cls+'.'+p.method:'')}).join('\n')}).join('\n');
+return head+(lpSyncLabel()?'\n'+lpSyncLabel():'')+(rc.warning?'\n⚠️ '+rc.warning:'')+'\n'+body+'\n用户可在插件中心用开关打开/关闭（整组开关作用于全组），改动重启目标应用后生效。';
 }
 function lsposedAiSave(args){
 var v=validatePluginCfg(args);
@@ -481,8 +486,8 @@ note=rc.saved===false
 var p={id:cfg.id||('p'+Date.now().toString(36)),
 enabled:cfg.enabled===undefined?true:cfg.enabled,
 target:cfg.target,type:cfg.type,
-name:cfg.name||(cfg.type==='probe'?'BRIDGE_OK 探针':'方法日志'),
-cls:cfg.cls,method:cfg.method};
+name:cfg.name||(cfg.type==='probe'?'BRIDGE_OK 探针':cfg.type==='toast'?'屏幕提示':'方法日志'),
+cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text};
 list.push(p);verb='已新建插件 id='+p.id+'「'+p.name+'」';
 }else{
 if(idx<0)return 'ERROR: 找不到插件（id/name 不匹配），先 lsposed_plugin_list 查看';
@@ -498,6 +503,8 @@ if(args.target!==undefined)o.target=cfg.target;
 if(args.type!==undefined)o.type=cfg.type;
 if(args.cls!==undefined)o.cls=cfg.cls;
 if(args.method!==undefined)o.method=cfg.method;
+if(args.text!==undefined)o.text=cfg.text;
+if(o.type==='toast'&&!o.text)o.text='注入成功';
 if(cfg.enabled!==undefined)o.enabled=cfg.enabled;
 if(o.type==='method_log'&&(!o.cls||!o.method))
 return 'ERROR: 更新后 method_log 缺 cls/method，已中止未写回';
@@ -515,7 +522,7 @@ if(verdict.partial)
 return '[状态: partial] '+verb+'，但 '+verdict.msg+' 不得宣称插件已生效。';
 if(!verdict.ok)return 'ERROR: 插件配置保存失败：'+sr.slice(0,300);
 return '[状态: unverified] '+verb+'，配置已保存。'+note+
-'尚未验证注入：请用户确认 LSPosed 已启用工坊并勾选目标作用域，强停重启目标应用后用 lsposed_probe_log 看带时间的新 BRIDGE_OK 日志确认。';
+'尚未验证注入：请用户确认 LSPosed 已启用工坊并勾选目标作用域，强停重启目标应用后用 lsposed_probe_log 看带时间的新 BRIDGE_OK 日志确认（toast 插件还应看到屏幕提示）。';
 }
 
 var lastDex='';
@@ -2860,7 +2867,7 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'validate_changes',description:'校验当前工作区修改：Manifest 解析/dex 结构/arsc 复读逐项报告，未验证明示',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'ai_memory_rebuild',description:'由真实分析重建工作区 .ai/ 项目记忆七文件（带时间与来源）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'lsposed_plugin_list',description:'列插件中心现有 LSPosed 插件配置（按目标包分组，报已打开/已关闭数；用户在插件中心改的开关以此为准）',parameters:{type:'object',properties:{}}}},
- {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针或 method_log 方法日志（须 cls+method）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log']},cls:{type:'string'},method:{type:'string'},enabled:{type:'boolean'}},required:['action']}}},
+ {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志（须 cls+method）或 toast 屏幕提示（text 提示文字，默认注入成功，Hook Activity.onCreate 弹 Toast）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','toast']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},enabled:{type:'boolean'}},required:['action']}}},
  {type:'function',function:{name:'lsposed_probe_log',description:'抓 BRIDGE_OK/INJECTED/HOOK_FAIL 注入日志（带时间标注）确认插件是否真进目标进程；旧日志/无时间不得宣称注入成功',parameters:{type:'object',properties:{}}}}
 ]);
 // 修正旧工具描述：read_file 分段、pack 任意长度
