@@ -1,3 +1,9 @@
+## v3.1.0（versionCode 43：MIUI 风 UI + GitHub 更新检测）
+- UI 改 MIUI 风：浅色默认（已选深色的保留深色）、圆角卡片、柔和阴影、清爽配色（MIUI 橙主题色）、顶栏/底部导航/输入框毛玻璃（backdrop-filter）、悬浮胶囊底栏、更新弹窗圆角卡片。
+- 更新检测：连接 GitHub sam36804/apk-ai-studio Releases API（releases/latest），启动每天自动静默检查一次 +「我的→软件更新」手动检查；有新版亮红点并弹窗显示版本/大小/更新说明。
+- 一键下载安装：只许 GitHub https 地址（重定向逐跳校验域名），下载进度条，落盘前校验大小、包名、版本高于当前、签名证书与当前一致，不符删包拒绝；PackageInstaller 安装，无「安装未知应用」权限时先跳系统授权页，授权后回来再点安装。Manifest 新增 REQUEST_INSTALL_PACKAGES。
+- 未验证真机：MIUI 风观感、毛玻璃在 WebView 的实际效果、GitHub 连通与下载、安装权限跳转与系统安装确认弹窗，须真机确认。
+
 ## v2.9.1（versionCode 41）
 - 基线 v2.9.0 复核报告逐项修：合回 v2.8.5 Markdown 版三件套（渲染/遮挡/厂商规则，厘清两个同名 v2.8.5）、P1 五项数据丢失（bak 恢复/强制重开备份/大小写改名/插件新建覆盖/在途重发丢任务）、LSPosed 语义（BRIDGE_OK 生效才打、配置读不到 fail-closed、留空=所有作用域、可删最后一个、日志尾部+旧日志提示、Hook try/catch+查配置超时）、P2 一批（排除降档/注解共用放行/隐含权限豁免/ABI 精确/扫描容错上限/目录权限回滚/DOM 保护/editSaving 互斥）。
 - 未修明示：.gitignore 不在包内、verify_apk 不查模块本身、工具链放行口/Actions 浮动标签/路径空格/指纹未核、重试与看门狗与 dex 指令内引用旧账。Java 未真编译、未真机、Actions 未实跑；真机顺序：改名打包→安装→启动看已验证档位→LSPosed 注入/禁用不复活。
