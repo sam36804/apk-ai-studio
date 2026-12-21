@@ -298,7 +298,7 @@ body.dark #composer{background:#1c1c20}
 <section class="page" id="page-tools">
   <div class="sect">逆向工具</div>
   <div class="grid">
-    <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心</b><span>计划 / 记忆 / 对比 / 测试</span></div>
+    <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心 <span class="badge warn">实验</span></b><span>计划 / 记忆 / 对比 / 测试 · 真机未验</span></div>
     <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
     <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
     <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
@@ -310,10 +310,10 @@ body.dark #composer{background:#1c1c20}
   </div>
   <div class="sect">扩展</div>
   <div class="grid">
-    <div class="tool" onclick="switchPage('mcp')"><span class="ico">🔌</span><b>MCP</b><span>服务器配置 / 测试</span></div>
+    <div class="tool" onclick="switchPage('mcp')"><span class="ico">🔌</span><b>MCP <span class="badge warn">实验</span></b><span>服务器配置 / 测试 · 真机未验</span></div>
     <div class="tool" onclick="switchPage('me')"><span class="ico">🎓</span><b>技能与提示词</b><span>预设 / 自定义</span></div>
-    <div class="tool" onclick="switchPage('perf')"><span class="ico">📈</span><b>性能</b><span>设备 / 内存 / 电量</span></div>
-    <div class="tool" onclick="switchPage('browser')"><span class="ico">🌐</span><b>浏览器</b><span>打开网页查资料</span></div>
+    <div class="tool" onclick="switchPage('perf')"><span class="ico">📈</span><b>性能 <span class="badge warn">实验</span></b><span>设备 / 内存 / 电量 · 真机未验</span></div>
+    <div class="tool" onclick="switchPage('browser')"><span class="ico">🌐</span><b>浏览器 <span class="badge warn">实验</span></b><span>打开网页查资料 · 真机未验</span></div>
     <div class="tool" onclick="switchPage('term')"><span class="ico">💻</span><b>终端</b><span>shell / root</span></div>
     <div class="tool" onclick="switchPage('exp')"><span class="ico">🧬</span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
   </div>
@@ -491,12 +491,12 @@ body.dark #composer{background:#1c1c20}
     <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
     <div class="small" style="margin-top:6px">作用域只能在 LSPosed 界面手动勾（模块→APK AI 工坊→作用域→勾目标应用），工坊内改不了。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
   <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
-    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志（同名重载全覆盖）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
+    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志；方法 Hook：可记录参数并按规格修改返回值（类型不符不替换、打 HOOK_FAIL）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
     <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
     <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
-    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option></select></div>
+    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook（参数/返回值）</option></select></div>
     <input type="text" id="lpText" placeholder="提示文字（屏幕提示用，留空=注入成功）">
-    <input type="text" id="lpCls" placeholder="类名（方法日志用）"><input type="text" id="lpMethod" placeholder="方法名（方法日志用）">
+    <input type="text" id="lpCls" placeholder="类名（方法插件用）"><input type="text" id="lpMethod" placeholder="方法名（方法插件用）"><input type="text" id="lpReturn" placeholder="返回值（method_hook，如 boolean:true / int:0 / string:text / null，留空不替换）"><label class="small"><input type="checkbox" id="lpLogArgs"> 记录方法参数与原返回值</label>
     <input type="hidden" id="lpEditId">
     <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
     <button class="ghost" id="lpCancelEdit" onclick="lsposedCancelEdit()" style="display:none">取消编辑</button></div>
@@ -547,6 +547,11 @@ body.dark #composer{background:#1c1c20}
     • Ubuntu 沙箱 / X11：需 proot/chroot 镜像与前台服务，体积大，当前用终端 shell/root 替代。<br>
     • 性能悬浮窗：需悬浮窗权限与前台服务，后续按需单加；当前性能页可看设备/内存/电量。<br><br>
     这些不是已可用功能，不要当已实现。</div>
+  <div class="card small"><b>✅ v3.9.4 真机验收清单（不加功能）</b><br><br>
+    样本：①普通单包 ②Split 包 ③大型多 dex 包，各走两条链路，结果逐项打勾/记失败原因，没验过的功能界面标「实验」。<br><br>
+    <b>链路 A 改包</b>：分析→改版本号→打包签名→安装→启动→查崩溃日志（无 FATAL）。Split 样本另记 install-multiple 结果；大型多 dex 另记 Dex 索引耗时/是否卡死。<br>
+    <b>链路 B 注入</b>：LSPosed 启用工坊+勾作用域→插件中心建屏幕提示（目标留空）→同步状态 RemotePreferences 已确认→强停重启目标→弹「注入成功」Toast→日志 INJECTED→BRIDGE_OK→toast shown。关掉插件重启目标应不再弹（验门控）。<br><br>
+    验收标准：3 样本×2 链路全过才算 v3.9.4 验收通过；失败项记样本/步骤/日志，不写「已修复」。</div>
 </section>
 
 <!-- 我的 / 设置 -->
@@ -622,7 +627,8 @@ body.dark #composer{background:#1c1c20}
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.9.2'; // 版本号单一来源（build.sh 同步由发布流程处理）
+function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
+var APP_VERSION='4.1.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -769,16 +775,122 @@ function renderWorkMode(){
     ?'描述要注入的效果，AI 生成插件配置（不改包）…'
     :'问 Agent，或下达改包任务…';
 }
-/* 注入模式禁止的改包/写文件类工具（只读分析、日志、插件配置、计划/记忆放行） */
-var INJECT_BLOCKED_TOOLS={write_file:1,replace_text:1,copy_file:1,move_file:1,
-  delete_file:1,pack_apk:1,install_apk:1,manifest_edit:1,dex_replace_string:1,
-  arsc_replace_string:1,merge_splits:1,screenshot:1,test_script:1,ai_memory_rebuild:1};
+/* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked]
+ * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。 */
+var TOOL_SPECS={};
+[["todo_write", "agent", 0, 60, 0, 0],
+["project_memory_read", "agent", 1, 60, 0, 0],
+["project_memory_write", "agent", 0, 60, 0, 0],
+["list_dir", "apk", 1, 60, 0, 0],
+["read_file", "apk", 1, 60, 0, 0],
+["search_workspace", "apk", 1, 120, 0, 0],
+["dex_search", "apk", 1, 120, 0, 0],
+["write_file", "apk", 0, 60, 1, 1],
+["replace_text", "apk", 0, 60, 1, 1],
+["run_command", "shell", 0, 60, 1, 0],
+["grab_logcat", "android", 1, 60, 0, 0],
+["analyze", "apk", 1, 300, 0, 0],
+["pack_apk", "apk", 0, 600, 1, 1],
+["copy_file", "apk", 0, 120, 1, 1],
+["move_file", "apk", 0, 120, 1, 1],
+["delete_file", "apk", 0, 120, 1, 1],
+["manifest_info", "apk", 1, 60, 0, 0],
+["manifest_edit", "apk", 0, 120, 1, 1],
+["dex_replace_string", "apk", 0, 300, 1, 1],
+["arsc_strings", "apk", 1, 120, 0, 0],
+["arsc_replace_string", "apk", 0, 120, 1, 1],
+["read_hex", "apk", 1, 60, 0, 0],
+["install_apk", "android", 0, 600, 1, 1],
+["launch_app", "android", 0, 120, 0, 0],
+["force_stop", "android", 0, 60, 1, 0],
+["merge_splits", "apk", 0, 300, 1, 1],
+["task_plan", "agent", 0, 60, 0, 0],
+["task_step", "agent", 0, 60, 0, 0],
+["dex_index", "apk", 1, 300, 0, 0],
+["dex_xref", "apk", 1, 300, 0, 0],
+["method_detail", "apk", 1, 300, 0, 0],
+["compare_apk", "apk", 1, 300, 0, 0],
+["workspace_stats", "project", 1, 120, 0, 0],
+["build_history", "project", 1, 60, 0, 0],
+["screenshot", "android", 0, 60, 0, 1],
+["test_script", "android", 0, 600, 0, 1],
+["crash_analyze", "android", 1, 60, 0, 0],
+["resource_lookup", "apk", 1, 120, 0, 0],
+["validate_changes", "apk", 1, 300, 0, 0],
+["ai_memory_rebuild", "agent", 0, 300, 0, 1],
+["lsposed_plugin_list", "plugin", 1, 60, 0, 0],
+["lsposed_plugin_save", "plugin", 0, 60, 1, 0],
+["lsposed_probe_log", "plugin", 1, 60, 0, 0]].forEach(function(a){TOOL_SPECS[a[0]]={name:a[0],category:a[1],readOnly:!!a[2],timeoutSec:a[3],confirm:!!a[4],injectBlocked:!!a[5]}});
+function toolSpec(name){return TOOL_SPECS[name]||null}
+var INJECT_BLOCKED_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].injectBlocked)INJECT_BLOCKED_TOOLS[n]=1});
 function modeToolNameBlocked(name){
   name=String(name||'');
   return !!INJECT_BLOCKED_TOOLS[name]||name.indexOf('mcp__')===0;
 }
 /* run_command 注入模式拦截（纯函数，启发式而非沙箱）：只读命令放行，
  * 明显写文件/改包/安装命令拦截并给出原因。个人自用口径，明示不静默。 */
+/* 引号感知分段/分词/掩码（v3.9.3，与 Java InjectGuard 同口径）：
+ * ; & | && || 换行只在引号外算分隔符，grep -E 'error|mount'
+ * 引号里的 mount 不是命令，不误拦；引号内空格不切词。 */
+function shellMaskQuoted(s){
+  var out='',quote='';
+  for(var i=0;i<s.length;i++){
+    var c=s[i];
+    if(quote==="'"){if(c==="'"){quote='';out+=c}continue}
+    if(quote==='"'){
+      if(c==='\\'&&i+1<s.length){i++;continue}
+      if(c==='"'){quote='';out+=c}
+      continue;
+    }
+    if(c==='\\'&&i+1<s.length){out+=c+s[++i];continue}
+    if(c==="'"||c==='"')quote=c;
+    out+=c;
+  }
+  return out;
+}
+function shellSplitSegments(s){
+  var out=[],cur='',quote='';
+  for(var i=0;i<s.length;i++){
+    var c=s[i];
+    if(quote==="'"){cur+=c;if(c==="'")quote='';continue}
+    if(quote==='"'){
+      cur+=c;
+      if(c==='\\'&&i+1<s.length)cur+=s[++i];
+      else if(c==='"')quote='';
+      continue;
+    }
+    if(c==='\\'&&i+1<s.length){cur+=c+s[++i];continue}
+    if(c==="'"||c==='"'){quote=c;cur+=c;continue}
+    if(c==='\n'||c===';'){out.push(cur);cur='';continue}
+    if(c==='|'||c==='&'){
+      if(c==='&'&&i+1<s.length&&/[0-9]/.test(s[i+1])){cur+=c;continue}
+      if(i+1<s.length&&s[i+1]===c)i++;
+      out.push(cur);cur='';continue;
+    }
+    cur+=c;
+  }
+  out.push(cur);
+  return out;
+}
+function shellSplitTokens(seg){
+  var out=[],cur='',quote='';
+  for(var i=0;i<seg.length;i++){
+    var c=seg[i];
+    if(quote==="'"){cur+=c;if(c==="'")quote='';continue}
+    if(quote==='"'){
+      cur+=c;
+      if(c==='\\'&&i+1<seg.length)cur+=seg[++i];
+      else if(c==='"')quote='';
+      continue;
+    }
+    if(c==='\\'&&i+1<seg.length){cur+=c+seg[++i];continue}
+    if(c==="'"||c==='"'){quote=c;cur+=c;continue}
+    if(/\s/.test(c)){if(cur){out.push(cur);cur=''}continue}
+    cur+=c;
+  }
+  if(cur)out.push(cur);
+  return out;
+}
 function injectShellBlockReason(cmd,ws){
   var s=String(cmd==null?'':cmd);
   if(!s.trim())return '命令为空';
@@ -790,16 +902,16 @@ function injectShellBlockReason(cmd,ws){
     if(r)return r;
   }
   /* 重定向写文件（去掉引号内文本再查，grep 'a>b' 不误伤；>/dev/null、2>&1 放行） */
-  var noQuote=s.replace(/'[^']*'/g,"''").replace(/"[^"]*"/g,'""');
+  var noQuote=shellMaskQuoted(s);
   var redir=noQuote.match(/(?:^|[\s;|&])\d*>>?\s*([^\s;|&]+)/);
   if(redir&&redir[1]!=='/dev/null'&&!/^&\d+$/.test(redir[1]))
     return 'shell 重定向写文件（'+redir[1]+'）';
   if(/>\s*\(/.test(noQuote))return 'shell 进程替换写出';
-  var segments=s.split(/\n|;|&&|\|\||\|/);
+  var segments=shellSplitSegments(s);
   for(var i=0;i<segments.length;i++){
     var seg=segments[i].trim();
     if(!seg)continue;
-    var tokens=seg.split(/\s+/).filter(Boolean);
+    var tokens=shellSplitTokens(seg);
     /* 跳过 env 赋值与 sudo/busybox/toybox/command/exec/xargs 前缀看真命令 */
     var j=0;
     while(j<tokens.length&&(/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[j])||
@@ -807,7 +919,7 @@ function injectShellBlockReason(cmd,ws){
     if(j>=tokens.length)continue;
     var base=tokens[j].replace(/^.*\//,'').replace(/^['"]|['"]$/g,'');
     var rest=tokens.slice(j+1).join(' ');
-    var segNoQuote=seg.replace(/'[^']*'/g,"''").replace(/"[^"]*"/g,'""');
+    var segNoQuote=shellMaskQuoted(seg);
     var touchesWs=!!workspace&&seg.indexOf(workspace)>=0;
     var apkLike=/\.(apk|dex|arsc)\b|AndroidManifest\.xml/.test(seg);
     var tmpOnly=function(tok){return /^(\/tmp\/|\/data\/local\/tmp\/)/.test(String(tok||'').replace(/^['"]|['"]$/g,''))};
@@ -971,7 +1083,7 @@ function capChatDom(){
 var chatSink={set html(v){var e=$('chatLog');
   if(e.insertAdjacentHTML)e.insertAdjacentHTML('beforeend',v);else e.innerHTML+=v;
   capChatDom()}};
-function showDiff(path,a,b){
+function showDiff(path,a,b,label){
   var x=String(a).split('\n'),y=String(b).split('\n'),p=0,q=0;
   while(p<x.length&&p<y.length&&x[p]===y[p])p++;
   while(q<x.length-p&&q<y.length-p&&x[x.length-1-q]===y[y.length-1-q])q++;
@@ -999,7 +1111,7 @@ function showDiff(path,a,b){
     return '<div class="'+(o[0]==='-'?'del':'add')+'">'+o[0]+' '+esc(o[1])+'</div>'}).join('');
   var trunc=changed.length>200?'<div class="small">…（只显示前 200 行变更，diff 已截断：删 '+delN+' 行、增 '+addN+' 行）</div>':'';
   var big=xm.length*ym.length>4000000?'<div class="small">变更段过大，未做行级对齐，整段删/增显示</div>':'';
-  chatSink.html='<details class="diff"><summary>📝 '+esc(path)+'（事后记录，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
+  chatSink.html='<details class="diff" open><summary>📝 '+esc(path)+'（'+esc(label||'事后记录')+'，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -1456,7 +1568,43 @@ if(r.sseBuf){streamFeed(r,'\n',true)}
 if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData=[]}
 }
 }
+/* v4.1 Agent 流式：增量拼 content/reasoning/tool_calls（按 index 拼 arguments） */
+var streamHandlers={};
+function newStreamAcc(){return {content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[]}}
+function streamAccDispatch(acc,payload){
+  payload=String(payload||'').trim(); if(!payload||payload==='[DONE]')return;
+  var d;try{d=JSON.parse(payload)}catch(e){return}
+  var err=aiErrorOf(d); if(err){acc.error=err;return}
+  if(!Array.isArray(d.choices)||!d.choices.length)return;
+  var ch=isObj(d.choices[0])?d.choices[0]:{};
+  if(ch.finish_reason)acc.finishReason=ch.finish_reason;
+  var msg=isObj(ch.delta)?ch.delta:(isObj(ch.message)?ch.message:{});
+  acc.reasoning+=aiTextOf(msg.reasoning_content)||aiTextOf(msg.reasoning)||aiTextOf(msg.thinking);
+  acc.content+=aiTextOf(msg.content);
+  if(Array.isArray(msg.tool_calls))msg.tool_calls.forEach(function(tc){
+    if(!isObj(tc))return; var idx=Number.isInteger(tc.index)?tc.index:acc.toolCalls.length;
+    var cur=acc.toolCalls[idx]||(acc.toolCalls[idx]={id:'',type:'function',function:{name:'',arguments:''}});
+    if(tc.id)cur.id=String(tc.id); if(tc.type)cur.type=String(tc.type);
+    if(isObj(tc.function)){if(tc.function.name)cur.function.name+=String(tc.function.name);
+      if(tc.function.arguments)cur.function.arguments+=String(tc.function.arguments);}
+  });
+}
+function streamAccFeed(acc,data,flush){
+  acc.sseBuf+=String(data||''); var lines=acc.sseBuf.split('\n'); acc.sseBuf=flush?'':lines.pop();
+  lines.forEach(function(raw){var line=raw.replace(/\r$/,'');
+    if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}return}
+    if(line.charAt(0)===':')return;
+    if(line.indexOf('data:')===0){acc.sseData.push(line.slice(5).replace(/^ /,''));
+      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){acc.sseData=[];return}
+      try{JSON.parse(j);streamAccDispatch(acc,j);acc.sseData=[]}catch(e){} return}
+    if(/^(event|id|retry):/.test(line))return;
+    if(acc.sseData.length){acc.sseData[acc.sseData.length-1]+=line;
+      var j2=acc.sseData.join('\n').trim(); try{JSON.parse(j2);streamAccDispatch(acc,j2);acc.sseData=[]}catch(e){} return}
+    streamAccDispatch(acc,line);});
+  if(flush&&acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}
+}
 window.__aiStream=function(id,type,status,data){
+var handler=streamHandlers[id]; if(handler){handler(type,status,data);return;}
 var r=activeReq;
 if(!r||r.id!==id||r.done)return;
 r.lastChunkAt=Date.now();
@@ -1654,11 +1802,7 @@ var TaskEngine = (function () {
   }
 
   /* ---------------- 7. 工具注册表 + 统一信封 ---------------- */
-  var KNOWN_READONLY_TOOLS = {
-    analyze: 1, read_file: 1, read_hex: 1, list_dir: 1, search_workspace: 1,
-    dex_search: 1, arsc_strings: 1, manifest_info: 1, grab_logcat: 1,
-    project_memory_read: 1, result_validate: 1
-  };
+  var KNOWN_READONLY_TOOLS = {analyze:1,read_file:1,read_hex:1,list_dir:1,search_workspace:1,dex_search:1,arsc_strings:1,manifest_info:1,grab_logcat:1,project_memory_read:1,result_validate:1}; if(typeof TOOL_SPECS!=='undefined'){KNOWN_READONLY_TOOLS={result_validate:1};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].readOnly)KNOWN_READONLY_TOOLS[n]=1})}
   var STATUS_TIERS = ['verified', 'unverified', 'partial', 'failed'];
 
   function createToolRegistry() {
@@ -2842,7 +2986,7 @@ function sendChat(prefill,fromPump){
   var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')，工作区 '+wsPath):'未选择')+'\n';
   if(report&&reportForWs===wsPath)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+'（模式 '+(typeof editMode!=='undefined'?editMode:'?')+(typeof editMode!=='undefined'&&editMode!=='text-full'?'，非完整文本、勿当全文':'')+'）内容：\n'+$('editor').value.slice(0,6000);
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
     .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
   $('chatCtxInfo').textContent='上下文：报告 '+((report&&reportForWs===wsPath)?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
   var payload={model:s.model,temperature:0,messages:msgs,stream:true};
@@ -2924,7 +3068,7 @@ function lpClean(v){var t=String(v==null?'':v);
 t=t.replace(/\\u([0-9a-fA-F]{4})/g,function(m,h){return String.fromCharCode(parseInt(h,16))});
 return t.replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').replace(/\s+/g,' ').trim()}
 function lpName(p){var n=lpClean(p&&p.name);if(n)return n;
-return (p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
+return (p&&p.type==='method_hook'?'方法 Hook 插件':p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
 function lpParse(text){var out=[];String(text||'').split('\n').forEach(function(line){
 if(!line.trim())return;var f=[],cur='',i,c,n;
 for(i=0;i<line.length;i++){c=line[i];
@@ -2932,11 +3076,11 @@ if(c==='\\'&&i+1<line.length){n=line[++i];cur+=n==='t'?'\t':n==='n'?'\n':n==='r'
 else if(c==='\t'){f.push(cur);cur=''}else cur+=c}
 f.push(cur);if(f.length<4||!f[0].trim())return;
 out.push({id:lpClean(f[0]),enabled:f[1].trim()==='1',target:lpClean(f[2]),
-type:(f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:lpClean(f[4]),
-cls:lpClean(f[5]),method:lpClean(f[6]),text:lpClean(f[7])})});return out}
+type:(f[3].trim()==='method_hook'?'method_hook':f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:lpClean(f[4]),
+cls:lpClean(f[5]),method:lpClean(f[6]),text:lpClean(f[7]),returnSpec:lpClean(f[8]),logArgs:String(f[9]||'').trim()==='1'})});return out}
 function lpEsc(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/\t/g,'\\t').replace(/\n/g,'\\n').replace(/\r/g,'\\r')}
-function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||''].map(lpEsc).join('\t')}).join('\n')+'\n'}
-function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_log'?'方法日志':'探针 BRIDGE_OK（只验证注入）'}
+function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||'',p.returnSpec||'',p.logArgs?'1':'0'].map(lpEsc).join('\t')}).join('\n')+'\n'}
+function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_hook'?'方法 Hook（参数/返回值）':p.type==='method_log'?'方法日志':'探针 BRIDGE_OK（只验证注入）'}
 /* 默认探针判定（纯函数）：Java 无配置时回默认探针文本供展示，未落盘不生效。
 * v3.8 起优先走 lsposedPluginListEx 的 saved 真值区分「未落盘默认探针」与
 * 「用户真保存的同 id 探针」；旧桥无 Ex 时 saved=null，退回同 id 启发式明示。 */
@@ -3091,7 +3235,7 @@ return '<div class="lp-row"><span style="flex:1;min-width:0;word-break:break-all
 '<br><span class="small">管理目标：'+esc(p.target||'所有作用域（LSPosed 勾了哪个应用就管哪个）')+'</span>'+
 '<br><span class="small">类型：'+lpTypeLabel(p)+
 (p.type==='toast'?'<br>提示文字：'+esc(p.text||'注入成功（默认）'):'')+
-(p.cls?'<br>类：'+esc(p.cls)+'<br>方法：'+esc(p.method||'（未填）'):'')+
+(p.cls?'<br>类：'+esc(p.cls)+'<br>方法：'+esc(p.method||'（未填）'):'')+(p.returnSpec?'<br>返回值：'+esc(p.returnSpec):'')+(p.logArgs?'<br>记录参数/结果：是':'')+
 '<br>id：'+esc(p.id)+'</span></span>'+
 '<label class="lp-switch" title="打开/关闭插件"><input type="checkbox" '+
 (p.enabled?'checked ':'')+'onchange="lsposedToggle('+i+',this.checked)">'+
@@ -3155,7 +3299,7 @@ if(!lsposedSave()&&wasLast)
 toast('删除最后一个插件保存未确认成功，列表已按文件真值刷新')}
 function lsposedEdit(i){var p=lsposedPlugins[i];if(!p)return;
 $('lpEditId').value=p.id;$('lpName').value=p.name||'';$('lpPkg').value=p.target||'';
-$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';
+$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';if($('lpReturn'))$('lpReturn').value=p.returnSpec||'';if($('lpLogArgs'))$('lpLogArgs').checked=!!p.logArgs;
 $('lpSaveBtn').textContent='保存修改';$('lpCancelEdit').style.display='';
 $('lpResult').textContent='编辑中：'+(p.name||p.id)+'（保存后重启目标生效）';
 var form=$('lpFormCard');if(form&&form.scrollIntoView)form.scrollIntoView({behavior:'smooth',block:'start'})}
@@ -3184,8 +3328,8 @@ function lsposedAdd(){var name=$('lpName').value.trim()||'BRIDGE_OK 探针';
 var type=$('lpType').value;
 var p={id:'p'+Date.now().toString(36),enabled:true,
 target:$('lpPkg').value.trim(),type:type,name:name,
-cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:($('lpText')?$('lpText').value.trim():'')||(type==='toast'?'注入成功':'')};
-if(type==='method_log'&&(!p.cls||!p.method)){toast('方法日志要填类名和方法名');return}
+cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:($('lpText')?$('lpText').value.trim():'')||(type==='toast'?'注入成功':''),returnSpec:$('lpReturn')?$('lpReturn').value.trim():'',logArgs:$('lpLogArgs')?$('lpLogArgs').checked:false};
+if((type==='method_log'||type==='method_hook')&&(!p.cls||!p.method)){toast('方法插件要填类名和方法名');return} if(type==='method_hook'&&p.returnSpec&&!/^(boolean|int|integer|long|float|double|string|null|void)(:.*)?$/i.test(p.returnSpec)){toast('返回值格式如 boolean:true / int:0 / string:text / null');return}
 if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回，旧配置未动）');return}
 var editId=$('lpEditId').value;
 if(editId){
@@ -3228,18 +3372,19 @@ var action=String(args.action||'create');
 if(['create','update','enable','disable','delete'].indexOf(action)<0)
 return {error:'action 须为 create/update/enable/disable/delete'};
 var type=args.type===undefined?'probe':String(args.type);
-if(type!=='probe'&&type!=='method_log'&&type!=='toast')
-return {error:'type 须为 probe、method_log 或 toast'};
+if(type!=='probe'&&type!=='method_log'&&type!=='method_hook'&&type!=='toast')
+return {error:'type 须为 probe、method_log、method_hook 或 toast'};
 var cfg={action:action,id:String(args.id||'').trim(),
 name:String(args.name||'').trim().slice(0,80),
 target:String(args.target||'').trim(),
 type:type,cls:String(args.cls||'').trim(),
-method:String(args.method||'').trim(),text:String(args.text||'').trim().slice(0,100),
+method:String(args.method||'').trim(),text:String(args.text||'').trim().slice(0,100),returnSpec:String(args.return_value||args.returnSpec||'').trim().slice(0,500),logArgs:args.log_args===true||args.logArgs===true,
 enabled:args.enabled===undefined?undefined:args.enabled===true};
 if(cfg.target&&!/^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$/.test(cfg.target))
 return {error:'target 不是合法包名：'+cfg.target};
-if((action==='create'||action==='update')&&type==='method_log'&&(!cfg.cls||!cfg.method))
-return {error:'method_log 插件必须填 cls（全限定类名）和 method（方法名）'};
+if((action==='create'||action==='update')&&(type==='method_log'||type==='method_hook')&&(!cfg.cls||!cfg.method))
+return {error:'方法插件必须填 cls（全限定类名）和 method（方法名）'};
+if(cfg.returnSpec&&!/^(boolean|int|integer|long|float|double|string|null|void)(:[\s\S]*)?$/i.test(cfg.returnSpec))return {error:'return_value 格式须为 boolean:true/int:0/string:text/null 等'};
 if(cfg.cls&&!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(cfg.cls))
 return {error:'cls 不是合法全限定类名：'+cfg.cls};
 if(cfg.method&&!/^[A-Za-z_$][\w$]*$/.test(cfg.method))
@@ -3297,7 +3442,7 @@ var p={id:cfg.id||('p'+Date.now().toString(36)),
 enabled:cfg.enabled===undefined?true:cfg.enabled,
 target:cfg.target,type:cfg.type,
 name:cfg.name||(cfg.type==='probe'?'BRIDGE_OK 探针':cfg.type==='toast'?'屏幕提示':'方法日志'),
-cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text};
+cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text,returnSpec:cfg.returnSpec,logArgs:cfg.logArgs};
 list.push(p);verb='已新建插件 id='+p.id+'「'+p.name+'」';
 }else{
 if(idx<0)return 'ERROR: 找不到插件（id/name 不匹配），先 lsposed_plugin_list 查看';
@@ -3314,10 +3459,12 @@ if(args.type!==undefined)o.type=cfg.type;
 if(args.cls!==undefined)o.cls=cfg.cls;
 if(args.method!==undefined)o.method=cfg.method;
 if(args.text!==undefined)o.text=cfg.text;
+if(args.return_value!==undefined||args.returnSpec!==undefined)o.returnSpec=cfg.returnSpec;
+if(args.log_args!==undefined||args.logArgs!==undefined)o.logArgs=cfg.logArgs;
 if(o.type==='toast'&&!o.text)o.text='注入成功';
 if(cfg.enabled!==undefined)o.enabled=cfg.enabled;
-if(o.type==='method_log'&&(!o.cls||!o.method))
-return 'ERROR: 更新后 method_log 缺 cls/method，已中止未写回';
+if((o.type==='method_log'||o.type==='method_hook')&&(!o.cls||!o.method))
+return 'ERROR: 更新后方法插件缺 cls/method，已中止未写回';
 verb='已更新插件 id='+o.id+'「'+o.name+'」';
 }
 }
@@ -3735,6 +3882,32 @@ function httpPostTracked(url,headers,body,opts){
         finish({ok:false,status:0,body:'HTTP 调用失败：'+e.message,headers:'{}'})}
     }
     attempt();
+  });
+}
+function httpStreamTracked(url,headers,body,opts){
+  opts=opts||{}; return new Promise(function(resolve){
+    if(!B||!B.httpPostStream){resolve({ok:false,status:0,body:'无流式桥',streamUnsupported:true});return}
+    var acc=newStreamAcc(),settled=false,cancelled=false,got=false,id='cb'+(++seq),lastCb=0;
+    function finish(r){if(settled)return;settled=true;delete streamHandlers[id];resolve(r)}
+    if(opts.onId)opts.onId(id);
+    if(opts.registerCancel)opts.registerCancel(function(){cancelled=true;if(B.httpCancel)B.httpCancel(id)});
+    var timer=setTimeout(function(){cancelled=true;if(B.httpCancel)B.httpCancel(id);
+      finish({ok:false,status:0,body:'流式超时',timedOut:true,acc:acc})},(opts.timeoutSec||httpTimeoutSec())*1000);
+    streamHandlers[id]=function(type,status,data){
+      if(type==='chunk'){got=true;streamAccFeed(acc,String(data||'')+'\n',false);
+        var now=Date.now(); if(opts.onDelta&&now-lastCb>120){lastCb=now;opts.onDelta(acc)} return}
+      clearTimeout(timer);
+      if(type==='cancelled'){finish({ok:false,status:status||0,body:'已取消',cancelled:true,acc:acc});return}
+      if(type==='error'){finish({ok:false,status:status||0,body:String(data||''),acc:acc,gotChunk:got});return}
+      streamAccFeed(acc,'',true);
+      if(data&&!acc.content&&!acc.toolCalls.length){try{var d=JSON.parse(data);var c=aiChoiceOf(d);
+        if(!c.error){acc.content=aiTextOf(c.msg.content);acc.toolCalls=c.msg.tool_calls||[];acc.finishReason=c.finishReason}}catch(e){}}
+      if(acc.error){finish({ok:false,status:status,body:acc.error,acc:acc,gotChunk:got});return}
+      finish({ok:status>=200&&status<300,status:status,acc:acc,gotChunk:got,
+        body:JSON.stringify({choices:[{message:{content:acc.content,tool_calls:acc.toolCalls.filter(Boolean)},finish_reason:acc.finishReason}]})});
+    };
+    try{B.httpPostStream(url,JSON.stringify(headers||{}),body,id)}
+    catch(e){clearTimeout(timer);finish({ok:false,status:0,body:'流式调用失败：'+e.message,streamUnsupported:true,acc:acc})}
   });
 }
 // 异步桥
@@ -5677,7 +5850,7 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'validate_changes',description:'校验当前工作区修改：Manifest 解析/dex 结构/arsc 复读逐项报告，未验证明示',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'ai_memory_rebuild',description:'由真实分析重建工作区 .ai/ 项目记忆七文件（带时间与来源）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'lsposed_plugin_list',description:'列插件中心现有 LSPosed 插件配置（按目标包分组，报已打开/已关闭数；用户在插件中心改的开关以此为准）',parameters:{type:'object',properties:{}}}},
- {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志（须 cls+method）或 toast 屏幕提示（text 提示文字，默认注入成功，Hook Activity.onCreate 弹 Toast）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','toast']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},enabled:{type:'boolean'}},required:['action']}}},
+ {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志、method_hook 方法 Hook（须 cls+method，可 log_args 记录参数、return_value 修改返回值）或 toast 屏幕提示（text 提示文字，默认注入成功，Hook Activity.onCreate 弹 Toast）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','method_hook','toast']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},return_value:{type:'string',description:'method_hook 返回值规格 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void，留空只记录不替换'},log_args:{type:'boolean',description:'记录方法参数与原返回值'},enabled:{type:'boolean'}},required:['action']}}},
  {type:'function',function:{name:'lsposed_probe_log',description:'抓 BRIDGE_OK/INJECTED/HOOK_FAIL 注入日志（带时间标注）确认插件是否真进目标进程；旧日志/无时间不得宣称注入成功',parameters:{type:'object',properties:{}}}}
 ]);
 // 修正旧工具描述：read_file 分段、pack 任意长度
@@ -5713,27 +5886,13 @@ function agentToolsAll(run){
   return filterToolsForMode(tools,run&&run.workMode);
 }
 // v3.5 工具注册表：统一声明能力/类别/schema/超时/只读，Agent 按注册表选工具
-var TOOL_CATEGORY={run_command:'shell',grab_logcat:'android',install_apk:'android',
-  launch_app:'android',force_stop:'android',screenshot:'android',test_script:'android',
-  crash_analyze:'android',merge_splits:'apk',pack_apk:'apk',analyze:'apk',
-  dex_search:'apk',dex_index:'apk',dex_xref:'apk',method_detail:'apk',
-  dex_replace_string:'apk',arsc_strings:'apk',arsc_replace_string:'apk',
-  manifest_info:'apk',manifest_edit:'apk',resource_lookup:'apk',
-  validate_changes:'apk',compare_apk:'apk',task_plan:'agent',task_step:'agent',
-  todo_write:'agent',project_memory_read:'agent',project_memory_write:'agent',
-  ai_memory_rebuild:'agent',workspace_stats:'project',build_history:'project',
-  lsposed_plugin_list:'plugin',lsposed_plugin_save:'plugin',lsposed_probe_log:'plugin'};
-var READONLY_TOOLS={list_dir:1,read_file:1,search_workspace:1,dex_search:1,
-  grab_logcat:1,analyze:1,manifest_info:1,arsc_strings:1,read_hex:1,
-  project_memory_read:1,dex_index:1,dex_xref:1,method_detail:1,compare_apk:1,
-  workspace_stats:1,build_history:1,crash_analyze:1,resource_lookup:1,
-  validate_changes:1,lsposed_plugin_list:1,lsposed_probe_log:1};
+var TOOL_CATEGORY={},READONLY_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){TOOL_CATEGORY[n]=TOOL_SPECS[n].category;if(TOOL_SPECS[n].readOnly)READONLY_TOOLS[n]=1});
 (function registerAllTools(){
   if(typeof TaskEngine==='undefined'||!TaskEngine.registerTool)return;
   AGENT_TOOLS_V26.forEach(function(t){
     var n=t.function.name;
     try{TaskEngine.registerTool(n,TOOL_CATEGORY[n]||'apk',
-      t.function.parameters,agentModeCfg().toolTimeoutSec*1000,
+      t.function.parameters,(TOOL_SPECS[n]?TOOL_SPECS[n].timeoutSec:agentModeCfg().toolTimeoutSec)*1000,
       !!READONLY_TOOLS[n],{overwrite:true})}catch(e){}
   });
 })();
@@ -5831,9 +5990,7 @@ function validateToolArgs(name,args){
     return 'project_memory_write 疑似含密钥/口令，已拒绝写入项目记忆';
   return '';
 }
-var CONFIRM_TOOLS={write_file:1,replace_text:1,run_command:1,delete_file:1,copy_file:1,move_file:1,
-  pack_apk:1,manifest_edit:1,dex_replace_string:1,arsc_replace_string:1,
-  install_apk:1,merge_splits:1,force_stop:1,lsposed_plugin_save:1};
+var CONFIRM_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].confirm)CONFIRM_TOOLS[n]=1});
 function confirmToolIfNeeded(name,args){
   if(!confirmExecOn())return true;
   if(name.indexOf('mcp__')!==0&&!CONFIRM_TOOLS[name])return true;
@@ -5931,18 +6088,26 @@ function runToolAsync(name,args,run){
         var oldErr=oldStr.indexOf('ERROR')===0?oldStr:'';
         // 读不到旧文件（不存在/二进制/过大）时 diff 无从比对：明示不可比，
         // 不把新内容整表当新增行冒充 diff
+        if(!oldErr)showDiff(args.path,oldStr,args.content,'落盘前预览');
         return bridgeCall('writeFile',[args.path,args.content],run).then(function(r){
           if(r==='OK'){
             if(oldErr)chatSink.html='<details class="diff"><summary>📝 '+esc(args.path)+
               '（已写入；旧内容不可读，diff 不可比：'+esc(oldErr.slice(0,120))+'）</summary></details>';
-            else showDiff(args.path,oldStr,args.content);
+            else showDiff(args.path,oldStr,args.content,'已写入');
             if(editPath===args.path)markEditorStale('Agent 已写入当前打开文件');
             renderFiles();
           }
           return r})});
       else if(name==='replace_text'){
         var patchPath=args.path;
-        call=bridgeCall('replaceText',[patchPath,args.expected_old,args.replacement,
+        call=bridgeCall('readFile',[patchPath],run).then(function(old){
+          var oldStr=String(old==null?'':old);
+          if(oldStr.indexOf('ERROR')!==0){
+            var parts=oldStr.split(args.expected_old);
+            if(parts.length-1===(args.expected_count||1))
+              showDiff(patchPath,oldStr,parts.join(args.replacement),'落盘前预览');
+          }
+          return bridgeCall('replaceText',[patchPath,args.expected_old,args.replacement,
           args.expected_count||1],run).then(function(r){
             if(String(r).indexOf('[状态: verified]')===0){
               if(editPath===patchPath)markEditorStale('Agent 已执行精确补丁，请重新载入文件');
@@ -5950,7 +6115,7 @@ function runToolAsync(name,args,run){
               return r+'\n提示：后端已在工作区锁内完成匹配校验、快照捕获和原子写入。';
             }
             return r;
-          });
+          });});
       }
       else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run);
       else if(name==='grab_logcat'){
@@ -6578,7 +6743,7 @@ function sendAgent(text,s){
   var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[状态: verified/unverified/partial/failed]是档位：只有 verified 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
   var taskWorkMode=workMode();
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt();
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
@@ -6732,12 +6897,27 @@ function sendAgent(text,s){
     run.phase='model';run.httpPending=true;
     statusEl.textContent='🤖 Agent 第 '+run.step+' 步：等待模型…';
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
-    httpPostTracked(aiChatUrl(s.baseUrl),
+    var streamEl=null;
+    httpStreamTracked(aiChatUrl(s.baseUrl),
       {'Content-Type':'application/json','Authorization':'Bearer '+s.key},
-      JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),
+      JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),stream:true,
         tools:agentToolsAll(run),tool_choice:'auto'}),
       {onId:function(id){run.httpId=id},
-       registerCancel:function(fn){run.httpCancelFn=fn}})
+       registerCancel:function(fn){run.httpCancelFn=fn},
+       onDelta:function(acc){statusEl.textContent='🤖 Agent 第 '+run.step+' 步：流式接收 思考 '+acc.reasoning.length+' 字 · 回答 '+acc.content.length+' 字'+(acc.toolCalls.length?' · 工具调用拼装中':'');
+         if(acc.content){if(!streamEl){streamEl=document.createElement('div');streamEl.className='chat-ai md';$('chatLog').appendChild(streamEl)}
+           streamEl.innerHTML=mdLite(acc.content)}}})
+    .then(function(r){
+      if((r.streamUnsupported||(!r.ok&&!r.gotChunk&&!r.cancelled&&[400,404,422].indexOf(r.status)>=0))&&!run.stopped){
+        statusEl.textContent='🤖 接口不支持流式，改非流式重试…';
+        return httpPostTracked(aiChatUrl(s.baseUrl),
+          {'Content-Type':'application/json','Authorization':'Bearer '+s.key},
+          JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),
+            tools:agentToolsAll(run),tool_choice:'auto'}),
+          {onId:function(id){run.httpId=id},registerCancel:function(fn){run.httpCancelFn=fn}});
+      }
+      if(streamEl&&r.acc&&r.acc.content)streamEl.remove();
+      return r;})
     .then(function(r){
       run.httpPending=false;run.httpCancelFn=null;
       if(agentRun!==run||run.finished)return;
@@ -6879,925 +7059,20 @@ function sendAgent(text,s){
   }
 }
 
-// v3.4/v3.5 自主闭环 + 多 Agent 角色 + APK 对比 + 测试脚本 + 性能诚实标注
-// staging 模块：可独立集成。只调用现有 Agent 工具（chat.js AGENT_TOOLS_V26）
-// 与现有桥（runToolAsync / B.perfInfo / B.deviceInfo），不臆造新桥方法。
-// 依赖（全部可选、运行时惰性检查，缺了明示不冒充）：
-// core.js: esc / isObj / strOr / lsGet / lsSet（渲染与持久化时用）
-// task.js: toolResultEnvelope（有则复用统一工具结果格式）
-// chat.js: runToolAsync(name,args,run) / parseResult(r)（默认执行器）
-// agent.js: sendAgent（仅提示词模式，见 INTEGRATION.md）
-// JADX / Apktool / smali 真集成：本模块做不到，设备上也没有。替代见
-// LOOP_TOOLCHAIN_NOTE：dex_search（strings/classes/methods）+ manifest_info/edit
-// + arsc_strings/replace + dex_replace_string（等长）+ read_file/search_workspace。
-// 不得把这些说成反编译/Smali 编辑：改不了方法逻辑、加不了类、改不了资源结构。
+// 自主闭环提示词（v3.9.3 瘦身：此前近千行 loop 引擎从未接线，
+// 外部调用只有 agent.js 的 Loop34.loopSystemPrompt()，其余为死代码
+// 已删除，只保留提示词本身。闭环执行由 Agent 按此协议串行完成，
+// 不再维护第二套未接线的状态机/角色/渲染实现。）
 var Loop34 = (function () {
 'use strict';
 
-// ---------- 基础 ----------
-function isObj(v) { return!!v && typeof v === 'object' &&!Array.isArray(v);}
-function strOr(v, d) { return typeof v === 'string'? v: (d || '');}
-function nowMs() { return Date.now();}
-function clampInt(v, lo, hi, dflt) {
-var n = parseInt(v, 10);
-if (isNaN(n)) return dflt;
-return Math.max(lo, Math.min(hi, n));
-}
-function trunc(s, n) {
-s = String(s == null? '': s);
-return s.length <= n? s: s.slice(0, n) + '…(共 ' + s.length + ' 字已截断)';
-}
-
-var MAX_REPAIR_ROUNDS = 5; // 硬上限：任务书默认 5 轮，本模块不允许调更高
+var MAX_REPAIR_ROUNDS = 5; // 硬上限：任务书默认 5 轮，不允许调更高
 var LOOP_TOOLCHAIN_NOTE =
 '无 JADX/Apktool/smali 真集成（设备本地无此工具链，本模块不冒充）。' +
 '替代：dex_search 搜 strings/classes/methods（classes 区分 defined/referenced）、' +
 'manifest_info/manifest_edit 改版本/权限/exported、arsc_strings/arsc_replace_string 与 ' +
 'dex_replace_string 整串等长替换、search_workspace/read_file 看工作区文本。' +
 '做不到：Java 反编译浏览、Smali 方法级修改、新增类/方法、资源新增删除与 arsc 重建。';
-
-// ---------- 现有工具目录（与 chat.js AGENT_TOOLS_V26 逐一核对，2026-12-21） ----------
-// kind: read 只读 / write 写工作区 / device 设备动作 / meta 计划
-var TOOL_CATALOG = {
-todo_write: { kind: 'meta'},
-project_memory_read: { kind: 'read'},
-project_memory_write: { kind: 'write', file: '__project_memory__'},
-list_dir: { kind: 'read'},
-read_file: { kind: 'read'},
-search_workspace: { kind: 'read'},
-dex_search: { kind: 'read'},
-analyze: { kind: 'read'},
-manifest_info: { kind: 'read'},
-arsc_strings: { kind: 'read'},
-read_hex: { kind: 'read'},
-grab_logcat: { kind: 'read'},
-write_file: { kind: 'write', fileArg: 'path'},
-replace_text: { kind: 'write', fileArg: 'path'},
-copy_file: { kind: 'write', fileArg: 'to'},
-move_file: { kind: 'write', fileArg: 'to'},
-delete_file: { kind: 'write', fileArg: 'path'},
-manifest_edit: { kind: 'write', file: 'AndroidManifest.xml'},
-dex_replace_string: { kind: 'write', file: '*.dex'},
-arsc_replace_string: { kind: 'write', file: 'resources.arsc'},
-merge_splits: { kind: 'write', file: '__workspace__'},
-// run_command 能写任意文件：按全局写锁处理，角色白名单外不得用
-run_command: { kind: 'write', file: '__workspace__'},
-pack_apk: { kind: 'device', file: '__workspace__'},
-install_apk: { kind: 'device'},
-launch_app: { kind: 'device'},
-force_stop: { kind: 'device'}
-};
-function isKnownTool(name) {
-return!!TOOL_CATALOG[name] || /^mcp__/.test(String(name || ''));
-}
-function toolWriteFile(name, args) {
-var t = TOOL_CATALOG[name];
-if (!t || t.kind!== 'write') return '';
-if (t.file) return t.file;
-return strOr(args && args[t.fileArg]) || '__workspace__';
-}
-
-// 工具结果档位：优先复用 chat.js parseResult；无则按同一规则自解析。
-// 只有 verified 可宣称已验证；旧格式 OK 一律 unverified（与现有口径一致）。
-function parseToolStatus(result) {
-if (typeof parseResult === 'function') {
-try {
-var p = parseResult(result);
-return { status: p.status, message: String(p.message || ''),
-checks: p.checks || [], warnings: p.warnings || []};
-} catch (e) { /* 落到自解析 */}
-}
-var text = String(result == null? '': result), t = text.trim();
-if (t.charAt(0) === '{') {
-try {
-var o = JSON.parse(t);
-if (o && ['verified', 'unverified', 'partial', 'failed'].indexOf(o.status) >= 0)
-return { status: o.status, message: String(o.message || ''),
-checks: Array.isArray(o.checks)? o.checks: [],
-warnings: Array.isArray(o.warnings)? o.warnings: []};
-} catch (e2) { /* 非 JSON 继续 */}
-}
-var m = text.match(/\[状态:\s*(verified|unverified|partial|failed)/);
-if (m) return { status: m[1], message: text, checks: [], warnings: []};
-if (/^ERROR/.test(text)) return { status: 'failed', message: text, checks: [], warnings: []};
-if (/^PARTIAL/.test(text)) return { status: 'partial', message: text, checks: [], warnings: []};
-return { status: 'unverified', message: text, checks: [], warnings: []};
-}
-
-// ---------- 失败分类：决定能不能自动修 ----------
-// retryable=false 的失败自动重试无意义或有害（签名冲突要用户决定是否卸载清数据、
-// 工具缺失、参数错），立即停并保留现场，不烧轮次。
-function classifyFailure(phase, resultText, status) {
-var text = String(resultText || '');
-var kind = 'unknown', retryable = true, hint = '';
-if (/INSTALL_FAILED_UPDATE_INCOMPATIBLE|签名.*(冲突|不一致)|signature.*mismatch/i.test(text)) {
-kind = 'signature_conflict'; retryable = false;
-hint = '签名冲突：自动修复不能擅自 uninstall_first（会清应用数据），须用户决定卸载重装或换签名';
-} else if (/未知工具|无异步桥|无网络桥|工具缺失|not found.*tool/i.test(text)) {
-kind = 'tool_missing'; retryable = false; hint = '工具/桥缺失，改代码修不了，先修环境';
-} else if (/参数|须为|不合法|不能为空/.test(text) && status === 'failed') {
-kind = 'invalid_input'; retryable = false; hint = '工具参数不合法，须改调用参数而非改 APK';
-} else if (/超时|timeout/i.test(text)) {
-kind = 'timeout'; retryable = true; hint = '超时可能是临时问题；连续超时应停并保留现场';
-} else if (phase === 'crash' || /FATAL EXCEPTION/.test(text)) {
-kind = 'crash'; hint = '读崩溃段顶帧定位类/方法，先判断是否与本次修改相关';
-} else if (phase === 'pack') {
-kind = 'build'; hint = '读打包验证项定位是 Manifest/dex/arsc/签名哪一环';
-} else if (phase === 'install') {
-kind = 'install'; hint = '看安装错误码；签名冲突见 signature_conflict 分支';
-} else if (phase === 'launch') {
-kind = 'launch'; hint = '启动探活未确认：查进程存活与崩溃段，不要只凭启动成功判功能正确';
-} else if (phase === 'validate') {
-kind = 'validate'; hint = '校验未过不进打包，先修校验项';
-} else if (phase === 'modify') {
-kind = 'modify'; hint = '修改工具失败：核对目标文件/整串是否精确匹配（dex/arsc 等长替换）';
-} else if (phase === 'test') {
-kind = 'test'; hint = '测试步骤失败：区分功能真坏与步骤/坐标/时序问题';
-}
-return { phase: phase || '', kind: kind, retryable: retryable, hint: hint,
-status: status || '', excerpt: trunc(text, 1200)};
-}
-
-// ---------- 状态机 ----------
-var LOOP_STATES = ['idle', 'planning', 'modifying', 'validating', 'packing',
-'installing', 'launching', 'checking_log', 'testing', 'repairing',
-'done', 'partial', 'failed_preserved', 'cancelled'];
-var LOOP_TRANSITIONS = {
-idle: ['planning', 'cancelled'],
-planning: ['modifying', 'validating', 'failed_preserved', 'cancelled'],
-modifying: ['validating', 'repairing', 'failed_preserved', 'cancelled'],
-validating: ['packing', 'repairing', 'failed_preserved', 'cancelled'],
-packing: ['installing', 'repairing', 'failed_preserved', 'cancelled'],
-installing: ['launching', 'repairing', 'partial', 'failed_preserved', 'cancelled'],
-launching: ['checking_log', 'repairing', 'partial', 'failed_preserved', 'cancelled'],
-checking_log: ['testing', 'done', 'partial', 'repairing', 'failed_preserved', 'cancelled'],
-testing: ['done', 'partial', 'repairing', 'failed_preserved', 'cancelled'],
-repairing: ['modifying', 'failed_preserved', 'cancelled'],
-done: [], partial: [], failed_preserved: [], cancelled: []
-};
-function canTransition(from, to) {
-return (LOOP_TRANSITIONS[from] || []).indexOf(to) >= 0;
-}
-function transition(state, to) {
-if (!canTransition(state.phase, to))
-throw new Error('状态机非法转移 ' + state.phase + ' -> ' + to);
-state.phase = to;
-state.events.push({ at: nowMs(), type: 'phase', phase: to, round: state.round});
-if (state.events.length > 200) state.events = state.events.slice(-200);
-return state;
-}
-
-function createLoopState(opts) {
-opts = opts || {};
-return {
-id: 'loop_' + nowMs() + '_' + Math.floor(Math.random() * 1e6),
-goal: String(opts.goal || '').slice(0, 2000),
-wsPath: strOr(opts.wsPath), pkg: strOr(opts.pkg),
-snapshotId: strOr(opts.snapshotId), // 由调用方（agent.js 快照）传入，本模块不自建快照冒充
-maxRounds: clampInt(opts.maxRounds, 1, MAX_REPAIR_ROUNDS, MAX_REPAIR_ROUNDS),
-round: 0, phase: 'idle', startedAt: nowMs(), endedAt: 0,
-rounds: [], events: [], failures: [], artifactPath: '',
-preserved: false, report: null
-};
-}
-
-// ---------- 多 Agent 角色 ----------
-// 串行调度 + 工具白名单 + 同文件写锁。角色是同一模型的分工提示词，
-// 不是多个真并发 Agent；报告里必须这样标注，不冒充多模型协作。
-var ROLES = {
-Planner: { write: false,
-tools: ['todo_write', 'analyze', 'manifest_info', 'list_dir', 'project_memory_read'],
-duty: '把目标拆成有依赖的步骤：目标/涉及文件/工具/风险/验证方法/预期产物。需求矛盾先提最关键澄清问题。只规划不改文件。'},
-Analyst: { write: false,
-tools: ['analyze', 'manifest_info', 'dex_search', 'arsc_strings',
-'search_workspace', 'read_file', 'read_hex', 'list_dir', 'grab_logcat',
-'project_memory_read'],
-duty: '只读定位：类/方法/字符串/资源/Manifest 组件。引用具体文件与命中行；classes 区分 defined/referenced；加固厂商只引报告原文。'},
-Developer: { write: true,
-tools: ['read_file', 'search_workspace', 'dex_search', 'arsc_strings',
-'project_memory_read', 'project_memory_write',
-'write_file', 'replace_text', 'copy_file', 'move_file', 'delete_file',
-'manifest_edit', 'dex_replace_string', 'arsc_replace_string', 'run_command'],
-duty: '唯一可写工作区的角色。最小改动；dex/arsc 只能整串等长替换；改完逐项回报文件与工具档位。'},
-Builder: { write: false,
-tools: ['manifest_info', 'pack_apk'],
-duty: '只打包：pack_apk 后核对产物路径/大小/验证项；failed 读原因交回 Developer，不自己改文件。'},
-Tester: { write: false,
-tools: ['install_apk', 'launch_app', 'force_stop', 'grab_logcat', 'read_file'],
-duty: '安装（默认不 uninstall_first）→启动探活→抓崩溃段→跑测试步骤。只有 verified 才报已验证；无 FATAL 不等于功能正确。'},
-Reviewer: { write: false,
-tools: ['analyze', 'manifest_info', 'list_dir', 'read_file', 'search_workspace',
-'project_memory_read'],
-duty: '对照原始需求逐项核对：实现/未实现/未验证分开列；查改动清单与快照变更是否一致；不改文件。'}
-};
-var ROLE_ORDER = ['Planner', 'Analyst', 'Developer', 'Builder', 'Tester', 'Reviewer'];
-
-function rolePrompt(role, ctx) {
-var r = ROLES[role];
-if (!r) throw new Error('未知角色 ' + role);
-ctx = ctx || {};
-return '' + r.duty +
-'\n可用工具（白名单，之外不许调）：' + r.tools.join(', ') +
-'\n目标：' + trunc(ctx.goal || '', 500) +
-(ctx.failure? '\n上一轮失败（' + ctx.failure.kind + '）：' +
-trunc(ctx.failure.excerpt, 800) + '\n修复提示：' + ctx.failure.hint: '') +
-'\n硬规则：工具结果首行档位只有 verified 可宣称已验证，partial/unverified 必须明示；' +
-'同一文件写串行，你是串行调度中的一环，不要假设有其他 Agent 同时在改；' +
-LOOP_TOOLCHAIN_NOTE +
-'边界：脱壳改 isVIP 解锁会员类不做；签名冲突不擅自卸载清数据。';
-}
-
-function planRolePipeline(goal, opts) {
-opts = opts || {};
-var files = Array.isArray(opts.files)? opts.files.slice(0, 50): [];
-return ROLE_ORDER.map(function (role, i) {
-return {
-id: 'role_' + role.toLowerCase(), role: role,
-title: role + '：' + ROLES[role].duty.slice(0, 60),
-dependsOn: i? ['role_' + ROLE_ORDER[i - 1].toLowerCase()]: [],
-files: role === 'Developer'? files: [],
-prompt: rolePrompt(role, { goal: goal})
-};
-});
-}
-
-// 同文件写锁：同 key 排队串行；__workspace__ 全局锁与任何文件锁互斥
-function createWriteLock() {
-var tails = {}; // key -> Promise 尾
-var held = {};
-function keysFor(file) {
-return file === '__workspace__'? ['__workspace__', '__any__']: [file, '__any__'];
-}
-return {
-heldCount: function () { return Object.keys(held).length;},
-withLock: function (file, fn) {
-if (!file) return Promise.resolve().then(fn);
-var keys = keysFor(file);
-var wait = Promise.all(keys.map(function (k) { return tails[k] || Promise.resolve();}));
-var release;
-var mine = new Promise(function (res) { release = res;});
-keys.forEach(function (k) { tails[k] = mine;});
-return wait.then(function () {
-held[file] = (held[file] || 0) + 1;
-return Promise.resolve().then(fn).then(function (v) {
-held[file]--; release(); return v;
-}, function (e) { held[file]--; release(); throw e;});
-});
-}
-};
-}
-
-// 角色任务串行调度：拓扑排序（依赖先行）→ 逐个执行（不并行，哪怕只读，
-// 保证同一文件绝不并发写、状态不串扰）→ 白名单校验 → 写锁。
-// task: {id, role, tool?, args?, files?, dependsOn?, run?(execTool)->Promise}
-function scheduleRoleTasks(tasks, deps) {
-deps = deps || {};
-var execTool = deps.execTool || defaultExecTool;
-var lock = deps.lock || createWriteLock();
-tasks = Array.isArray(tasks)? tasks: [];
-var byId = {};
-tasks.forEach(function (t) {
-if (!t ||!t.id) throw new Error('角色任务缺 id');
-if (byId[t.id]) throw new Error('角色任务 id 重复 ' + t.id);
-if (!ROLES[t.role]) throw new Error('未知角色 ' + t.role);
-byId[t.id] = t;
-});
-var order = [], mark = {};
-function visit(t, stack) {
-if (mark[t.id] === 2) return;
-if (mark[t.id] === 1) throw new Error('角色任务依赖成环：' + stack.concat(t.id).join('->'));
-mark[t.id] = 1;
-(t.dependsOn || []).forEach(function (d) {
-if (!byId[d]) throw new Error('角色任务 ' + t.id + ' 依赖不存在的 ' + d);
-visit(byId[d], stack.concat(t.id));
-});
-mark[t.id] = 2; order.push(t);
-}
-tasks.forEach(function (t) { visit(t, []);});
-
-var results = [];
-var chain = Promise.resolve();
-order.forEach(function (t) {
-chain = chain.then(function () {
-var started = nowMs();
-function record(status, message) {
-var rec = { id: t.id, role: t.role, tool: t.tool || '',
-status: status, message: trunc(message, 800),
-durationMs: nowMs() - started};
-results.push(rec); return rec;
-}
-if (t.tool) {
-if (!isKnownTool(t.tool))
-return record('failed', '未知工具 ' + t.tool + '（不在现有工具目录，已拒绝未执行）');
-if (ROLES[t.role].tools.indexOf(t.tool) < 0)
-return record('failed', '角色 ' + t.role + ' 白名单不含 ' + t.tool + '，已拒绝未执行');
-}
-var file = t.tool? toolWriteFile(t.tool, t.args || {})
-: ((t.files && t.files[0]) || '');
-var runOne = function () {
-if (typeof t.run === 'function')
-return Promise.resolve().then(function () {
-return t.run(function (name, args) {
-// run 回调里再调工具同样过白名单
-if (!isKnownTool(name) || ROLES[t.role].tools.indexOf(name) < 0)
-return Promise.resolve('ERROR: 角色 ' + t.role + ' 不许调 ' + name);
-var f2 = toolWriteFile(name, args || {});
-return lock.withLock(f2, function () { return execTool(name, args || {});});
-});
-});
-if (t.tool) return execTool(t.tool, t.args || {});
-return Promise.resolve('（无工具步骤，仅角色提示词）');
-};
-return lock.withLock(file, runOne).then(function (r) {
-var p = parseToolStatus(r);
-return record(p.status, typeof r === 'string'? r: JSON.stringify(r));
-}, function (e) {
-return record('failed', '执行抛错：' + ((e && e.message) || e));
-});
-});
-});
-return chain.then(function () { return results;});
-}
-
-// ---------- APK 对比 ----------
-// 输入是归一化快照（见 snapshotFromExisting）。缺失字段进 unknown，
-// 不把「两边都没数据」算成相同；无 hash 时同大小不等于同内容。
-function setDiff(a, b) {
-a = Array.isArray(a)? a: []; b = Array.isArray(b)? b: [];
-var inA = {}, inB = {};
-a.forEach(function (x) { inA[x] = 1;});
-b.forEach(function (x) { inB[x] = 1;});
-return {
-added: b.filter(function (x) { return!inA[x];}),
-removed: a.filter(function (x) { return!inB[x];}),
-common: a.filter(function (x) { return inB[x];}).length
-};
-}
-function fileMap(list) {
-var m = {};
-(Array.isArray(list)? list: []).forEach(function (f) {
-if (!isObj(f)) return;
-var name = strOr(f.path || f.name);
-if (name) m[name] = { size: (typeof f.size === 'number'? f.size: null),
-hash: strOr(f.hash || f.sha256)};
-});
-return m;
-}
-function compareApk(a, b) {
-a = isObj(a)? a: {}; b = isObj(b)? b: {};
-var unknown = [], changed = [];
-['pkg', 'versionName', 'versionCode', 'label', 'entryActivity', 'signer'].forEach(function (k) {
-var va = a[k], vb = b[k];
-if (va === undefined || va === null || va === '' ||
-vb === undefined || vb === null || vb === '') { unknown.push(k); return;}
-if (String(va)!== String(vb)) changed.push({ field: k, from: va, to: vb});
-});
-var sizeDelta = (typeof a.size === 'number' && typeof b.size === 'number')
-? b.size - a.size: null;
-if (sizeDelta === null) unknown.push('size');
-var fa = fileMap(a.files || a.largestFiles), fb = fileMap(b.files || b.largestFiles);
-var fAdded = [], fRemoved = [], fChanged = [], fSameSizeNoHash = 0, fSame = 0;
-Object.keys(fb).forEach(function (n) { if (!fa[n]) fAdded.push(n);});
-Object.keys(fa).forEach(function (n) {
-if (!fb[n]) { fRemoved.push(n); return;}
-if (fa[n].hash && fb[n].hash) {
-if (fa[n].hash!== fb[n].hash) fChanged.push({ name: n, sizeFrom: fa[n].size, sizeTo: fb[n].size});
-else fSame++;
-} else if (fa[n].size!== null && fb[n].size!== null && fa[n].size!== fb[n].size) {
-fChanged.push({ name: n, sizeFrom: fa[n].size, sizeTo: fb[n].size});
-} else { fSameSizeNoHash++;}
-});
-var dexA = (a.dexList || []).map(function (d) { return strOr(d && d.name);}).filter(Boolean);
-var dexB = (b.dexList || []).map(function (d) { return strOr(d && d.name);}).filter(Boolean);
-var result = {
-changed: changed, unknown: unknown, sizeDelta: sizeDelta,
-permissions: setDiff(a.permissions, b.permissions),
-components: setDiff(a.components, b.components),
-dex: setDiff(dexA, dexB),
-files: { added: fAdded, removed: fRemoved, changed: fChanged,
-sameByHash: fSame, sameSizeNoHash: fSameSizeNoHash},
-warnings: []
-};
-if (fSameSizeNoHash)
-result.warnings.push(fSameSizeNoHash + ' 个文件同大小但无 hash，不能断定内容相同');
-if (unknown.length)
-result.warnings.push('以下字段缺数据未对比（不算相同）：' + unknown.join(', '));
-if (!(a.files || a.largestFiles) ||!(b.files || b.largestFiles))
-result.warnings.push('文件清单缺失或只有 largestFiles（最大文件子集），文件对比不完整');
-result.identical =!changed.length &&!fAdded.length &&!fRemoved.length &&
-!fChanged.length &&!result.permissions.added.length &&
-!result.permissions.removed.length &&!unknown.length &&!fSameSizeNoHash;
-return result;
-}
-// 从现有 analyze 报告 + manifest_info 结果归一化（字段名按 chat.js 现状核对）
-function snapshotFromExisting(report, manifest) {
-report = isObj(report)? report: {};
-manifest = isObj(manifest)? manifest: {};
-var comps = Array.isArray(manifest.components)
-? manifest.components.map(function (c) {
-return isObj(c)? (strOr(c.type) + ':' + strOr(c.name)): String(c);
-}).filter(function (x) { return x!== ':';})
-: [].concat(report.activityNames || [], report.serviceNames || [],
-report.receiverNames || [], report.providerNames || []);
-return {
-pkg: strOr(manifest.pkg || report.pkg),
-versionName: strOr(manifest.versionName || report.versionName),
-versionCode: (manifest.versionCode!== undefined? manifest.versionCode
-: report.versionCode),
-label: strOr(manifest.label || report.label),
-entryActivity: strOr(manifest.entryActivity || report.entryActivity),
-signer: strOr(manifest.signer || report.signer), // 现有报告未必有：空=未知
-size: (typeof report.size === 'number'? report.size: null),
-permissions: manifest.permissions || report.permissions || [],
-components: comps,
-dexList: report.dexList || [],
-largestFiles: report.largestFiles || []
-};
-}
-function compareText(c) {
-var lines = ['APK 对比' + (c.identical? '：完全一致（已比字段内）': '：有差异')];
-c.changed.forEach(function (x) {
-lines.push('· ' + x.field + '：' + x.from + ' -> ' + x.to);});
-if (c.sizeDelta!== null) lines.push('· 体积变化：' + (c.sizeDelta >= 0? '+': '') + c.sizeDelta + ' B');
-if (c.permissions.added.length) lines.push('· 新增权限：' + c.permissions.added.join(', '));
-if (c.permissions.removed.length) lines.push('· 移除权限：' + c.permissions.removed.join(', '));
-if (c.components.added.length) lines.push('· 新增组件：' + c.components.added.join(', '));
-if (c.components.removed.length) lines.push('· 移除组件：' + c.components.removed.join(', '));
-if (c.dex.added.length || c.dex.removed.length)
-lines.push('· Dex 增：' + c.dex.added.join(',') + ' 删：' + c.dex.removed.join(','));
-lines.push('· 文件 增 ' + c.files.added.length + ' / 删 ' + c.files.removed.length +
-' / 变 ' + c.files.changed.length + ' / hash 同 ' + c.files.sameByHash);
-c.files.changed.slice(0, 20).forEach(function (f) {
-lines.push(' 变 ' + f.name + ' ' + f.sizeFrom + ' -> ' + f.sizeTo);});
-c.warnings.forEach(function (w) { lines.push('⚠️ ' + w);});
-return lines.join('\n');
-}
-
-// ---------- 测试脚本步骤 ----------
-// 现有工具能真做的：launch/force_stop/wait/grab_logcat 断言/shell（用户自备命令）。
-// tap/input/back/screenshot/assert_ui：无 UIAutomator/截图桥，做不到就明示
-// unsupported，不拿 shell input 冒充可靠 UI 自动化（坐标/权限/时序都不可控）。
-var TEST_STEP_TYPES = {
-launch: { supported: true, tool: 'launch_app'},
-force_stop: { supported: true, tool: 'force_stop'},
-wait: { supported: true},
-grab_logcat: { supported: true, tool: 'grab_logcat'},
-assert_no_crash: { supported: true, tool: 'grab_logcat'},
-assert_log_contains: { supported: true, tool: 'grab_logcat'},
-shell: { supported: true, tool: 'run_command',
-note: '用户自备 shell 命令，设备相关，结果档位以 run_command 返回为准，未验证不报已验证'},
-tap: { supported: false, reason: '无 UIAutomator/输入注入桥'},
-input_text: { supported: false, reason: '无 UIAutomator/输入注入桥'},
-back: { supported: false, reason: '无按键注入桥'},
-screenshot: { supported: false, reason: '无截图桥（shell screencap 权限/路径未验证，不冒充）'},
-assert_ui: { supported: false, reason: '无控件树读取桥'}
-};
-function normalizeTestSteps(steps) {
-if (!Array.isArray(steps)) return [];
-return steps.slice(0, 100).map(function (s, i) {
-s = isObj(s)? s: { type: String(s || '')};
-return { id: strOr(s.id) || ('t' + (i + 1)),
-type: strOr(s.type), pkg: strOr(s.pkg),
-ms: clampInt(s.ms, 0, 60000, 1000),
-text: strOr(s.text), cmd: strOr(s.cmd),
-continueOnFail: s.continueOnFail === true};
-});
-}
-function defaultSmokeSteps(pkg) {
-return normalizeTestSteps([
-{ type: 'force_stop', pkg: pkg, continueOnFail: true},
-{ type: 'launch', pkg: pkg},
-{ type: 'wait', ms: 2000},
-{ type: 'assert_no_crash', pkg: pkg}
-]);
-}
-function hasCrashSegment(logText) {
-var t = String(logText || '');
-if (t.indexOf('【最近崩溃段') >= 0) return true;
-if (t.indexOf('【未找到') >= 0) return false; // grab_logcat 已标注未见 FATAL
-return /FATAL EXCEPTION/.test(t);
-}
-function runTestScript(steps, deps) {
-deps = deps || {};
-var execTool = deps.execTool || defaultExecTool;
-var sleep = deps.sleep || function (ms) {
-return new Promise(function (res) { setTimeout(res, ms);});};
-var list = normalizeTestSteps(steps);
-var results = [], chain = Promise.resolve(), stopped = false;
-list.forEach(function (s) {
-chain = chain.then(function () {
-if (stopped) {
-results.push({ id: s.id, type: s.type, status: 'skipped',
-message: '前一步失败且未设 continueOnFail，已跳过'});
-return;
-}
-var spec = TEST_STEP_TYPES[s.type];
-var started = nowMs();
-function rec(status, message) {
-results.push({ id: s.id, type: s.type, status: status,
-message: trunc(message, 800), durationMs: nowMs() - started});
-if (status === 'failed' &&!s.continueOnFail) stopped = true;
-}
-if (!spec) { rec('failed', '未知测试步骤类型 ' + s.type); return;}
-if (!spec.supported) {
-// 不支持不算通过：记 unverified 并明示，继续后续可执行步骤
-results.push({ id: s.id, type: s.type, status: 'unverified',
-message: '不支持：' + spec.reason + '（未执行，不算通过）',
-durationMs: 0});
-return;
-}
-var p;
-if (s.type === 'wait') p = sleep(s.ms).then(function () { return '已等待 ' + s.ms + 'ms';});
-else if (s.type === 'launch') {
-if (!s.pkg) { rec('failed', 'launch 缺 pkg'); return;}
-p = execTool('launch_app', { pkg: s.pkg});
-} else if (s.type === 'force_stop') {
-if (!s.pkg) { rec('failed', 'force_stop 缺 pkg'); return;}
-p = execTool('force_stop', { pkg: s.pkg});
-} else if (s.type === 'shell') {
-if (!s.cmd) { rec('failed', 'shell 缺 cmd'); return;}
-p = execTool('run_command', { cmd: s.cmd});
-} else p = execTool('grab_logcat', {}); // grab/assert_*
-return Promise.resolve(p).then(function (r) {
-var text = String(r == null? '': r);
-if (s.type === 'assert_no_crash') {
-if (hasCrashSegment(text)) rec('failed', '检出崩溃段：' + trunc(text, 600));
-else rec('verified', '日志窗口内未见 FATAL 崩溃段（不等于功能正确）');
-} else if (s.type === 'assert_log_contains') {
-if (!s.text) rec('failed', 'assert_log_contains 缺 text');
-else if (text.indexOf(s.text) >= 0) rec('verified', '日志含「' + s.text + '」');
-else rec('failed', '日志未含「' + s.text + '」');
-} else if (s.type === 'wait') rec('verified', text);
-else {
-var st = parseToolStatus(text);
-rec(st.status, text);
-}
-}, function (e) { rec('failed', '执行抛错：' + ((e && e.message) || e));});
-});
-});
-return chain.then(function () {
-var failed = results.filter(function (r) { return r.status === 'failed';}).length;
-var unverified = results.filter(function (r) {
-return r.status === 'unverified' || r.status === 'partial';}).length;
-return { steps: results, failed: failed, unverified: unverified,
-status: failed? 'failed': unverified? 'partial': 'verified'};
-});
-}
-
-// ---------- 性能指标诚实标注 ----------
-// 可测（现有桥）：B.perfInfo 电量/运行时间/本应用(工坊)内存/CPU 核数；
-// B.deviceInfo 机型/系统/ABI/存储/内存可用；闭环各阶段墙钟耗时（本模块计时）。
-// 不可测：目标应用 CPU%/PSS、FPS/帧耗时、ANR 次数、精确冷启动（launch 工具
-// 墙钟含探活等待，只能叫近似）。一律 null + 原因，绝不填假数。
-var PERF_CATALOG = [
-{ key: 'batteryPct', label: '电量%', source: 'B.perfInfo', scope: 'device'},
-{ key: 'uptimeMin', label: '设备运行时间(分)', source: 'B.perfInfo', scope: 'device'},
-{ key: 'studioMemMB', label: '工坊自身内存MB（不是目标应用）', source: 'B.perfInfo.appMemMB', scope: 'studio'},
-{ key: 'cores', label: 'CPU 核数', source: 'B.perfInfo', scope: 'device'},
-{ key: 'ramFreeMB', label: '系统可用内存MB', source: 'B.deviceInfo', scope: 'device'},
-{ key: 'targetCpuPct', label: '目标应用 CPU%', source: null, scope: 'target',
-reason: '无目标进程采样桥（需 root dumpsys/top 周期采样，未集成）'},
-{ key: 'targetPssMB', label: '目标应用 PSS MB', source: null, scope: 'target',
-reason: '无 dumpsys meminfo 桥，未集成'},
-{ key: 'fps', label: '帧率 FPS', source: null, scope: 'target',
-reason: '无帧统计桥（需 gfxinfo/Perfetto，未集成）'},
-{ key: 'anrCount', label: 'ANR 次数', source: null, scope: 'target',
-reason: 'logcat 只能事后看 ANR 段，无计数桥；不把未检出报成 0'},
-{ key: 'coldStartMs', label: '冷启动耗时ms（精确）', source: null, scope: 'target',
-reason: 'launch_app 探活墙钟含等待，只能作近似，见 phaseDurations.launch'}
-];
-function collectPerfSnapshot(deps) {
-deps = deps || {};
-var bridge = deps.bridge ||
-(typeof B!== 'undefined'? B: null);
-var perf = null, dev = null, errors = [];
-if (bridge && bridge.perfInfo) {
-try { perf = JSON.parse(bridge.perfInfo());} catch (e) { errors.push('perfInfo 解析失败');}
-} else errors.push('无 B.perfInfo 桥');
-if (bridge && bridge.deviceInfo) {
-try { dev = JSON.parse(bridge.deviceInfo());} catch (e2) { errors.push('deviceInfo 解析失败');}
-} else errors.push('无 B.deviceInfo 桥');
-var values = {
-batteryPct: perf && typeof perf.battery === 'number'? perf.battery: null,
-uptimeMin: perf && typeof perf.uptimeMin === 'number'? perf.uptimeMin: null,
-studioMemMB: perf && typeof perf.appMemMB === 'number'? perf.appMemMB: null,
-cores: perf && typeof perf.cores === 'number'? perf.cores: null,
-ramFreeMB: dev && typeof dev.ramFreeMB === 'number'? dev.ramFreeMB: null
-};
-var metrics = PERF_CATALOG.map(function (m) {
-var v = values[m.key]!== undefined? values[m.key]: null;
-return { key: m.key, label: m.label, scope: m.scope, source: m.source,
-value: v, available: v!== null,
-note: v!== null? ('实测，来源 ' + m.source)
-: ('不可用：' + (m.reason || errors.join('；') || '桥未返回'))};
-});
-return { at: nowMs(), metrics: metrics, errors: errors,
-phaseDurations: deps.phaseDurations || null};
-}
-function perfText(snap) {
-var lines = ['性能快照（' + new Date(snap.at).toISOString() + '）'];
-snap.metrics.forEach(function (m) {
-lines.push('· ' + m.label + '：' +
-(m.available? m.value: '不可用') + '（' + m.note + '）');
-});
-if (snap.phaseDurations) {
-lines.push('· 闭环阶段墙钟ms（本模块计时，含工具探活等待）：' +
-JSON.stringify(snap.phaseDurations));
-}
-return lines.join('\n');
-}
-
-// ---------- 默认执行器：接现有 runToolAsync ----------
-function defaultExecTool(name, args, run) {
-if (typeof runToolAsync!== 'function')
-return Promise.resolve('ERROR: 无 runToolAsync（chat.js 未加载），工具未执行');
-return Promise.resolve(runToolAsync(name, args || {}, run || null))
-.then(function (r) { return String(r == null? '': r);},
-function (e) { return 'ERROR: 工具执行失败：' + ((e && e.message) || e);});
-}
-
-// ---------- 自主闭环 ----------
-// opts: {goal, wsPath, pkg, snapshotId, maxRounds(<=5), testSteps?,
-// modifySteps?: [{tool,args}] | modify?: fn(round, failure, state)->Promise<string>,
-// validate?: fn(state)->Promise<string>, packArgs?, isCancelled?: fn()->bool}
-// deps: {execTool(name,args)->Promise<string>, run?, onEvent?, sleep?}
-// 修改能力说明：modify 回调由集成方提供（模型/Agent 一轮或确定性步骤）；
-// 没有 modify 且首轮失败时直接保留现场停止，不无意义重打包烧轮次。
-// 失败一律保留现场：不自动回滚、不删产物、不卸载；报告给快照 id 与下一步。
-function runLoop(opts, deps) {
-opts = opts || {}; deps = deps || {};
-var state = createLoopState(opts);
-var lock = createWriteLock();
-var execTool = deps.execTool || function (name, args) {
-return defaultExecTool(name, args, deps.run);};
-var sleep = deps.sleep || function (ms) {
-return new Promise(function (res) { setTimeout(res, ms);});};
-var phaseDurations = {};
-
-function emit(type, data) {
-state.events.push(Object.assign({ at: nowMs(), type: type,
-round: state.round, phase: state.phase}, data || {}));
-if (state.events.length > 200) state.events = state.events.slice(-200);
-if (typeof deps.onEvent === 'function') {
-try { deps.onEvent(state, type, data);} catch (e) { /* UI 回调不拖死闭环 */}
-}
-}
-function cancelled() {
-return typeof opts.isCancelled === 'function' && opts.isCancelled();
-}
-function timed(phase, fn) {
-var t0 = nowMs();
-return Promise.resolve().then(fn).then(function (v) {
-phaseDurations[phase] = (phaseDurations[phase] || 0) + (nowMs() - t0);
-return v;
-}, function (e) {
-phaseDurations[phase] = (phaseDurations[phase] || 0) + (nowMs() - t0);
-throw e;
-});
-}
-function callTool(name, args) {
-var file = toolWriteFile(name, args || {}) ||
-(name === 'pack_apk'? '__workspace__': '');
-return lock.withLock(file, function () { return execTool(name, args || {});})
-.then(function (r) { return String(r == null? '': r);},
-function (e) { return 'ERROR: 工具执行失败：' + ((e && e.message) || e);});
-}
-function hasModify() {
-return typeof opts.modify === 'function' ||
-(Array.isArray(opts.modifySteps) && opts.modifySteps.length > 0);
-}
-function doModify(failure) {
-if (typeof opts.modify === 'function')
-return Promise.resolve()
-.then(function () { return opts.modify(state.round, failure, state);})
-.then(function (r) { return String(r == null? '': r);},
-function (e) { return 'ERROR: 修改回调抛错：' + ((e && e.message) || e);});
-if (Array.isArray(opts.modifySteps) && opts.modifySteps.length) {
-var chain = Promise.resolve(), last = '';
-opts.modifySteps.forEach(function (s) {
-chain = chain.then(function () {
-if (!isKnownTool(s.tool)) {
-last = 'ERROR: 未知工具 ' + s.tool + '，已拒绝未执行'; return;
-}
-if (ROLES.Developer.tools.indexOf(s.tool) < 0) {
-last = 'ERROR: Developer 白名单不含 ' + s.tool + '，已拒绝未执行'; return;
-}
-return callTool(s.tool, s.args || {}).then(function (r) { last = r;});
-});
-});
-return chain.then(function () { return last;});
-}
-return Promise.resolve('（本轮无修改：仅验证现有工作区）');
-}
-
-function finish(phase, failure) {
-transition(state, phase);
-state.endedAt = nowMs();
-state.preserved = phase === 'failed_preserved' || phase === 'partial';
-state.report = buildReport(state, phaseDurations, failure);
-emit('finish', { status: phase});
-return state;
-}
-function failRound(roundRec, failure) {
-roundRec.failure = failure;
-state.failures.push(failure);
-emit('failure', { kind: failure.kind, phase: failure.phase});
-if (!failure.retryable)
-return finish('failed_preserved', failure);
-if (state.round >= state.maxRounds)
-return finish('failed_preserved', failure);
-if (!hasModify()) {
-failure = Object.assign({}, failure, {
-hint: failure.hint + '；且无 modify 回调/步骤可自动修复，保留现场停止（不无意义重打包）'});
-return finish('failed_preserved', failure);
-}
-transition(state, 'repairing');
-return sleep(0).then(function () { return runRound(failure);});
-}
-
-function runRound(prevFailure) {
-state.round++;
-var rec = { round: state.round, startedAt: nowMs(), steps: []};
-state.rounds.push(rec);
-function step(name, status, message) {
-rec.steps.push({ name: name, status: status,
-message: trunc(message, 800)});
-emit('step', { name: name, status: status});
-}
-if (cancelled()) {
-if (state.phase === 'idle') transition(state, 'planning');
-return Promise.resolve(finish('cancelled', prevFailure));
-}
-if (state.phase === 'idle') transition(state, 'planning');
-transition(state, 'modifying');
-return timed('modify', function () { return doModify(prevFailure || null);})
-.then(function (modText) {
-var mp = parseToolStatus(modText);
-step('modify', mp.status, modText);
-if (mp.status === 'failed')
-return failRound(rec, classifyFailure('modify', modText, mp.status));
-if (cancelled()) return finish('cancelled', prevFailure);
-transition(state, 'validating');
-var validate = typeof opts.validate === 'function'
-? function () { return opts.validate(state);}
-: function () { return callTool('manifest_info', {});};
-return timed('validate', validate).then(function (vText) {
-vText = String(vText == null? '': vText);
-var vp = parseToolStatus(vText);
-// manifest_info 旧格式 JSON 无档位：能解析出 pkg 视为校验通过（unverified 标注）
-var manifestOk = false;
-try {
-var brace = vText.indexOf('{');
-if (brace >= 0) {
-var mj = JSON.parse(vText.slice(brace));
-manifestOk =!!(mj && (mj.pkg || mj.versionName));
-}
-} catch (e) { /* 非 JSON */}
-step('validate', vp.status === 'failed'? 'failed'
-: manifestOk? 'unverified': vp.status, vText);
-if (vp.status === 'failed')
-return failRound(rec, classifyFailure('validate', vText, vp.status));
-if (cancelled()) return finish('cancelled', prevFailure);
-transition(state, 'packing');
-return timed('pack', function () {
-return callTool('pack_apk', opts.packArgs || {});
-}).then(function (packText) {
-var pp = parseToolStatus(packText);
-step('pack', pp.status, packText);
-var m = packText.match(/产物路径[:：]\s*(\S+)/);
-if (m && /\.apk$/i.test(m[1])) state.artifactPath = m[1];
-if (pp.status === 'failed' ||!state.artifactPath) {
-var f = classifyFailure('pack',
-pp.status === 'failed'? packText
-: '打包未回报产物路径，不能继续安装：' + trunc(packText, 400),
-pp.status);
-return failRound(rec, f);
-}
-if (cancelled()) return finish('cancelled', prevFailure);
-transition(state, 'installing');
-return timed('install', function () {
-// 永不自动 uninstall_first：清数据须用户决定
-return callTool('install_apk',
-{ path: state.artifactPath, pkg: state.pkg,
-uninstall_first: false});
-}).then(function (instText) {
-var ip = parseToolStatus(instText);
-step('install', ip.status, instText);
-if (ip.status === 'failed')
-return failRound(rec, classifyFailure('install', instText, ip.status));
-if (!state.pkg) {
-step('launch', 'unverified', '包名未知，未启动/未查日志，不宣称已验证');
-return finish('partial', classifyFailure('launch',
-'包名未知：已打包安装但未启动探活，未验证', 'unverified'));
-}
-transition(state, 'launching');
-return timed('launch', function () {
-return callTool('launch_app', { pkg: state.pkg});
-}).then(function (launchText) {
-var lp = parseToolStatus(launchText);
-step('launch', lp.status, launchText);
-if (lp.status === 'failed')
-return failRound(rec, classifyFailure('launch', launchText, lp.status));
-transition(state, 'checking_log');
-return timed('log', function () {
-return callTool('grab_logcat', {});
-}).then(function (logText) {
-var crash = hasCrashSegment(logText);
-step('crash_log', crash? 'failed': 'verified',
-crash? logText: '日志窗口内未见 FATAL 崩溃段（不等于功能正确）');
-if (crash)
-return failRound(rec, classifyFailure('crash', logText, 'failed'));
-var afterTests = function (testRes) {
-if (testRes) {
-step('test_script', testRes.status,
-testRes.steps.map(function (s) {
-return s.id + ':' + s.status;}).join(' '));
-if (testRes.status === 'failed')
-return failRound(rec, classifyFailure('test',
-JSON.stringify(testRes.steps.filter(function (s) {
-return s.status === 'failed';})), 'failed'));
-}
-// 成功门槛：安装+启动都 verified 且无崩溃（+测试 verified）
-var unverified = [];
-if (ip.status!== 'verified') unverified.push('install=' + ip.status);
-if (lp.status!== 'verified') unverified.push('launch=' + lp.status);
-if (testRes && testRes.status!== 'verified')
-unverified.push('test=' + testRes.status);
-if (unverified.length)
-return finish('partial', classifyFailure('launch',
-'未达已验证门槛：' + unverified.join(', ') +
-'（重跑同一产物不会变 verified，保留现场交用户实看）',
-'partial'));
-rec.endedAt = nowMs();
-return finish('done', null);
-};
-if (Array.isArray(opts.testSteps) && opts.testSteps.length) {
-transition(state, 'testing');
-return timed('test', function () {
-return runTestScript(opts.testSteps,
-{ execTool: callTool, sleep: sleep});
-}).then(afterTests);
-}
-return afterTests(null);
-});
-});
-});
-});
-});
-})
-.catch(function (e) {
-// 闭环自身抛错也保留现场，不挂死、不假成功
-var f = classifyFailure(state.phase,
-'闭环内部错误：' + ((e && e.message) || e), 'failed');
-f.retryable = false;
-if (LOOP_TRANSITIONS[state.phase] &&
-LOOP_TRANSITIONS[state.phase].indexOf('failed_preserved') >= 0)
-return finish('failed_preserved', f);
-state.phase = 'failed_preserved'; state.endedAt = nowMs();
-state.preserved = true;
-state.report = buildReport(state, phaseDurations, f);
-return state;
-});
-}
-return Promise.resolve().then(function () { return runRound(null);});
-}
-
-function buildReport(state, phaseDurations, lastFailure) {
-return {
-loopId: state.id, goal: state.goal, status: state.phase,
-wsPath: state.wsPath, pkg: state.pkg,
-snapshotId: state.snapshotId || '',
-roundsUsed: state.round, maxRounds: state.maxRounds,
-artifactPath: state.artifactPath || '',
-durationMs: (state.endedAt || nowMs()) - state.startedAt,
-phaseDurations: phaseDurations || {},
-failures: state.failures.map(function (f) {
-return { phase: f.phase, kind: f.kind, hint: f.hint,
-excerpt: trunc(f.excerpt, 500)};}),
-lastFailure: lastFailure? { phase: lastFailure.phase,
-kind: lastFailure.kind, hint: lastFailure.hint}: null,
-preserved:!!state.preserved,
-unverified: state.phase === 'done'
-? '安装/启动探活 verified 且日志窗口无 FATAL；具体功能是否符合需求仍须 Reviewer 对照核对/用户实看，未自动验证的不报已验证'
-: '未达已验证门槛，见 failures/lastFailure；现场已保留（未自动回滚/删除/卸载）',
-toolchain: LOOP_TOOLCHAIN_NOTE
-};
-}
-function loopReportText(rep) {
-var lines = ['🔁 自主闭环报告',
-'目标：' + trunc(rep.goal, 200),
-'状态：' + rep.status + ' · 轮次 ' + rep.roundsUsed + '/' + rep.maxRounds +
-' · 耗时 ' + Math.round(rep.durationMs / 1000) + 's',
-'产物：' + (rep.artifactPath || '无'),
-'快照：' + (rep.snapshotId || '无（不可回滚，调用方未传入快照 id）')];
-rep.failures.forEach(function (f, i) {
-lines.push('失败' + (i + 1) + ' [' + f.phase + '/' + f.kind + '] ' + f.hint);
-});
-if (rep.preserved)
-lines.push('现场已保留：未自动回滚/删除产物/卸载；可凭快照 id 手工回滚，或改需求后重跑');
-lines.push(rep.unverified);
-return lines.join('\n');
-}
 
 // 提示词模式：拼进 agent.js mandatory（单 Agent 按闭环协议执行时用）
 function loopSystemPrompt() {
@@ -7811,46 +7086,8 @@ return '改包任务按 修改→校验(manifest_info)→pack_apk→' +
 LOOP_TOOLCHAIN_NOTE;
 }
 
-// UI 渲染（可选，guarded）：把状态写进指定元素，集成方给容器即可
-function renderLoopCard(state, el) {
-if (!el || typeof document === 'undefined') return;
-var escFn = (typeof esc === 'function')? esc: function (s) {
-return String(s == null? '': s).replace(/[&<>"]/g, function (c) {
-return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c];});};
-el.innerHTML = '<b>🔁 自主闭环</b> ' + escFn(state.phase) +
-' · 第 ' + state.round + '/' + state.maxRounds + ' 轮' +
-state.rounds.map(function (r) {
-return '<div class="small">轮 ' + r.round + '：' + r.steps.map(function (s) {
-return escFn(s.name) + '=' + escFn(s.status);}).join(' → ') + '</div>';
-}).join('') +
-(state.report? '<pre class="small">' +
-escFn(loopReportText(state.report)) + '</pre>': '');
-}
-
-var api = {
-MAX_REPAIR_ROUNDS: MAX_REPAIR_ROUNDS,
-TOOLCHAIN_NOTE: LOOP_TOOLCHAIN_NOTE,
-TOOL_CATALOG: TOOL_CATALOG, isKnownTool: isKnownTool,
-toolWriteFile: toolWriteFile, parseToolStatus: parseToolStatus,
-classifyFailure: classifyFailure,
-LOOP_STATES: LOOP_STATES, LOOP_TRANSITIONS: LOOP_TRANSITIONS,
-canTransition: canTransition, transition: transition,
-createLoopState: createLoopState,
-ROLES: ROLES, ROLE_ORDER: ROLE_ORDER,
-rolePrompt: rolePrompt, planRolePipeline: planRolePipeline,
-createWriteLock: createWriteLock, scheduleRoleTasks: scheduleRoleTasks,
-compareApk: compareApk, snapshotFromExisting: snapshotFromExisting,
-compareText: compareText,
-TEST_STEP_TYPES: TEST_STEP_TYPES, normalizeTestSteps: normalizeTestSteps,
-defaultSmokeSteps: defaultSmokeSteps, hasCrashSegment: hasCrashSegment,
-runTestScript: runTestScript,
-PERF_CATALOG: PERF_CATALOG, collectPerfSnapshot: collectPerfSnapshot,
-perfText: perfText,
-defaultExecTool: defaultExecTool, runLoop: runLoop,
-buildReport: buildReport, loopReportText: loopReportText,
-loopSystemPrompt: loopSystemPrompt, renderLoopCard: renderLoopCard
-};
-if (typeof module!== 'undefined' && module.exports) module.exports = api;
+var api = { loopSystemPrompt: loopSystemPrompt };
+if (typeof module !== 'undefined' && module.exports) module.exports = api;
 return api;
 })();
 </script>
