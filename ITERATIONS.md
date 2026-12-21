@@ -1,3 +1,42 @@
+## v2.9.1（versionCode 41）
+- 基线 v2.9.0 复核报告逐项修：合回 v2.8.5 Markdown 版三件套（渲染/遮挡/厂商规则，厘清两个同名 v2.8.5）、P1 五项数据丢失（bak 恢复/强制重开备份/大小写改名/插件新建覆盖/在途重发丢任务）、LSPosed 语义（BRIDGE_OK 生效才打、配置读不到 fail-closed、留空=所有作用域、可删最后一个、日志尾部+旧日志提示、Hook try/catch+查配置超时）、P2 一批（排除降档/注解共用放行/隐含权限豁免/ABI 精确/扫描容错上限/目录权限回滚/DOM 保护/editSaving 互斥）。
+- 未修明示：.gitignore 不在包内、verify_apk 不查模块本身、工具链放行口/Actions 浮动标签/路径空格/指纹未核、重试与看门狗与 dex 指令内引用旧账。Java 未真编译、未真机、Actions 未实跑；真机顺序：改名打包→安装→启动看已验证档位→LSPosed 注入/禁用不复活。
+
+## v2.9.0（versionCode 40：LSPosed 模块合一）
+- 工坊本身即 LSPosed 模块：Manifest xposedmodule/description/minversion 82/scope 元数据（推荐作用域 tech.pingx.watchface，可再勾其它）、assets/xposed_init、HookEntry 入口。LSPosed 启用「APK AI 工坊」并勾目标作用域即可注入，不再需要 LSPilot。
+- BRIDGE_OK 探针：注入先打 module injected，Application.attach 后经 PluginConfigProvider（导出只读 ContentProvider，目标进程无额外权限可读；不含密钥）读插件配置，有生效插件打 plugin loaded 并 Hook Activity.onCreate 打日志（包名/PID/Activity）。配置读不到按默认探针并在日志注明。全部 try/catch 不搞崩目标。
+- 插件管理界面（工具箱→LSPosed 模块/插件）：新建/启用/禁用/删除探针与方法日志插件（无参方法）、目标包名（空=所有作用域）、看 BRIDGE_OK 日志。改后重启目标应用生效。
+- Xposed API 82 为编译期桩（xposed-api/，签名与经典 API 一致），只进 javac classpath、构建断言桩类不进 dex，运行时由 LSPosed 提供真类。
+- 未验证：真机注入（LSPosed 识别模块、作用域勾选、BRIDGE_OK 日志 PID）须真机确认；方法日志只支持无参方法。
+
+## v2.8.5（versionCode 39，构建层修复）
+- P0 签名假闸门：apksigner verify 独立判错（旧 `verify && echo` 失败不退出）；local/secret 签后证书 SHA-256 指纹钉死比对（期望值取 v2.8.4 正式包实测），secret 配错直接失败；ci-temp/local-new 不比对但大字警告，local-new 打印新指纹待更新钉死值。
+- P0 dex 入包假绿：d8 产物须恰好 classes.dex 一个、zip 入包失败退出；签前/签后 tools/verify_apk.py 断言 classes.dex 魔数/AndroidManifest/resources.arsc/assets/index.html 无残留占位符，另断言 zipalign -c 对齐、aapt2 badging 包名/versionCode/versionName；先签临时产物、全过才落盘，失败不留坏包不毁好包。
+- P1：VERSION_NAME/CODE 环境变量格式校验防穿越；同版产物已存在拒绝覆盖（ALLOW_OVERWRITE=1 显式重打）；APP_VERSION 与包版本不一致拒绝构建（ALLOW_VERSION_MISMATCH=1 仅试构建）；secret 解码后 unset B64、签后 unset 密码，workflow secret 只注入构建步骤、permissions 只读、Node 20 钉版；CI 判定认 CI/GITHUB_ACTIONS。
+- P1：assemble 校验占位符集合恰好 style/core/chat/agent 各一次、源文件非空、结果无残留占位符且含 APP_VERSION，原子写入；run_all 无参先拼前端、Java 工具链缺失 FAIL 不 SKIP、夹具固定当版 output 产物（或 FIXTURE_APK）并经临时 cwd 软链喂给测试类，不再任意挑旧包；工具链钉版校验 JDK17/build-tools 34.0.0/android-34，未设路径借别工程大字警告；libs/apksigner.jar 验真 jar，libs/apksig.jar（404 HTML、未引用）构建警告 + .gitignore，待删除并 git rm --cached（已跟踪文件 gitignore 不自动取消跟踪）；.gitignore 防钥匙/历史包/backup_*/gh_v*/源码 zip 被 git add . 推上。
+- README 宣称修正：安全边界按默认直接执行/事后 diff/非白名单如实写，debug.p12 为随包测试钥匙明示；v2.7.3 超时文案更正为 JS 看门狗约 90 秒封顶仍未修。
+- 验证（/tmp 副本 CI 临时签名试构建，未覆盖正式 output、未用正式钥匙）：bash -n、YAML 解析、py_compile 过；试构建 BUILD_OK（2.8.5/code39、包名/对齐/结构断言过，APP_VERSION 仍 2.8.4 靠 ALLOW_VERSION_MISMATCH=1 放行，正式构建前前端组须同步 core.js 为 2.8.5）；负例全按预期失败：版本穿越/畸形 code、同版覆盖、版本不一致、部分 secret、secret 错证书指纹闸门（正式产物未落盘）、assemble 坏占位符、verify_apk 无 dex、run_all 缺 javac FAIL、无夹具 FAIL；run_all 全跑 JS 59/59、process_tree 1/1、Java step2 12/step3 7/step4 11 全过（夹具为试构建 CI-temp 包）。未验证：正式钥匙本地构建、GitHub Actions 实跑、真机。
+
+## v2.8.4（versionCode 38）
+- JS 闸门代次守卫（stopGateGen/PollGen）：poll 在途手工放行，迟到 CONFIRMED 不覆盖未确认明示；新闸门轮询不被旧 poll 挡；终端页加手工放行按钮（.killForceBtn 同步显隐）。
+- Java 哨兵存 pgid + killConfirmStatus 按组复查清哨兵；unknownByCall 多值化（同 call 多命令不覆盖、成功只清同 pgid、超时残留收尸）；成功路径清已知 pid 旧登记。
+- logcatWindowCovers 纯逻辑：-t 4000 窗口满且最早日志晚于启动时刻降 partial。
+- DexTools validate 深查 annotations/static_values/code_item 全范围；指令内引用仍不查（文案口径不变）。
+- write_file diff 截断明示、旧文件不可读明示不可比。
+- 测试：JS 新增 v284 4 项（闸门竞态/diff/重试/保活）59/59、process_tree 1/1、assemble 拼接逐字节一致；Java 新增哨兵 pgid/logcat 窗口/dex 深查测试（未运行，本机无 JDK，Java 未真编译）。未真机验证。
+- 未修明示：断网重试不全（挂死/普通聊天/MCP）、90s JS 看门狗封顶、diff 仍事后掐头去尾。
+
+## v2.8.3（versionCode 37）
+- P1 闸门误堵：未知哨兵独立 id/独立计时，registerUnconfirmed 二次确认成功按 callId 清哨兵+unconfirmedCallIds；su 组查只清同组、逃组后代保留；JS 手工放行按钮接 killConfirmForce，CONFIRMED_TIMEOUT/FORCED toast 明示未确认全灭；logcat truncated 降 partial；dex 描述同步结构/引用索引 validate。
+- 明示未修：假 diff（事后掐头去尾）、断网重试不全（挂死/普通聊天/MCP）、非流式 90s JS 看门狗封顶。
+- 源码包不含旧说明文件（V272_完成说明.md、修改说明_v2.7.3.md 不入库）。
+
+## v2.8.2（versionCode 36）
+- workflow：钉 ubuntu-24.04 + actions/setup-java@v4 temurin17（JAVA_HOME 用 setup 输出，不用 JAVA_HOME_17_X64）；sdkmanager 去 >/dev/null；构建/测试分步，upload-artifact if:always() + if-no-files-found:error，测试失败仍上传 artifact。
+- CI 签名：build.sh 无 release.keystore 时支持 env RELEASE_KEYSTORE_B64/RELEASE_KS_PASS/RELEASE_KEY_PASS/RELEASE_ALIAS 解码临时文件正式签名（密码走 env、用完删）；CI 无 secret 则一次性临时钥匙 + 大字警告/::warning::/Step Summary + 产物名 CI-temp-signed-NOT-upgradeable，不能覆盖升级、绝不冒充正式；只配部分 secret 直接失败；本地有 keystore 不变。README 补 Secrets 配置文档，keystore 不入库（.gitignore 已含）。
+- JS：saveFile 的 editSaving 按代次（activeSaveSeq===mySave）清，resetEditorState 与 openFile 切文件路径都 bump saveSeq 作废旧保存（旧回调只报结果+刷新按钮）；MCP 坏配置缺 name/url/非 http(s)/类型错过滤干净；begin 失败不调模型、系统提示不宣称可回滚与 Agent 运行中手工回滚/清理设防为已有实现，补 v282 测试锁定。
+- 验证：node tests_v272/run_tests.js 54/54（含新增 v282 4 项）；本地 assemble+打包签名；CI 临时/secret 签名本地模拟。未真机、GitHub Actions 未实跑。
+
 ## v2.8.1（versionCode 35）
 - 小修复：中断标志清理、split 未合并提示、快照登记失败报错、tool_call id 去重、MCP 坏配置过滤、解包/保存状态 finally 清理。
 
@@ -81,3 +120,16 @@ Agent 工具调用、Dex 搜索、工作区全文搜索与文件操作、终端�
 工作区文件/分析/Dex/日志/打包/插件模板作为工具箱辅助页保留全部旧功能；
 新增 MCP 配置与 initialize 连通测试、性能页（电量/运行时间/内存/核心）、浏览器入口、主题色；
 LSPosed 注入/界面检查/BSH 运行时/Ubuntu 沙箱/性能悬浮窗为架构级，实验页预留并注明未实现。
+
+## v3.0.0 自我迭代 10 轮（基于 v2.9.1）
+1. verify_apk LSPosed 模块完整性断言（xposed_init/Manifest/dex 入口），模块坏不再假绿。
+2. LSPosed 启停/删除先重读配置按 id 操作，旧列表不覆盖别处改动。
+3. dex validate 指令流解码+指令内引用索引校验（string/type/field/method/proto/call_site/method_handle）。
+4. split 子目录 .replace-bak 崩溃恢复、暂存残留清理。
+5. HTTP 超时上限 90→600 秒；普通聊天非流式 429/5xx/断网自动重试 2 次。
+6. CI 禁止 ALLOW_* 放行口、workflow 20 分钟超时。
+7. MCP 429 自动重试（5xx/断网可能已执行不自动重发防副作用重复）。
+8. write_file 真行级 LCS diff（大变更段降级明示）。
+9. 新增 v300 回归测试（JS 87 项）。
+10. 版本 v3.0.0/code42，文档与发布收口。
+未验证真机：LSPosed 注入、su 杀树、保活旋转、MCP/模型重试真机时序。
