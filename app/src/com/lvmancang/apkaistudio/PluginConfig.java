@@ -86,7 +86,7 @@ public final class PluginConfig {
             if (f.size() > 5) p.cls = f.get(5).trim();
             if (f.size() > 6) p.method = f.get(6).trim();
             if (f.size() > 7) p.text = f.get(7);
-            if (f.size() > 8) p.returnSpec = f.get(8).trim();
+            if (f.size() > 8) p.returnSpec = f.get(8); // 保真：string 值尾随空格不丢，kind 解析时再 trim
             if (f.size() > 9) p.logArgs = "1".equals(f.get(9).trim());
             out.add(p);
         }

@@ -4356,8 +4356,10 @@ public class MainActivity extends Activity {
          */
         private String syncPluginChannels(String text,boolean fileOk){
             boolean connected=xposedService!=null;
-            boolean remoteOk=connected&&syncRemotePluginPrefs(text);
-            boolean localOk=syncLocalPluginPrefs(text);
+            /* 文件落盘校验失败：绝不同步 remote/local，否则界面报未保存、
+               目标进程却读到新配置实际生效（假失败）。 */
+            boolean remoteOk=fileOk&&connected&&syncRemotePluginPrefs(text);
+            boolean localOk=fileOk&&syncLocalPluginPrefs(text);
             String verdict=PluginConfig.syncVerdict(
                     fileOk,connected,remoteOk,localOk);
             pluginSyncState=verdict;
@@ -4374,8 +4376,8 @@ public class MainActivity extends Activity {
                     +"配置（已关闭插件可能复活/已打开可能不生效）。"
                     +"请点「重试同步」，仍失败请重启手机后再试。";
             else
-                pluginSyncWarning="插件配置落盘校验失败，未宣称已保存，"
-                    +"请重试保存。";
+                pluginSyncWarning="插件配置落盘校验失败，未保存且未同步到 "
+                    +"RemotePreferences/本地镜像（目标进程不会读到这份新配置），请重试保存。";
             return verdict;
         }
         /** 写文件并回读校验（逐字一致才算落盘），失败重试一次。 */
@@ -4391,6 +4393,8 @@ public class MainActivity extends Activity {
             }
             return false;
         }
+        /** 最近一次首次落盘是否真落盘（ListEx saved 真值用）。 */
+        private boolean pluginFirstPersistFileOk=false;
         /** 首次无配置：默认探针真正落盘（带序号盖过旧配置）。 */
         private String firstPersistPluginConfig()throws Exception{
             java.io.File f=PluginConfigProvider.configFile(MainActivity.this);
@@ -4401,6 +4405,7 @@ public class MainActivity extends Activity {
             String first=PluginConfig.withSeq(
                     PluginConfig.defaultText(),seq);
             boolean fileOk=writePluginConfigVerified(first);
+            pluginFirstPersistFileOk=fileOk;
             syncPluginChannels(first,fileOk);
             return first;
         }
@@ -4460,9 +4465,15 @@ public class MainActivity extends Activity {
                         PluginConfigProvider.readConfig(MainActivity.this));
                 }else{
                     text=firstPersistPluginConfig();
-                    if(text==null)text=reconcilePluginChannels(
-                        PluginConfigProvider.readConfig(MainActivity.this));
-                    saved=true;
+                    if(text==null){
+                        text=reconcilePluginChannels(
+                            PluginConfigProvider.readConfig(MainActivity.this));
+                        saved=PluginConfigProvider.hasSavedConfig(
+                                MainActivity.this);
+                    }else{
+                        /* 首次落盘失败不报 saved=true（假 verified） */
+                        saved=pluginFirstPersistFileOk;
+                    }
                 }
                 JSONObject o=new JSONObject();
                 o.put("saved",saved);
@@ -4484,8 +4495,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String lsposedPluginSyncRetry(){
             try{
-                String text=reconcilePluginChannels(
-                        PluginConfigProvider.readConfig(MainActivity.this));
+                /* 从未保存时重试同步不得把默认探针真落盘启用 */
+                if(!PluginConfigProvider.hasSavedConfig(MainActivity.this))
+                    return "ERROR: 还没有插件配置，先新建/保存一次插件"
+                        +"（重试同步不会落盘默认探针）";
+                String raw=PluginConfigProvider.readConfigForHook(
+                        MainActivity.this);
+                if(raw==null)
+                    return "ERROR: 插件配置文件读不到/已损坏，未同步、未落盘默认探针";
+                String text=reconcilePluginChannels(raw);
                 if(text==null)
                     return "ERROR: 还没有插件配置，先新建/保存一次插件";
                 boolean fileOk=writePluginConfigVerified(text);
