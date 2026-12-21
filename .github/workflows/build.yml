@@ -1,14 +1,66 @@
 name: build
 on: [push, workflow_dispatch]
+# 只读仓库内容；签名 secret 只注入 Build 步骤（见下），测试/上传步骤拿不到
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    # 工具链钉版：ubuntu-24.04 / temurin JDK 17 / Node 20 /
+    # build-tools 34.0.0 / android-34（build.sh 内再逐项校验版本）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-      - run: |
-          export BT="$ANDROID_HOME/build-tools/34.0.0" ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar" JAVA_HOME="$JAVA_HOME_17_X64"
+      - id: java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install Android SDK packages (pinned)
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+          test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          test -f "$ANDROID_HOME/platforms/android-34/android.jar"
+      - name: Build APK
+        env:
+          JAVA_HOME: ${{ steps.java.outputs.path }}
+          # 正式签名（可选，见 README「CI 签名」）：未配置 secret 时为空，
+          # build.sh 生成临时钥匙并大字警告，产物名带 CI-temp-signed 标记，
+          # 不能覆盖升级正式版，绝不冒充正式签名。keystore 本体不入库。
+          # 配了 secret 时 build.sh 签后校验证书指纹钉死值，配错钥匙直接失败。
+          # secret 只注入本步骤；build.sh 解码后 unset B64、签后 unset 密码。
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_KS_PASS: ${{ secrets.RELEASE_KS_PASS }}
+          RELEASE_KEY_PASS: ${{ secrets.RELEASE_KEY_PASS }}
+          RELEASE_ALIAS: ${{ secrets.RELEASE_ALIAS }}
+        run: |
+          set -euo pipefail
+          export BT="$ANDROID_HOME/build-tools/34.0.0"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
           bash build.sh
-          JAVAC="$JAVA_HOME/bin/javac" JAVA="$JAVA_HOME/bin/java" bash tests_v272/run_all.sh
-      - uses: actions/upload-artifact@v4
-        with: {name: apk, path: output/*.apk}
+      - name: Run tests
+        env:
+          JAVA_HOME: ${{ steps.java.outputs.path }}
+        run: |
+          set -euo pipefail
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+          export JAVAC="$JAVA_HOME/bin/javac" JAVA="$JAVA_HOME/bin/java"
+          # run_all 先拼前端、固定用上一步产物作夹具、Java 缺失即 FAIL（不 SKIP）
+          bash tests_v272/run_all.sh
+      - name: Upload APK artifact
+        # 构建失败时无产物（build.sh 断言不过不落盘）→ if-no-files-found 报错；
+        # 测试失败仍上传已通过签后断言的产物供排查
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: output/*.apk
+          if-no-files-found: error
