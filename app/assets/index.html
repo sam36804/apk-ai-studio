@@ -8,6 +8,11 @@
 :root{--bg:#0e1512;--panel:#16211b;--panel2:#1c2b22;--line:#2a3d31;--text:#e6f2ea;--muted:#93a89b;--accent:#35c759;--accent2:#1f7a44;--warn:#ffb340}
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);padding-bottom:72px}
 header{background:linear-gradient(135deg,#123524,#1b4332);padding:18px 16px 14px;position:sticky;top:0;z-index:5}
+body.light{--bg:#f2f6f3;--panel:#ffffff;--panel2:#e8f1ea;--line:#cfe0d4;--text:#17301f;--muted:#5c7263}
+body.light input,body.light textarea{background:#fff;color:var(--text)}
+body.light #editor{background:#fbfefc;color:#17301f}
+body.light pre{background:#fbfefc;color:#17301f}
+body.light nav{background:rgba(255,255,255,.97)}
 header h1{margin:0;font-size:21px;letter-spacing:.5px}
 header .sub{color:#a9d6ba;font-size:12px;margin-top:4px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin:12px}
@@ -46,6 +51,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <header>
   <h1>🔧 APK AI 工坊</h1>
   <div class="sub" id="rootStatus">检测 root 中…</div>
+  <button class="ghost" id="themeBtn" onclick="toggleTheme()" style="position:absolute;right:14px;top:16px;padding:7px 12px">☀️ 浅色</button>
 </header>
 
 <section class="page on" id="page-home">
@@ -82,7 +88,13 @@ nav button.on{color:var(--accent);font-weight:700}
     <div class="row"><div class="label grow" id="editorTitle" style="margin:0">编辑</div>
       <button class="ghost" onclick="closeEditor()">关闭</button>
       <button onclick="saveFile()">保存</button></div>
-    <textarea id="editor" spellcheck="false"></textarea>
+    <div class="row" style="margin:8px 0">
+      <input type="search" id="findText" placeholder="在当前文件查找" style="margin:0">
+      <button class="ghost" onclick="findInFile()">查找</button>
+      <button class="ghost" onclick="toggleWrap()">换行</button>
+      <button class="ghost" onclick="fontStep(1)">A+</button>
+      <button class="ghost" onclick="fontStep(-1)">A-</button></div>
+    <textarea id="editor" spellcheck="false" wrap="off"></textarea>
     <div class="small" id="editorHint"></div>
   </div>
 </section>
@@ -103,7 +115,7 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label">AI 助手（带工作区上下文）</div>
     <div id="chatLog"></div>
     <textarea id="chatInput" rows="3" placeholder="比如：这个 APK 广告可能在哪？帮我看看 AndroidManifest"></textarea>
-    <button onclick="sendChat()">发送</button>
+    <div class="row"><button class="grow" onclick="sendChat()">发送</button><button class="ghost" onclick="clearChat()">清空对话</button></div><div class="small" id="chatCtxInfo"></div>
   </div>
 </section>
 
@@ -113,6 +125,12 @@ nav button.on{color:var(--accent);font-weight:700}
     <div class="row" style="margin-top:10px">
       <button onclick="grabLog()">抓日志</button>
       <button class="ghost" onclick="logToAi()">发给 AI</button>
+      <button class="ghost" onclick="copyLog()">复制</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input type="search" id="logFilter" placeholder="过滤关键词（留空看全部）" style="margin:0" oninput="renderLog()">
+      <button class="ghost" onclick="setLogLevel('E')">只看错误</button>
+      <button class="ghost" onclick="setLogLevel()">全部</button>
     </div>
     <pre id="logOut" style="display:none"></pre>
   </div>
@@ -122,7 +140,7 @@ nav button.on{color:var(--accent);font-weight:700}
     <button onclick="packVersion()">修改并打包</button>
     <div class="small" id="packResult"></div>
   </div>
-  <div class="card small">v0.7：root 逐路径实测+授权引导、打包流式防大包溢出与 .so/arsc 对齐、工作区跟随存储回退、源 APK 变化提示重解包。v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
+  <div class="card small"><b>APK AI 工坊 v1.0</b><br>用法：首页选应用或 APK 建工作区 → 文件页浏览编辑 → 分析页看报告 → AI 页带上下文提问 → 测试页抓日志、改版本号打包。<br>边界：原包不覆盖；AI 改文件先预览确认；Key 只存本机；root 命令白名单；测试签名与原版不同，装打包产物前先卸载原版。<br>v1.0：root 逐路径实测+授权引导、打包流式防大包溢出与 .so/arsc 对齐、工作区跟随存储回退、源 APK 变化提示重解包。v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
 </section>
 
 <nav>
@@ -135,6 +153,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <div class="toast" id="toast"></div>
 
 <script>
+window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,wsPath='',curDir='',editPath='';
 function $(id){return document.getElementById(id)}
 function toast(t){var el=$('toast');el.textContent=t;el.style.display='block';
@@ -145,6 +164,11 @@ function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+' MB':n>1024?Math.ro
 document.querySelectorAll('nav button').forEach(function(b){
   b.onclick=function(){switchPage(b.dataset.page)};
 });
+function toggleTheme(){var light=document.body.classList.toggle('light');
+  localStorage.setItem('apkstudio_theme',light?'light':'dark');
+  $('themeBtn').textContent=light?'🌙 深色':'☀️ 浅色'}
+if(localStorage.getItem('apkstudio_theme')==='light'){document.body.classList.add('light');
+  setTimeout(function(){$('themeBtn').textContent='🌙 深色'},0)}
 function switchPage(p){
   document.querySelectorAll('nav button').forEach(function(x){
     x.classList.toggle('on',x.dataset.page===p)});
@@ -168,13 +192,13 @@ function renderProjects(){
 function renderApps(){
   var q=($('appSearch').value||'').toLowerCase();
   var list=apps.filter(function(a){return !q||a.name.toLowerCase().indexOf(q)>=0||a.pkg.indexOf(q)>=0});
-  $('appList').innerHTML=list.slice(0,100).map(function(a){
+  $('appList').innerHTML=(list.length>100?'<div class="small">共 '+list.length+' 个，只显示前 100，输入关键词缩小范围</div>':'')+list.slice(0,100).map(function(a){
     return '<div class="app-row" onclick="openApp('+apps.indexOf(a)+')">'+
       '<div class="app-ico">'+esc(a.name.slice(0,1))+'</div>'+
       '<div><b>'+esc(a.name)+'</b><br><span class="pkg">'+esc(a.pkg)+'</span></div></div>';
   }).join('')||'没有应用';
 }
-$('appSearch').oninput=renderApps;renderApps();
+var searchTimer=null;$('appSearch').oninput=function(){clearTimeout(searchTimer);searchTimer=setTimeout(renderApps,150)};renderApps();
 function openApp(i){current=apps[i];openWorkspace(current.path,current.pkg,current.name)}
 function pickFromSystem(){
   if(B&&B.pickApk){toast('打开系统文件管理器…');B.pickApk()}
@@ -236,7 +260,7 @@ function renderFiles(){
   $('crumb').innerHTML='<span onclick="goDir(\''+esc(wsPath)+'\')">工作区</span>'+esc(rel)+
     (curDir!==wsPath?'　<span onclick="goUp()">⬆ 上一级</span>':'');
   var files=[];try{files=JSON.parse(B.listDir(curDir)||'[]')}catch(e){}
-  $('fileList').innerHTML=files.map(function(f){
+  $('fileList').innerHTML=(files.length>500?'<div class="small">共 '+files.length+' 项，只显示前 500</div>':'')+files.slice(0,500).map(function(f){
     return '<div class="file-row" onclick="openFile(\''+esc(f.path)+'\','+f.dir+')">'+
       '<div class="file-ico">'+fileIcon(f)+'</div>'+
       '<div class="nm">'+esc(f.name)+'</div>'+
@@ -247,38 +271,55 @@ function goDir(p){curDir=p;renderFiles()}
 function goUp(){curDir=curDir.split('/').slice(0,-1).join('/');renderFiles()}
 function openFile(path,isDir){
   if(isDir){goDir(path);return}
+  if(editorDirty&&path!==editPath&&!confirm('当前文件未保存，切换将丢失修改，确定？'))return;
   var content=B.readFile(path);
   if(content.indexOf('ERROR')===0){toast(content);return}
   editPath=path;
   $('editorCard').style.display='block';
   $('editorTitle').textContent=path.split('/').pop();
   $('editor').value=content;
-  $('editorHint').textContent=path+' · '+fmtSize(content.length);
+  editorDirty=false;$('editor').oninput=markDirty;
+  $('editorHint').textContent=path+' · '+fmtSize(content.length)+' · '+content.split('\n').length+' 行';
   $('editorCard').scrollIntoView({behavior:'smooth'});
 }
-function closeEditor(){$('editorCard').style.display='none';editPath=''}
+var editorDirty=false,editorFont=12.5;
+function markDirty(){editorDirty=true;$('editorTitle').textContent=editPath.split('/').pop()+' ●未保存'}
+function findInFile(){var q=$('findText').value;if(!q)return;var ed=$('editor');
+  var i=ed.value.indexOf(q,ed.selectionEnd||0);if(i<0)i=ed.value.indexOf(q);
+  if(i<0){toast('没找到');return}ed.focus();ed.setSelectionRange(i,i+q.length);
+  var line=ed.value.slice(0,i).split('\n').length;toast('第 '+line+' 行')}
+function toggleWrap(){var ed=$('editor');ed.wrap=ed.wrap==='off'?'soft':'off';toast(ed.wrap==='off'?'不换行':'自动换行')}
+function fontStep(d){editorFont=Math.max(10,Math.min(20,editorFont+d));$('editor').style.fontSize=editorFont+'px'}
+function closeEditor(){if(editorDirty&&!confirm('有未保存修改，确定关闭？'))return;
+  $('editorCard').style.display='none';editPath='';editorDirty=false}
 function saveFile(){
   if(!editPath)return;
-  var r=B.writeFile(editPath,$('editor').value);
-  toast(r==='OK'?'已保存到工作区':r);
+  var r;try{r=B.writeFile(editPath,$('editor').value)}catch(e){r='ERROR: '+e.message}
+  if(r==='OK'){editorDirty=false;$('editorTitle').textContent=editPath.split('/').pop()}toast(r==='OK'?'已保存到工作区':r);
 }
 function kv(k,v){return '<div class="kv"><span>'+k+'</span><b>'+esc(v)+'</b></div>'}
 function renderReport(){
-  if(!report||report.error){$('report').textContent='暂无报告';return}
+  if(!report){$('report').textContent='暂无报告，先打开工作区';return}
+  if(report.error){$('report').textContent='分析失败：'+report.error+'（文件可能损坏或不是 APK）';return}
   var r=report;
   $('report').innerHTML=
     '<div style="margin-bottom:8px"><span class="badge">'+esc(r.framework)+'</span>'+
     '<span class="badge">'+esc(r.versionName||'')+'</span>'+
     '<span class="badge warn">'+(r.permissions||[]).length+' 个权限</span>'+
     (r.packer?'<span class="badge warn">🛡️ '+esc(r.packer)+'，静态分析受限</span>':'')+'</div>'+
+    (r.framework&&r.framework!=='原生'?'<div class="small" style="margin-bottom:8px">跨平台框架：'+esc(r.framework)+'，业务逻辑多在 native/脚本层，dex 搜索参考价值有限。</div>':'')+
     (r.packer?'<div class="small" style="margin-bottom:8px">该应用已加固：dex 里多为壳层，真实业务类运行时才解密，字符串/方法搜索可能无结果。Manifest 组件名仍可参考。</div>':'')+
     kv('包名',r.pkg)+kv('版本',(r.versionName||'')+' ('+r.versionCode+')')+
-    kv('文件大小',fmtSize(r.fileSize||0))+
+    kv('文件大小',fmtSize(r.fileSize||0))+kv('解包后大小',fmtSize(r.uncompressedSize||0))+
+    kv('native ABI',(r.abiList||[]).join(', ')||'无')+
     kv('minSdk / targetSdk',(r.minSdk||'?')+' / '+(r.targetSdk||'?'))+
     kv('dex / native 库',r.dexCount+' / '+r.soCount)+
     kv('assets / res',r.assetsCount+' / '+r.resCount)+
     kv('Activity / Service',r.activities+' / '+r.services)+
     kv('Receiver / Provider',r.receivers+' / '+r.providers)+
+    (r.dangerousPermissions&&r.dangerousPermissions.length?'<div class="label" style="margin-top:14px">⚠️ 敏感权限</div><div class="small">'+r.dangerousPermissions.map(esc).join('<br>')+'</div>':'')+
+    '<div class="label" style="margin-top:14px">最大文件 Top10</div><div class="small">'+
+      (r.largestFiles||[]).map(function(d){return esc(d.name)+' · '+fmtSize(d.size)}).join('<br>')+'</div>'+
     '<div class="label" style="margin-top:14px">权限</div><div class="small">'+
       (r.permissions||[]).map(esc).join('<br>')+'</div>'+
     '<div class="label" style="margin-top:14px">dex 文件</div><div class="small">'+
@@ -296,7 +337,8 @@ function saveAi(){
 (function(){try{var s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}');
   $('aiBaseUrl').value=s.baseUrl||'';$('aiModel').value=s.model||'';$('aiKey').value=s.key||'';
 }catch(e){}})();
-var aiCallbacks={},seq=0;
+var aiCallbacks={},seq=0,chatHistory=[];
+function clearChat(){chatHistory=[];$('chatLog').innerHTML='';$('chatCtxInfo').textContent='';toast('对话已清空')}
 window.__aiCallback=function(id,ok,status,body){var cb=aiCallbacks[id];delete aiCallbacks[id];if(cb)cb(ok,status,body)};
 function sendChat(prefill){
   var s;try{s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}')}catch(e){s={}}
@@ -316,14 +358,19 @@ function sendChat(prefill){
   var ctx='';
   if(report)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+' 内容：\n'+$('editor').value.slice(0,6000);
-  var payload={model:s.model,temperature:0,messages:[
-    {role:'system',content:'你是 Android APK 分析与修改助手，回答简洁直接。\n'+ctx},
-    {role:'user',content:text}]};
+  var msgs=[{role:'system',content:'你是 Android APK 分析与修改助手，回答简洁直接。\n'+ctx}]
+    .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
+  $('chatCtxInfo').textContent='上下文：报告 '+(report?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
+  var payload={model:s.model,temperature:0,messages:msgs};
   var id='cb'+(++seq);
   aiCallbacks[id]=function(ok,status,body){
     var out=body;
     try{var d=JSON.parse(body);out=d.choices[0].message.content}catch(e){}
+    if(!ok)out='请求失败（HTTP '+status+'）：'+String(out).slice(0,500);
+    else{chatHistory.push({role:'user',content:text});chatHistory.push({role:'assistant',content:out});
+      if(chatHistory.length>20)chatHistory=chatHistory.slice(-20)}
     $('chatLog').innerHTML+='<div class="chat-ai">'+esc(out)+'</div>';
+    $('chatLog').lastChild.scrollIntoView({behavior:'smooth'});
   };
   if(B&&B.httpPost)B.httpPost(s.baseUrl.replace(/\/$/,'')+'/chat/completions',
     JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+s.key}),
@@ -333,6 +380,8 @@ function packVersion(v){
   var nv=v||$('newVersion').value.trim();
   if(!wsPath){toast('先打开工作区');return '先打开工作区'}
   if(!nv){toast('填新版本号');return ''}
+  if(!/^[0-9A-Za-z._-]+$/.test(nv)){toast('版本号只能用数字字母和 ._-');return ''}
+  if(report&&report.versionName&&nv.length!==report.versionName.length){toast('新版本号须与原版同长度（原 '+report.versionName+'）');return ''}
   var code=parseInt(nv.replace(/\./g,''),10)||999;
   toast('打包中…');
   var r=B.packVersion(wsPath,report?report.versionName:'',nv,code);
@@ -345,11 +394,22 @@ function packVersion(v){
   toast(r);
   return r;
 }
+var rawLog='',logLevel='';
+function setLogLevel(l){logLevel=l||'';renderLog()}
+function renderLog(){var q=($('logFilter').value||'').toLowerCase();
+  var lines=rawLog.split('\n').filter(function(x){
+    if(q&&x.toLowerCase().indexOf(q)<0)return false;
+    if(logLevel==='E'&&!/\sE\s|FATAL|AndroidRuntime|Exception|Error/i.test(x))return false;
+    return true});
+  $('logOut').textContent=lines.join('\n')||'（过滤后无日志，共 '+rawLog.split('\n').length+' 行）'}
+function copyLog(){var t=$('logOut').textContent;
+  if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){toast('已复制')});
+  else toast('长按日志手动复制')}
 function grabLog(){
   if(!B)return;
   $('logOut').style.display='block';$('logOut').textContent='抓取中…';
   setTimeout(function(){
-    $('logOut').textContent=B.logcat(current?current.pkg:'',1000)||'（无日志）';
+    rawLog=B.logcat(current?current.pkg:'',2000)||'（无日志）';renderLog();
   },60);
 }
 function logToAi(){
