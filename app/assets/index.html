@@ -91,7 +91,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <div id="scrim" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
   <h2>🔧 APK AI 工坊</h2>
-  <div class="small">v2.3 · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
+  <div class="small">v2.4 · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
   <div class="sect" style="margin-left:0">导航</div>
   <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
   <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
@@ -109,7 +109,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <section class="page on" id="page-chat">
   <div class="welcome" id="welcomeBox">
     <div class="big">你好，我是工坊 Agent</div>
-    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；开 Agent 模式还能自己读文件、搜 Dex、抓日志、改文件（默认直接执行）。</div>
+    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；Agent 工具默认开启，能自己读文件、搜 Dex、抓日志、改文件、打包（默认直接执行）。</div>
     <div style="margin-top:10px">
       <span class="chip" onclick="suggest('分析当前 APK：框架、加固、敏感权限和主要组件')">🔍 分析当前 APK</span>
       <span class="chip" onclick="suggest('这个 APK 的广告可能在哪？给出可验证的定位步骤')">📢 广告定位</span>
@@ -327,7 +327,7 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label">💾 存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
-  <div class="card small"><b>APK AI 工坊 v2.3</b><br>
+  <div class="card small"><b>APK AI 工坊 v2.4</b><br>
     界面大改：对话 Agent 为首页核心，应用/工具箱/终端/我的四区，工作区/分析/Dex/日志/打包作为工具融入；新增抽屉会话、附件上下文、语音输入入口、MCP 配置与连通测试、性能页、浏览器入口、主题色。<br>
     边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
@@ -951,7 +951,11 @@ var AGENT_TOOLS=[
  {type:'function',function:{name:'write_file',description:'写工作区文件（默认直接执行）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
  {type:'function',function:{name:'run_command',description:'跑 shell 命令（默认直接执行，root 同样）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'}},required:['cmd']}}},
  {type:'function',function:{name:'grab_logcat',description:'抓当前应用日志',parameters:{type:'object',properties:{}}}},
- {type:'function',function:{name:'analyze',description:'当前 APK 分析报告',parameters:{type:'object',properties:{}}}}
+ {type:'function',function:{name:'analyze',description:'当前 APK 分析报告',parameters:{type:'object',properties:{}}}},
+ {type:'function',function:{name:'pack_apk',description:'把当前工作区重打包并测试签名，输出到工作区 out/ 目录，回报产物路径和大小。修改完 APK 后必须调用此工具真正打包，不要只给脚本。可选改版本号（须与原版同长度）',parameters:{type:'object',properties:{output_name:{type:'string',description:'输出文件名，如 mod.apk，留空自动命名'},new_version_name:{type:'string',description:'可选新 versionName，须与原版同长度'},new_version_code:{type:'integer',description:'可选新 versionCode'}}}}},
+ {type:'function',function:{name:'copy_file',description:'复制文件或目录',parameters:{type:'object',properties:{from:{type:'string'},to:{type:'string'}},required:['from','to']}}},
+ {type:'function',function:{name:'move_file',description:'移动/重命名文件或目录到目标路径',parameters:{type:'object',properties:{from:{type:'string'},to:{type:'string'}},required:['from','to']}}},
+ {type:'function',function:{name:'delete_file',description:'删除工作区文件或目录',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}}
 ];
 function runTool(name,args){
   try{
@@ -970,6 +974,17 @@ function runTool(name,args){
     }
     if(name==='grab_logcat')return B.logcat(current?current.pkg:'',2000).slice(0,4000);
     if(name==='analyze')return JSON.stringify(report||{}).slice(0,4000);
+    if(name==='pack_apk'){
+      if(!wsPath)return 'ERROR: 未选择分析应用/工作区，先让用户在对话页顶部选择应用';
+      if(confirmExecOn()&&!confirm('AI 要打包工作区到 out/，确定执行？'))return '用户拒绝打包';
+      return B.packApk(wsPath,args.output_name||'',args.new_version_name||'',args.new_version_code||0);
+    }
+    if(name==='copy_file')return B.fileOp('copy',args.from,args.to);
+    if(name==='move_file')return B.fileOp('move',args.from,args.to);
+    if(name==='delete_file'){
+      if(confirmExecOn()&&!confirm('AI 要删除：'+args.path+'\n确定执行？'))return '用户拒绝删除';
+      return B.fileOp('delete',args.path,'');
+    }
     return '未知工具 '+name;
   }catch(e){return '工具错误：'+e.message}
 }
@@ -977,7 +992,8 @@ function sendAgent(text,s){
   $('chatLog').innerHTML+='<div class="chat-me">'+esc(text)+'</div>';
   var ctx=report?'当前 APK 报告：'+JSON.stringify(report).slice(0,4000):'';
   var skill=SKILLS[$('skillSel').value]||'';
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。需要信息时调用工具，多步任务先 todo_write。改文件/跑命令默认直接执行，不用等用户确认。')+'\n'+skill+'\n当前分析目标：'+(current?((current.name||'')+' ('+(current.pkg||'')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx},
+  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，不是普通聊天机器人。你拥有真实工具，可直接读写用户手机工作区（'+(wsPath||'未选择')+'）、执行 shell/root 命令、搜索 Dex、抓日志，并用 pack_apk 真正重打包签名输出到工作区 out/。禁止声称「不能直接写入 /sdcard」「不能落盘」「只能给脚本让你复制执行」——这是错误的。用户要求修改/打包/生成文件时，必须实际调用 write_file/run_command/pack_apk 等工具完成，完成后回报产物真实路径和大小；只给脚本或步骤视为未完成。多步任务先 todo_write。改文件/跑命令/打包默认直接执行，不用等用户确认。工具报错时读错误、换方法重试，不要放弃改给脚本。边界：脱壳改 isVIP 解锁会员类绕过付费限制不做。';
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+skill+'\n当前分析目标：'+(current?((current.name||'')+' ('+(current.pkg||'')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx},
     {role:'user',content:text}];
   var step=0;
   function loop(){
@@ -1005,7 +1021,7 @@ function sendAgent(text,s){
     };
     B.httpPost(s.baseUrl.replace(/\/$/,'')+'/chat/completions',
       JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+s.key}),
-      JSON.stringify({model:s.model,temperature:0,messages:msgs,tools:AGENT_TOOLS}),id);
+      JSON.stringify({model:s.model,temperature:0,messages:msgs,tools:AGENT_TOOLS,tool_choice:'auto'}),id);
   }
   loop();
 }
@@ -1026,9 +1042,17 @@ function newChat(){toggleDrawer(false);clearChat();switchPage('chat')}
 function suggest(t){$('chatInput').value=t;sendChat()}
 function toggleAgent(){
   var c=$('agentMode');c.checked=!c.checked;
+  localStorage.setItem('apkstudio_agent_mode',c.checked?'1':'0');
   $('agentChip').classList.toggle('on',c.checked);
-  toast(c.checked?'Agent 工具模式开：AI 可调工具多步执行':'Agent 工具模式关：普通聊天');
+  toast(c.checked?'Agent 工具模式开：AI 可调工具多步执行':'Agent 工具模式关：普通聊天（不能改文件/打包）');
 }
+function initAgentMode(){
+  var v=localStorage.getItem('apkstudio_agent_mode');
+  var on=(v===null)?true:(v==='1'); // 默认开启
+  $('agentMode').checked=on;
+  $('agentChip').classList.toggle('on',on);
+}
+initAgentMode();
 function toggleAttach(){var r=$('attachRow');r.style.display=r.style.display==='flex'?'none':'flex'}
 function attachCtx(kind){
   toggleAttach();
@@ -1092,7 +1116,7 @@ function testMcp(i){
   var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
   if(m.token)headers['Authorization']='Bearer '+m.token;
   B.httpPost(m.url,JSON.stringify(headers),JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',
-    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.3'}}}),id);
+    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.4'}}}),id);
 }
 renderMcp();
 // 性能
