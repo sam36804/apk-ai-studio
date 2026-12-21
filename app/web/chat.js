@@ -121,9 +121,12 @@ for(i=0;i<line.length;i++){c=line[i];
 if(c==='\\'&&i+1<line.length){n=line[++i];cur+=n==='t'?'\t':n==='n'?'\n':n==='r'?'\r':n}
 else if(c==='\t'){f.push(cur);cur=''}else cur+=c}
 f.push(cur);if(f.length<4||!f[0].trim())return;
-out.push({id:lpClean(f[0]),enabled:f[1].trim()==='1',target:lpClean(f[2]),
-type:(f[3].trim()==='method_hook'?'method_hook':f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:lpClean(f[4]),
-cls:lpClean(f[5]),method:lpClean(f[6]),text:lpClean(f[7]),returnSpec:lpClean(f[8]),logArgs:String(f[9]||'').trim()==='1'})});return out}
+/* 保真解析：lpClean 只用于显示，绝不写回配置。结构字段只 trim；
+   name/text/returnSpec 原样保留（string 返回值/toast 的空格、字面 \uXXXX、
+   控制符都不得被任意保存静默改掉）。显示处再 lpClean。 */
+out.push({id:String(f[0]).trim(),enabled:f[1].trim()==='1',target:String(f[2]).trim(),
+type:(f[3].trim()==='method_hook'?'method_hook':f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:String(f[4]==null?'':f[4]),
+cls:String(f[5]==null?'':f[5]).trim(),method:String(f[6]==null?'':f[6]).trim(),text:String(f[7]==null?'':f[7]),returnSpec:String(f[8]==null?'':f[8]),logArgs:String(f[9]||'').trim()==='1'})});return out}
 function lpEsc(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/\t/g,'\\t').replace(/\n/g,'\\n').replace(/\r/g,'\\r')}
 function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||'',p.returnSpec||'',p.logArgs?'1':'0'].map(lpEsc).join('\t')}).join('\n')+'\n'}
 function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_hook'?'方法 Hook（参数/返回值）':p.type==='method_log'?'方法日志':'探针 BRIDGE_OK（只验证注入）'}
@@ -278,11 +281,11 @@ return '<div class="lp-row"><span style="flex:1;min-width:0;word-break:break-all
 (p.enabled?'已打开':'已关闭')+'</span>'+
 (isDefault?' <span class="lp-state off">'+
 (lsposedSaved===false?'默认探针·未落盘':'默认展示·可能未落盘')+'</span>':'')+
-'<br><span class="small">管理目标：'+esc(p.target||'所有作用域（LSPosed 勾了哪个应用就管哪个）')+'</span>'+
+'<br><span class="small">管理目标：'+esc(lpClean(p.target)||'所有作用域（LSPosed 勾了哪个应用就管哪个）')+'</span>'+
 '<br><span class="small">类型：'+lpTypeLabel(p)+
-(p.type==='toast'?'<br>提示文字：'+esc(p.text||'注入成功（默认）'):'')+
-(p.cls?'<br>类：'+esc(p.cls)+'<br>方法：'+esc(p.method||'（未填）'):'')+(p.returnSpec?'<br>返回值：'+esc(p.returnSpec):'')+(p.logArgs?'<br>记录参数/结果：是':'')+
-'<br>id：'+esc(p.id)+'</span></span>'+
+(p.type==='toast'?'<br>提示文字：'+esc(lpClean(p.text)||'注入成功（默认）'):'')+
+(p.cls?'<br>类：'+esc(lpClean(p.cls))+'<br>方法：'+esc(lpClean(p.method)||'（未填）'):'')+(p.returnSpec?'<br>返回值：'+esc(lpClean(p.returnSpec)):'')+(p.logArgs?'<br>记录参数/结果：是':'')+
+'<br>id：'+esc(lpClean(p.id))+'</span></span>'+
 '<label class="lp-switch" title="打开/关闭插件"><input type="checkbox" '+
 (p.enabled?'checked ':'')+'onchange="lsposedToggle('+i+',this.checked)">'+
 '<span></span></label>'+
@@ -374,8 +377,10 @@ function lsposedAdd(){var name=$('lpName').value.trim()||'BRIDGE_OK 探针';
 var type=$('lpType').value;
 var p={id:'p'+Date.now().toString(36),enabled:true,
 target:$('lpPkg').value.trim(),type:type,name:name,
-cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:($('lpText')?$('lpText').value.trim():'')||(type==='toast'?'注入成功':''),returnSpec:$('lpReturn')?$('lpReturn').value.trim():'',logArgs:$('lpLogArgs')?$('lpLogArgs').checked:false};
-if((type==='method_log'||type==='method_hook')&&(!p.cls||!p.method)){toast('方法插件要填类名和方法名');return} if(type==='method_hook'&&p.returnSpec&&!/^(boolean|int|integer|long|float|double|string|null|void)(:.*)?$/i.test(p.returnSpec)){toast('返回值格式如 boolean:true / int:0 / string:text / null');return}
+cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:$('lpText')?$('lpText').value:'',returnSpec:$('lpReturn')?$('lpReturn').value:'',logArgs:$('lpLogArgs')?$('lpLogArgs').checked:false};
+if(type==='toast'&&p.text==='')p.text='注入成功';
+if(p.returnSpec.trim()==='')p.returnSpec='';
+if((type==='method_log'||type==='method_hook')&&(!p.cls||!p.method)){toast('方法插件要填类名和方法名');return} if(type==='method_hook'&&p.returnSpec){var rerr=validateReturnSpec(p.returnSpec);if(rerr){toast(rerr);return}}
 if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回，旧配置未动）');return}
 var editId=$('lpEditId').value;
 if(editId){
@@ -412,6 +417,29 @@ var body=hits.join('\n');
 if(body.length>8000)body='…（共 '+body.length+' 字，只显示尾部 8000 字，最新行在最下面）\n'+body.slice(-8000);
 el.textContent=note+body})},'看日志')}
 /* ---- AI 双向同步：lsposed_plugin_* 工具后端（与插件中心同一份配置）---- */
+/* return_value 值校验（纯函数）：不只验前缀，数值/布尔值本身合法才放行；
+   string 值原样保留（含空格），null/void 不得带值。返回 '' 合法。 */
+function validateReturnSpec(spec){
+var s=String(spec==null?'':spec);if(s.trim()==='')return '';
+var i=s.indexOf(':'),kind=(i<0?s:s.slice(0,i)).trim().toLowerCase(),v=i<0?null:s.slice(i+1);
+if(['boolean','int','integer','long','float','double','string','null','void'].indexOf(kind)<0)
+return 'return_value 格式须为 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void';
+if(kind==='null'||kind==='void'){
+if(v!==null&&v.trim()!=='')return 'return_value '+kind+' 不得带值（写 '+kind+' 即可）';
+return ''}
+if(v===null)return 'return_value '+kind+' 必须带值，如 '+kind+':'+(kind==='boolean'?'true':kind==='string'?'text':'0');
+if(kind==='string')return '';
+var t=v.trim();
+if(kind==='boolean')return /^(true|false)$/i.test(t)?'':'return_value boolean 只接受 true/false，收到：'+t.slice(0,40);
+if(kind==='int'||kind==='integer'){
+if(!/^[+-]?\d+$/.test(t))return 'return_value int 须为整数，收到：'+t.slice(0,40);
+var n=Number(t);return n>=-2147483648&&n<=2147483647?'':'return_value int 超出 32 位范围：'+t.slice(0,40)}
+if(kind==='long'){
+if(!/^[+-]?\d+$/.test(t))return 'return_value long 须为整数，收到：'+t.slice(0,40);
+try{var b=BigInt(t);return b>=-9223372036854775808n&&b<=9223372036854775807n?'':'return_value long 超出 64 位范围'}catch(e){return 'return_value long 不合法：'+t.slice(0,40)}}
+var f=Number(t);
+return t!==''&&isFinite(f)?'':'return_value '+kind+' 须为有限数值，收到：'+t.slice(0,40);
+}
 function validatePluginCfg(args){
 args=isObj(args)?args:{};
 var action=String(args.action||'create');
@@ -420,17 +448,22 @@ return {error:'action 须为 create/update/enable/disable/delete'};
 var type=args.type===undefined?'probe':String(args.type);
 if(type!=='probe'&&type!=='method_log'&&type!=='method_hook'&&type!=='toast')
 return {error:'type 须为 probe、method_log、method_hook 或 toast'};
+/* text/returnSpec 保真：不 trim、不静默截断；超限明示拒绝。 */
 var cfg={action:action,id:String(args.id||'').trim(),
-name:String(args.name||'').trim().slice(0,80),
+name:String(args.name||'').trim(),
 target:String(args.target||'').trim(),
 type:type,cls:String(args.cls||'').trim(),
-method:String(args.method||'').trim(),text:String(args.text||'').trim().slice(0,100),returnSpec:String(args.return_value||args.returnSpec||'').trim().slice(0,500),logArgs:args.log_args===true||args.logArgs===true,
+method:String(args.method||'').trim(),text:String(args.text==null?'':args.text),returnSpec:String(args.return_value!==undefined?args.return_value:(args.returnSpec==null?'':args.returnSpec)),logArgs:args.log_args===true||args.logArgs===true,
 enabled:args.enabled===undefined?undefined:args.enabled===true};
+if(cfg.returnSpec.trim()==='')cfg.returnSpec='';
+if(cfg.name.length>80)return {error:'name 超过 80 字，已拒绝未截断保存'};
+if(cfg.text.length>100)return {error:'text 超过 100 字，已拒绝未截断保存'};
+if(cfg.returnSpec.length>500)return {error:'return_value 超过 500 字，已拒绝未截断保存'};
 if(cfg.target&&!/^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$/.test(cfg.target))
 return {error:'target 不是合法包名：'+cfg.target};
 if((action==='create'||action==='update')&&(type==='method_log'||type==='method_hook')&&(!cfg.cls||!cfg.method))
 return {error:'方法插件必须填 cls（全限定类名）和 method（方法名）'};
-if(cfg.returnSpec&&!/^(boolean|int|integer|long|float|double|string|null|void)(:[\s\S]*)?$/i.test(cfg.returnSpec))return {error:'return_value 格式须为 boolean:true/int:0/string:text/null 等'};
+if(cfg.returnSpec){var rerr2=validateReturnSpec(cfg.returnSpec);if(rerr2)return {error:rerr2}}
 if(cfg.cls&&!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(cfg.cls))
 return {error:'cls 不是合法全限定类名：'+cfg.cls};
 if(cfg.method&&!/^[A-Za-z_$][\w$]*$/.test(cfg.method))
@@ -519,7 +552,8 @@ try{sr=String(B.lsposedPluginSave(lpSerialize(list)))}
 catch(e){return 'ERROR: 插件配置保存失败：'+((e&&e.message)||e)}
 var verdict=lpSaveVerdict(sr);
 if(verdict.ok||verdict.partial){lsposedSaved=true; /* 文件已落盘 */
-lsposedPlugins=list;lsposedWarn=verdict.partial?verdict.msg:'';lsposedRender()} /* 同步刷新插件中心 */
+lsposedPlugins=list;lsposedSync=null; /* 旧同步标签过期，宁可不显示也不假报 */
+lsposedWarn=verdict.partial?verdict.msg:'';lsposedRender()} /* 同步刷新插件中心 */
 else lsposedList(); /* 保存失败：按文件真值刷新，不留假开关状态 */
 if(verdict.partial)
 return '[状态: partial] '+verb+'，但 '+verdict.msg+' 不得宣称插件已生效。';
@@ -933,27 +967,83 @@ function httpPostTracked(url,headers,body,opts){
 function httpStreamTracked(url,headers,body,opts){
   opts=opts||{}; return new Promise(function(resolve){
     if(!B||!B.httpPostStream){resolve({ok:false,status:0,body:'无流式桥',streamUnsupported:true});return}
-    var acc=newStreamAcc(),settled=false,cancelled=false,got=false,id='cb'+(++seq),lastCb=0;
-    function finish(r){if(settled)return;settled=true;delete streamHandlers[id];resolve(r)}
+    var acc=newStreamAcc(),settled=false,cancelled=false,timedOut=false,got=false,
+      id='cb'+(++seq),lastCb=0,idleTimer=null,waitTimer=null;
+    var idleMs=(opts.idleTimeoutSec||opts.timeoutSec||httpTimeoutSec())*1000;
+    function finish(r){if(settled)return;settled=true;
+      if(idleTimer)clearTimeout(idleTimer);
+      if(waitTimer)clearInterval(waitTimer);
+      delete streamHandlers[id];resolve(r)}
+    function startWaitNote(what){
+      if(waitTimer)return;var t0=Date.now();
+      waitTimer=setInterval(function(){
+        if(settled){clearInterval(waitTimer);return}
+        toast('仍在等待 Java 确认'+what+'（已 '+Math.round((Date.now()-t0)/1000)+' 秒），未假停止…');
+      },20000);
+    }
+    /* 无数据超时（非总时长）：每个 chunk 重置，长回答持续输出不被掐；
+       超时/取消只发 httpCancel，必须等 Java 终结回调才 settle。 */
+    function armIdle(){
+      if(idleTimer)clearTimeout(idleTimer);
+      idleTimer=setTimeout(function(){
+        if(settled||cancelled||timedOut)return;
+        timedOut=true;
+        if(B.httpCancel)B.httpCancel(id);
+        toast('流式响应长时间无数据，正在取消并等 Java 确认…');
+        startWaitNote('流式超时终止');
+      },idleMs);
+    }
+    function requestCancel(){
+      if(settled||cancelled)return;cancelled=true;
+      if(B.httpCancel)B.httpCancel(id);
+      startWaitNote('流式终止');
+    }
     if(opts.onId)opts.onId(id);
-    if(opts.registerCancel)opts.registerCancel(function(){cancelled=true;if(B.httpCancel)B.httpCancel(id)});
-    var timer=setTimeout(function(){cancelled=true;if(B.httpCancel)B.httpCancel(id);
-      finish({ok:false,status:0,body:'流式超时',timedOut:true,acc:acc})},(opts.timeoutSec||httpTimeoutSec())*1000);
+    if(opts.registerCancel)opts.registerCancel(requestCancel);
+    armIdle();
     streamHandlers[id]=function(type,status,data){
-      if(type==='chunk'){got=true;streamAccFeed(acc,String(data||'')+'\n',false);
+      if(type==='chunk'){got=true;armIdle();
+        streamAccFeed(acc,String(data||'')+'\n',false);
         var now=Date.now(); if(opts.onDelta&&now-lastCb>120){lastCb=now;opts.onDelta(acc)} return}
-      clearTimeout(timer);
-      if(type==='cancelled'){finish({ok:false,status:status||0,body:'已取消',cancelled:true,acc:acc});return}
+      /* 终结回调（done/error/cancelled）才 settle */
+      if(timedOut){finish({ok:false,status:status||0,timedOut:true,gotChunk:got,acc:acc,
+        body:'流式响应超时（'+Math.round(idleMs/1000)+' 秒无数据，已取消并确认）'});return}
+      if(cancelled||type==='cancelled'){
+        finish({ok:false,status:status||0,body:'已取消',cancelled:true,acc:acc,gotChunk:got});return}
       if(type==='error'){finish({ok:false,status:status||0,body:String(data||''),acc:acc,gotChunk:got});return}
       streamAccFeed(acc,'',true);
-      if(data&&!acc.content&&!acc.toolCalls.length){try{var d=JSON.parse(data);var c=aiChoiceOf(d);
-        if(!c.error){acc.content=aiTextOf(c.msg.content);acc.toolCalls=c.msg.tool_calls||[];acc.finishReason=c.finishReason}}catch(e){}}
+      var raw=String(data||'');
+      if(raw&&!acc.content&&!acc.toolCalls.filter(Boolean).length){
+        var d=null;try{d=JSON.parse(raw)}catch(e){}
+        if(d){
+          var c=aiChoiceOf(d);
+          if(c.error){finish({ok:false,status:status,body:raw,acc:acc,gotChunk:got});return}
+          acc.sawChoice=true;
+          acc.reasoning+=aiTextOf(c.msg.reasoning_content)||aiTextOf(c.msg.reasoning)||aiTextOf(c.msg.thinking);
+          acc.content=aiTextOf(c.msg.content);
+          if(Array.isArray(c.msg.tool_calls))acc.toolCalls=c.msg.tool_calls;
+          if(c.finishReason)acc.finishReason=c.finishReason;
+        }else if(!acc.sawChoice){
+          /* 200 纯文本/坏 JSON：保留原文按失败返回，不合成空 choices 报完成 */
+          finish({ok:false,status:status,body:raw,acc:acc,gotChunk:got});return;
+        }
+      }
+      if(status<200||status>=300){
+        finish({ok:false,status:status,acc:acc,gotChunk:got,
+          body:raw||acc.error||acc.badPayload||('HTTP '+status)});return}
       if(acc.error){finish({ok:false,status:status,body:acc.error,acc:acc,gotChunk:got});return}
-      finish({ok:status>=200&&status<300,status:status,acc:acc,gotChunk:got,
-        body:JSON.stringify({choices:[{message:{content:acc.content,tool_calls:acc.toolCalls.filter(Boolean)},finish_reason:acc.finishReason}]})});
+      var calls=acc.toolCalls.filter(Boolean);
+      if(!acc.sawChoice||(!acc.content&&!calls.length)){
+        /* 空 SSE/只有 reasoning/坏 payload：失败，不报 Agent 完成 */
+        finish({ok:false,status:status,acc:acc,gotChunk:got,
+          body:acc.badPayload?('流式响应不是合法 JSON：'+acc.badPayload)
+            :(acc.reasoning?'流式响应只有思考过程、无正文与工具调用（不报完成）'
+              :'流式空响应：接口未返回任何内容（不报完成）')});return}
+      finish({ok:true,status:status,acc:acc,gotChunk:got,
+        body:JSON.stringify({choices:[{message:{content:acc.content,tool_calls:calls},finish_reason:acc.finishReason}]})});
     };
     try{B.httpPostStream(url,JSON.stringify(headers||{}),body,id)}
-    catch(e){clearTimeout(timer);finish({ok:false,status:0,body:'流式调用失败：'+e.message,streamUnsupported:true,acc:acc})}
+    catch(e){finish({ok:false,status:0,body:'流式调用失败：'+e.message,streamUnsupported:true,acc:acc})}
   });
 }
 // 异步桥
@@ -3039,9 +3129,27 @@ function validateToolArgs(name,args){
 var CONFIRM_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].confirm)CONFIRM_TOOLS[n]=1});
 function confirmToolIfNeeded(name,args){
   if(!confirmExecOn())return true;
+  /* write_file/replace_text 的确认延后到 diff 预览之后（见 confirmDiffIfNeeded），
+     不在看 diff 前先确认、预览后无拒绝机会。 */
+  if(name==='write_file'||name==='replace_text')return true;
   if(name.indexOf('mcp__')!==0&&!CONFIRM_TOOLS[name])return true;
   return confirm('AI 要执行 '+name+'：'+JSON.stringify(args).slice(0,500)+
     '\n（这是参数预览，不是 diff）\n确定执行？');
+}
+/* diff 审批：确认开关开时先展开 diff 预览再 confirm，拒绝不落盘；
+   开关关时仍展开预览记录、直接执行。返回 {ok,el}，el 供事后更新成败标签。 */
+function confirmDiffIfNeeded(path,oldStr,newStr){
+  var el=showDiff(path,oldStr,newStr,confirmExecOn()?'落盘前预览·待确认':'落盘前预览');
+  if(!confirmExecOn())return {ok:true,el:el};
+  if(confirm('AI 要修改 '+path+'，diff 已在上方对话区展开预览（未落盘）。\n确定写入？'))
+    return {ok:true,el:el};
+  if(!updateDiffLabel(el,'已拒绝·未落盘'))
+    chatSink.html='<div class="queue-item">🚫 已拒绝修改 '+esc(path)+'（diff 预览后拒绝，未落盘）</div>';
+  return {ok:false,el:el};
+}
+function diffOutcome(el,path,okLabel,failLabel,ok){
+  if(updateDiffLabel(el,ok?okLabel:failLabel))return;
+  chatSink.html='<div class="queue-item">'+(ok?'✅ ':'❌ ')+esc(path)+'（'+esc(ok?okLabel:failLabel)+'）</div>';
 }
 function runToolAsync(name,args,run){
   return new Promise(function(resolve){
@@ -3133,33 +3241,62 @@ function runToolAsync(name,args,run){
         var oldStr=String(old==null?'':old);
         var oldErr=oldStr.indexOf('ERROR')===0?oldStr:'';
         // 读不到旧文件（不存在/二进制/过大）时 diff 无从比对：明示不可比，
-        // 不把新内容整表当新增行冒充 diff
-        if(!oldErr)showDiff(args.path,oldStr,args.content,'落盘前预览');
+        // 不把新内容整表当新增行冒充 diff；确认开关开时仍须先确认才落盘
+        var diffEl=null;
+        if(oldErr){
+          if(confirmExecOn()&&!confirm('AI 要写入 '+args.path+'，旧内容不可读、diff 不可比（'+
+              oldErr.slice(0,120)+'）。\n确定写入？'))
+            return '用户拒绝（旧内容不可读、diff 不可比，未落盘）';
+        }else{
+          var appr=confirmDiffIfNeeded(args.path,oldStr,args.content);
+          diffEl=appr.el;
+          if(!appr.ok)return '用户拒绝（已预览 diff，未落盘）';
+          if(run&&run.stopped){diffOutcome(diffEl,args.path,'已写入','已取消·未落盘',false);
+            return 'ERROR: 已取消';}
+        }
         return bridgeCall('writeFile',[args.path,args.content],run).then(function(r){
           if(r==='OK'){
             if(oldErr)chatSink.html='<details class="diff"><summary>📝 '+esc(args.path)+
               '（已写入；旧内容不可读，diff 不可比：'+esc(oldErr.slice(0,120))+'）</summary></details>';
-            else showDiff(args.path,oldStr,args.content,'已写入');
+            else diffOutcome(diffEl,args.path,'已写入','写入失败·未确认落盘',true);
             if(editPath===args.path)markEditorStale('Agent 已写入当前打开文件');
             renderFiles();
-          }
+          }else if(oldErr){
+            chatSink.html='<details class="diff"><summary>📝 '+esc(args.path)+
+              '（写入失败·未确认落盘；旧内容不可读，diff 不可比）</summary></details>';
+          }else diffOutcome(diffEl,args.path,'已写入','写入失败·未确认落盘',false);
           return r})});
       else if(name==='replace_text'){
         var patchPath=args.path;
         call=bridgeCall('readFile',[patchPath],run).then(function(old){
+          if(run&&run.stopped)return 'ERROR: 已取消';
           var oldStr=String(old==null?'':old);
+          var diffEl=null,previewed=false;
           if(oldStr.indexOf('ERROR')!==0){
             var parts=oldStr.split(args.expected_old);
-            if(parts.length-1===(args.expected_count||1))
-              showDiff(patchPath,oldStr,parts.join(args.replacement),'落盘前预览');
-          }
+            if(parts.length-1===(args.expected_count||1)){
+              var appr2=confirmDiffIfNeeded(patchPath,oldStr,parts.join(args.replacement));
+              diffEl=appr2.el;previewed=true;
+              if(!appr2.ok)return '用户拒绝（已预览 diff，未落盘）';
+            }else if(confirmExecOn()&&!confirm('AI 要精确补丁 '+patchPath+
+                '，但当前命中 '+(parts.length-1)+' 处与 expected_count '+
+                (args.expected_count||1)+' 不符，后端将拒绝。\n仍提交？'))
+              return '用户拒绝（命中数不符，未落盘）';
+          }else if(confirmExecOn()&&!confirm('AI 要精确补丁 '+patchPath+
+              '，旧内容不可读、diff 不可比（'+oldStr.slice(0,120)+'）。\n确定执行？'))
+            return '用户拒绝（旧内容不可读、diff 不可比，未落盘）';
+          if(run&&run.stopped){
+            if(previewed)diffOutcome(diffEl,patchPath,'已写入','已取消·未落盘',false);
+            return 'ERROR: 已取消';}
           return bridgeCall('replaceText',[patchPath,args.expected_old,args.replacement,
           args.expected_count||1],run).then(function(r){
             if(String(r).indexOf('[状态: verified]')===0){
+              if(previewed)diffOutcome(diffEl,patchPath,'已写入·verified','写入失败·未落盘',true);
               if(editPath===patchPath)markEditorStale('Agent 已执行精确补丁，请重新载入文件');
               renderFiles();
               return r+'\n提示：后端已在工作区锁内完成匹配校验、快照捕获和原子写入。';
             }
+            if(previewed)diffOutcome(diffEl,patchPath,'已写入·verified','补丁失败·未落盘',false);
             return r;
           });});
       }

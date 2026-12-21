@@ -198,7 +198,7 @@ function sendAgent(text,s){
             tools:agentToolsAll(run),tool_choice:'auto'}),
           {onId:function(id){run.httpId=id},registerCancel:function(fn){run.httpCancelFn=fn}});
       }
-      if(streamEl&&r.acc&&r.acc.content)streamEl.remove();
+      if(streamEl)streamEl.remove(); /* 残留气泡一律清掉，最终正文/错误另行渲染，不重复不冒充 */
       return r;})
     .then(function(r){
       run.httpPending=false;run.httpCancelFn=null;
