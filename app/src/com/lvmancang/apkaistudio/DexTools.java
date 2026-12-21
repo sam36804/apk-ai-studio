@@ -302,9 +302,11 @@ public class DexTools {
                 if (desc.length() < 3 || desc.charAt(0) != 'L'
                         || desc.charAt(desc.length() - 1) != ';') continue;
                 if (desc.toLowerCase(Locale.ROOT).contains(kw)) {
-                    if (definedTypes.contains(i)) r.classDefinedHits++;
+                    boolean defined = definedTypes.contains(i);
+                    if (defined) r.classDefinedHits++;
                     else r.classReferencedHits++;
-                    addHit(r, desc, limit);
+                    // 标注随命中行透传 UI/Agent，不只靠计数猜哪条是已定义
+                    addHit(r, (defined ? "[defined] " : "[referenced] ") + desc, limit);
                 }
             }
         }
@@ -548,6 +550,12 @@ public class DexTools {
         public int targetEntries;
         /** 命中的不同 string_data 偏移数（= count；预检失败时也填充）。 */
         public int distinctOffsets;
+        /**
+         * 含 oldString 作为子串、但整串不相等的 string_ids 条目数。
+         * 整串未命中时调用方据此提示「只有子串命中，整串替换未执行」，
+         * 与 arsc 的 substringEntries 同口径。
+         */
+        public int substringEntries;
     }
 
     /**
@@ -937,9 +945,13 @@ public class DexTools {
         }
         Dex dex = Dex.parse(data);
         List<Integer> targetIdx = new ArrayList<Integer>();
+        int substring = 0;
         for (int i = 0; i < dex.stringCount; i++) {
-            if (oldString.equals(dex.string(i))) targetIdx.add(i);
+            String v = dex.string(i);
+            if (oldString.equals(v)) targetIdx.add(i);
+            else if (oldString.length() > 0 && v.contains(oldString)) substring++;
         }
+        check.substringEntries = substring;
         check.targetEntries = targetIdx.size();
         if (targetIdx.isEmpty()) return new ArrayList<Integer>(); // 未找到：不报长度/标识符错误
         // distinct offset 数先填好，预检失败时调用方也能拿到真实命中数

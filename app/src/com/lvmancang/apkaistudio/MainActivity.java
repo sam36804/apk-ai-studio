@@ -292,20 +292,286 @@ public class MainActivity extends Activity {
             new ConcurrentHashMap<String, Process>();
     private final ThreadLocal<String> currentCallId = new ThreadLocal<String>();
     private final ThreadLocal<String> currentCallKind = new ThreadLocal<String>();
-    private final ConcurrentHashMap<String, Boolean> cancelledCallIds =
+    /**
+     * callAsync 状态机（纯逻辑，桌面可测）：QUEUED/RUNNING，终结即删条目。
+     * 关键竞态：cancelCall 与 Runnable 启动必须在同一把锁内决胜——
+     * 排队中取消时 cancel() 在锁内原子认领终结（删状态），Runnable 之后
+     * tryStart 必失败、绝不复活执行；若 Runnable 先转 RUNNING，cancel()
+     * 只标记 cancelled 并由 Runnable 自己终结回调。回调只发一次由
+     * claimFinish/cancel 认领保证。cancelled 只含在途调用，终结一并清理。
+     */
+    static final class CallGate {
+        static final int CANCEL_NOT_FOUND = 0;
+        static final int CANCEL_QUEUED_CLAIMED = 1;
+        static final int CANCEL_RUNNING = 2;
+        static final class CancelResult {
+            final int outcome; final Future<?> future;
+            CancelResult(int o, Future<?> f) { outcome = o; future = f; }
+        }
+        private final java.util.Map<String, String> states =
+                new java.util.HashMap<String, String>();
+        private final java.util.Map<String, String> kinds =
+                new java.util.HashMap<String, String>();
+        private final java.util.Map<String, Future<?>> futures =
+                new java.util.HashMap<String, Future<?>>();
+        private final java.util.Set<String> cancelled =
+                new java.util.HashSet<String>();
+        synchronized boolean register(String id, String kind, Future<?> f) {
+            if (states.containsKey(id)) return false;
+            states.put(id, "QUEUED"); kinds.put(id, kind); futures.put(id, f);
+            return true;
+        }
+        synchronized boolean tryStart(String id) {
+            if (!"QUEUED".equals(states.get(id))) return false;
+            states.put(id, "RUNNING");
+            return true;
+        }
+        synchronized boolean claimFinish(String id) {
+            if (states.remove(id) == null) return false;
+            kinds.remove(id); futures.remove(id); cancelled.remove(id);
+            return true;
+        }
+        synchronized CancelResult cancel(String id) {
+            String state = states.get(id);
+            if (state == null) return new CancelResult(CANCEL_NOT_FOUND, null);
+            Future<?> f = futures.get(id);
+            if ("QUEUED".equals(state)) {
+                // 锁内复查+原子认领终结：此后 tryStart 必失败，任务不复活
+                states.remove(id); kinds.remove(id); futures.remove(id);
+                cancelled.remove(id);
+                return new CancelResult(CANCEL_QUEUED_CLAIMED, f);
+            }
+            cancelled.add(id);
+            return new CancelResult(CANCEL_RUNNING, f);
+        }
+        synchronized boolean isCancelled(String id) {
+            return id != null && cancelled.contains(id);
+        }
+        synchronized java.util.List<String> idsByKind(String kind) {
+            java.util.List<String> out = new ArrayList<String>();
+            for (java.util.Map.Entry<String, String> e : kinds.entrySet())
+                if (e.getValue().equals(kind)) out.add(e.getKey());
+            return out;
+        }
+        synchronized java.util.List<String> allIds() {
+            return new ArrayList<String>(states.keySet());
+        }
+        synchronized int size() { return states.size(); }
+    }
+    private final CallGate callGate = new CallGate();
+    /** 同一工作区解包/快照操作串行锁注册表（纯逻辑，桌面可测）。 */
+    static final class WsLocks {
+        private final ConcurrentHashMap<String,
+                java.util.concurrent.locks.ReentrantLock> locks =
+                new ConcurrentHashMap<String,
+                        java.util.concurrent.locks.ReentrantLock>();
+        java.util.concurrent.locks.ReentrantLock lockFor(String key) {
+            java.util.concurrent.locks.ReentrantLock l = locks.get(key);
+            if (l == null) {
+                java.util.concurrent.locks.ReentrantLock fresh =
+                        new java.util.concurrent.locks.ReentrantLock();
+                l = locks.putIfAbsent(key, fresh);
+                if (l == null) l = fresh;
+            }
+            return l;
+        }
+    }
+    /**
+     * 进程树终止未确认登记（纯逻辑，桌面可测）：登记存活 pid，状态查询时
+     * 剔除已死者；登记非空期间 JS 不启动下一任务，直到确认全灭。
+     */
+    static final class UnconfirmedKills {
+        // token=进程启动时刻：pid 被复用成无关进程时 token 不符，按已死剔除、不误杀
+        interface AliveChecker { boolean alive(int pid, long token); }
+        private final java.util.Map<Integer, Long> pids =
+                new java.util.HashMap<Integer, Long>();
+        synchronized void addAll(java.util.Map<Integer, Long> m) {
+            if (m != null) pids.putAll(m);
+        }
+        synchronized java.util.List<Integer> pruneAndList(AliveChecker chk) {
+            java.util.Iterator<java.util.Map.Entry<Integer, Long>> it =
+                    pids.entrySet().iterator();
+            while (it.hasNext()) {
+                java.util.Map.Entry<Integer, Long> e = it.next();
+                if (!chk.alive(e.getKey().intValue(), e.getValue().longValue()))
+                    it.remove();
+            }
+            return new ArrayList<Integer>(pids.keySet());
+        }
+        synchronized int size() { return pids.size(); }
+    }
+    private final UnconfirmedKills unconfirmedKills = new UnconfirmedKills();
+
+    /**
+     * 启动存活判定（纯逻辑，桌面可测）：启动前就存在的旧 pid 不算本次
+     * 启动存活证据；进程未检出降 PARTIAL，不报 OK 假成功。
+     */
+    static String launchVerdict(String pkg, String pidBefore,
+                                String pidAfter, String crash) {
+        boolean hasCrash = crash != null && !crash.isEmpty();
+        boolean newAlive = pidAfter != null && !pidAfter.isEmpty()
+                && !pidAfter.equals(pidBefore);
+        if (hasCrash && !newAlive)
+            return "ERROR: 启动后崩溃 " + pkg + crash;
+        if (newAlive && hasCrash)
+            return "PARTIAL 已启动 " + pkg + "，新进程存活 pid=" + pidAfter
+                    + "，但启动后有崩溃段（可能是旧进程崩溃后重启）" + crash;
+        if (newAlive)
+            return "OK 已启动 " + pkg + "，新进程存活 pid=" + pidAfter;
+        if (pidAfter != null && !pidAfter.isEmpty())
+            return "PARTIAL 已发出启动 " + pkg + "，但进程 pid=" + pidAfter
+                    + " 与启动前相同（启动前已在运行），无法确认本次启动的新进程存活"
+                    + "；如需确认先 force_stop 再 launch_app";
+        return "PARTIAL 已发出启动 " + pkg
+                + "，但进程未检出（可能已崩溃、退出或启动慢，未见本次 FATAL 段）"
+                + "；不能当启动成功，请抓日志或重试确认";
+    }
+
+    private static String sha256Hex(File f) throws Exception {
+        java.security.MessageDigest md =
+                java.security.MessageDigest.getInstance("SHA-256");
+        java.io.InputStream in = new java.io.FileInputStream(f);
+        try {
+            byte[] buf = new byte[65536]; int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        } finally { in.close(); }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : md.digest()) hex.append(String.format("%02x", b));
+        return hex.toString();
+    }
+
+    private static boolean bytesContain(byte[] hay, byte[] needle) {
+        if (needle.length == 0) return true;
+        outer:
+        for (int i = 0; i + needle.length <= hay.length; i++) {
+            for (int j = 0; j < needle.length; j++)
+                if (hay[i + j] != needle[j]) continue outer;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 复核 _splits/.merged 是否名副其实（纯文件逻辑，桌面可测）：
+     * 逐个 split 文件核对工作区对应文件存在且内容一致（lib .so 以任一
+     * split 版本为准，合并时后者覆盖前者）；Manifest 仍声明 split 也算
+     * 未完全合并。返回问题清单，空=复核通过。见标记就报 OK 是假成功：
+     * 合并后删/改文件、冲突未消解、手工写标记都会被这里抓出来。
+     */
+    static java.util.List<String> verifyMergedSplits(File ws) {
+        java.util.List<String> problems = new ArrayList<String>();
+        File splits = new File(ws, "_splits");
+        if (!splits.isDirectory()) {
+            problems.add("无 _splits 目录，.merged 标记无依据");
+            return problems;
+        }
+        File[] dirs = splits.listFiles();
+        java.util.List<File> splitDirs = new ArrayList<File>();
+        if (dirs != null) for (File d : dirs)
+            if (d.isDirectory()
+                    && !java.nio.file.Files.isSymbolicLink(d.toPath()))
+                splitDirs.add(d);
+        java.util.Collections.sort(splitDirs);
+        if (splitDirs.isEmpty()) {
+            problems.add("_splits 里没有 split 子目录，.merged 标记无依据");
+            return problems;
+        }
+        // rel -> 各 split 的源文件
+        java.util.Map<String, java.util.List<Object[]>> byRel =
+                new java.util.TreeMap<String, java.util.List<Object[]>>();
+        for (File d : splitDirs) collectSplitFiles(d, d, "", byRel);
+        for (java.util.Map.Entry<String, java.util.List<Object[]>> e
+                : byRel.entrySet()) {
+            String rel = e.getKey();
+            File dst = new File(ws, rel);
+            if (!dst.isFile()) {
+                problems.add(dst.exists()
+                        ? "不一致: " + rel + "（工作区目标不是普通文件）"
+                        : "缺失: " + rel + "（split 里有，工作区没有）");
+                continue;
+            }
+            try {
+                String dstHash = sha256Hex(dst);
+                boolean isLib = rel.startsWith("lib/") && rel.endsWith(".so");
+                boolean anyMatch = false;
+                java.util.List<String> differ = new ArrayList<String>();
+                for (Object[] src : e.getValue()) {
+                    if (dstHash.equals(sha256Hex((File) src[1])))
+                        anyMatch = true;
+                    else differ.add((String) src[0]);
+                }
+                if (isLib) {
+                    if (!anyMatch) problems.add("不一致: " + rel
+                            + "（与任一 split 的 .so 都不同）");
+                } else if (!differ.isEmpty()) {
+                    problems.add("不一致: " + rel + "（与 split " + differ
+                            + " 不同：冲突保留了 base 版，或合并后被手工改过）");
+                }
+            } catch (Exception ex) {
+                problems.add("无法核对: " + rel + "（" + ex.getMessage() + "）");
+            }
+            if (problems.size() >= 50) {
+                problems.add("…问题过多，只列前 50 条");
+                break;
+            }
+        }
+        File mf = new File(ws, "AndroidManifest.xml");
+        if (mf.isFile()) {
+            try {
+                byte[] data = java.nio.file.Files.readAllBytes(mf.toPath());
+                String[] markers = {"splitName", "isSplitRequired",
+                        "requiredSplitTypes", "splitTypes", "configForSplit"};
+                for (String marker : markers) {
+                    if (bytesContain(data, marker.getBytes("UTF-8"))
+                            || bytesContain(data, marker.getBytes("UTF-16LE"))) {
+                        problems.add("Manifest 仍声明 split 属性（" + marker
+                                + "），单包安装可能报 INSTALL_FAILED_MISSING_SPLIT");
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return problems;
+    }
+
+    private static void collectSplitFiles(File splitDir, File cur,
+            String relPrefix,
+            java.util.Map<String, java.util.List<Object[]>> byRel) {
+        File[] fs = cur.listFiles();
+        if (fs == null) return;
+        java.util.Arrays.sort(fs);
+        for (File f : fs) {
+            String rel = relPrefix.isEmpty() ? f.getName()
+                    : relPrefix + "/" + f.getName();
+            if (rel.equals("AndroidManifest.xml") || rel.equals(".opened"))
+                continue;
+            if (f.isDirectory()
+                    && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
+                collectSplitFiles(splitDir, f, rel, byRel);
+            } else if (f.isFile()
+                    && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
+                java.util.List<Object[]> list = byRel.get(rel);
+                if (list == null) {
+                    list = new ArrayList<Object[]>();
+                    byRel.put(rel, list);
+                }
+                list.add(new Object[]{splitDir.getName(), f});
+            }
+        }
+    }
+    /** 本次调用出现过进程树终止未确认（回调结果须带未确认停止标记）。 */
+    private final ConcurrentHashMap<String, Boolean> unconfirmedCallIds =
             new ConcurrentHashMap<String, Boolean>();
-    // callAsync 状态机（Bridge 内 callLock 保护）：QUEUED/RUNNING，DONE 即删条目。
-    // cancelledCallIds 只含在途调用，回调发出时一并清理，不泄漏、不误伤复用 id。
     private void checkInterrupted() throws InterruptedException {
         String cid = currentCallId.get();
         if (Thread.currentThread().isInterrupted()
-                || (cid != null && cancelledCallIds.containsKey(cid)))
+                || (cid != null && callGate.isCancelled(cid)))
             throw new InterruptedException("已取消");
     }
     private boolean isCancelledCall() {
         String cid = currentCallId.get();
         return Thread.currentThread().isInterrupted()
-                || (cid != null && cancelledCallIds.containsKey(cid));
+                || (cid != null && callGate.isCancelled(cid));
     }
 
     private static class CmdResult {
@@ -409,7 +675,10 @@ public class MainActivity extends Activity {
         for (int d : desc) { killCmd.append(' ').append(d); any = true; }
         if (pid > 0) { killCmd.append(' ').append(pid); any = true; }
         if (!any) return;
-        final String cmd = killCmd.toString();
+        killCmdAsync(killCmd.toString());
+    }
+    /** sh + su 双路补杀（异步，不阻塞确认等待；su 杀 root 子进程靠它）。 */
+    private void killCmdAsync(final String cmd) {
         final String su = workingSu;
         new Thread(new Runnable() {
             public void run() {
@@ -438,6 +707,82 @@ public class MainActivity extends Activity {
             return st.charAt(rp + 2) != 'Z' && st.charAt(rp + 2) != 'X';
         } catch (Exception e) { return false; }
     }
+    /** /proc/<pid>/stat starttime（字段22），pid 复用校验用；读不到返回 0。 */
+    private static long procStartTime(int pid) {
+        try {
+            String st = new String(java.nio.file.Files.readAllBytes(
+                    new File("/proc/" + pid + "/stat").toPath()), "UTF-8");
+            int rp = st.lastIndexOf(')');
+            if (rp < 0) return 0;
+            String[] f = st.substring(rp + 2).trim().split("\\s+");
+            return Long.parseLong(f[19]); // f[0]=state(字段3)，starttime=字段22
+        } catch (Exception e) { return 0; }
+    }
+    /** 同进程组存活成员（setsid 后 pgid=主 pid；主进程死后子进程被收养仍可按组找）。 */
+    private static java.util.List<Integer> pgidMembers(int pgid) {
+        java.util.List<Integer> out = new ArrayList<Integer>();
+        if (pgid <= 0) return out;
+        try {
+            File[] dirs = new File("/proc").listFiles();
+            if (dirs != null) for (File d : dirs) {
+                String n = d.getName();
+                if (!n.matches("[0-9]+")) continue;
+                int pid = Integer.parseInt(n);
+                int[] st = procStat(pid);
+                if (st != null && st[1] == pgid && procAlive(pid)) out.add(pid);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+    /**
+     * 登记进程树中仍存活者到未确认登记表；无存活者返回 true（已确认终止）。
+     * 登记非空期间 JS 闸门不启动下一任务，靠 killConfirmStatus 轮询确认。
+     */
+    private boolean registerUnconfirmed(Process p,
+                                        java.util.List<Integer> knownDesc) {
+        java.util.Set<Integer> alive = new java.util.HashSet<Integer>();
+        int pid = p == null ? -1 : processPid(p);
+        int myPid = -1;
+        try { myPid = android.os.Process.myPid(); } catch (Exception ignored) {}
+        if (pid > 0 && pid != myPid && procAlive(pid)) alive.add(pid);
+        if (knownDesc != null) for (int d : knownDesc)
+            if (d != myPid && procAlive(d)) alive.add(d);
+        if (pid > 0) for (int d : descendantPids(pid))
+            if (d != myPid && procAlive(d)) alive.add(d);
+        // setsid 包装时 pgid=pid：主进程已死也能按组找回被收养的子进程
+        if (pid > 0) for (int d : pgidMembers(pid))
+            if (d != myPid) alive.add(d);
+        if (alive.isEmpty()) return true;
+        java.util.Map<Integer, Long> tokens =
+                new java.util.HashMap<Integer, Long>();
+        for (int d : alive) tokens.put(d, procStartTime(d));
+        unconfirmedKills.addAll(tokens);
+        String cid = currentCallId.get();
+        if (cid != null) unconfirmedCallIds.put(cid, Boolean.TRUE);
+        return false;
+    }
+    /**
+     * JS 轮询未确认停止是否已确认：剔除已死 pid，仍有存活者再补杀一轮并
+     * 返回 UNCONFIRMED；全灭返回 CONFIRMED，JS 据此解除下一任务闸门。
+     */
+    private String killConfirmStatus() {
+        java.util.List<Integer> alive = unconfirmedKills.pruneAndList(
+                new UnconfirmedKills.AliveChecker() {
+                    public boolean alive(int pid, long token) {
+                        return procAlive(pid)
+                                && (token == 0 || procStartTime(pid) == token);
+                    }
+                });
+        if (alive.isEmpty()) return "CONFIRMED";
+        StringBuilder cmd = new StringBuilder("kill -9");
+        for (int pid : alive) {
+            try { android.os.Process.sendSignal(pid, 9); }
+            catch (Exception ignored) {}
+            cmd.append(' ').append(pid);
+        }
+        killCmdAsync(cmd.toString());
+        return "UNCONFIRMED pids=" + alive;
+    }
     /** 杀进程树并等待确认终止；返回 true 表示主进程已退出且子孙进程均不在。 */
     private boolean killAndConfirm(Process p, long timeoutMs) {
         if (p == null) return true;
@@ -456,16 +801,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) { break; }
         }
         if (!mainDead) mainDead = !p.isAlive();
-        if (!mainDead) return false;
+        if (!mainDead) { registerUnconfirmed(p, desc); return false; }
         // 子孙进程可能被 init 收养后继续跑：逐个确认不在（僵尸不算存活）
         while (System.currentTimeMillis() < deadline) {
             boolean anyAlive = false;
             for (int d : desc) if (procAlive(d)) { anyAlive = true; break; }
-            if (!anyAlive) return true;
+            if (!anyAlive) return registerUnconfirmed(p, desc);
             try { Thread.sleep(80); } catch (InterruptedException ie) { /* 继续确认 */ }
         }
-        for (int d : desc) if (procAlive(d)) return false;
-        return true;
+        for (int d : desc) if (procAlive(d)) {
+            registerUnconfirmed(p, desc);
+            return false;
+        }
+        // 子孙已灭但同组可能有新派生者：按组复查，无存活才算确认
+        return registerUnconfirmed(p, desc);
     }
     private void pumpStream(InputStream in, final StringBuilder shared,
                             final boolean[] truncFlag) {
@@ -541,6 +890,8 @@ public class MainActivity extends Activity {
             try { p.getErrorStream().close(); } catch (Exception ignored) {}
             try { p.getOutputStream().close(); } catch (Exception ignored) {}
         }
+        if ((r.cancelled || r.timeout) && !r.killedConfirmed)
+            r.killedConfirmed = registerUnconfirmed(p, null);
         synchronized (out) { r.out = out.toString(); }
         synchronized (err) { r.err = err.toString(); }
         // 截断只记标志，不往 out 里塞提示文字污染调用方解析（pid/JSON/Success 行）
@@ -670,40 +1021,43 @@ public class MainActivity extends Activity {
         private final ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>
                 packLocks = new ConcurrentHashMap<String,
                         java.util.concurrent.locks.ReentrantLock>();
-        private final ConcurrentHashMap<String, Future<?>> asyncTasks =
-                new ConcurrentHashMap<String, Future<?>>();
-        private final ConcurrentHashMap<String, String> callKinds =
-                new ConcurrentHashMap<String, String>();
-        private final Object callLock = new Object();
-        /** id -> QUEUED/RUNNING；回调发出即删，callback-once 由状态转移保证。 */
-        private final java.util.Map<String, String> callStates =
-                new java.util.HashMap<String, String>();
-        private volatile String activeSnapWs = "", activeSnapId = "";
-        private volatile String shellCapturedSnapId = "";
+        /** 同一工作区解包/快照回滚/清理串行锁（可中断等待，取消旧解包后新解包才进）。 */
+        private final WsLocks wsLocks = new WsLocks();
+        private java.util.concurrent.locks.ReentrantLock wsLockFor(String dir) {
+            String key;
+            try { key = new File(dir == null ? "" : dir).getCanonicalPath(); }
+            catch (Exception e) { key = String.valueOf(dir); }
+            return wsLocks.lockFor(key);
+        }
+        /** active 快照登记（owner/代次令牌，见 Snapshot.ActiveRegistry）。 */
+        private final Snapshot.ActiveRegistry activeSnap =
+                new Snapshot.ActiveRegistry();
 
         @JavascriptInterface
         public void setActiveSnapshot(String ws, String id) {
-            activeSnapWs = ws == null ? "" : ws;
-            activeSnapId = id == null ? "" : id;
-            if (!activeSnapId.equals(shellCapturedSnapId)) shellCapturedSnapId = "";
+            activeSnap.set(ws, id, "");
         }
-        // Agent 任务结束（成功/停止/失败）后 JS 调此清 active，
-        // 否则后续界面改文件仍往旧快照捕获、clean 也一直跳过它。
+        // Agent 任务结束（成功/停止/失败）后 JS 按 (ws,id,owner) 清 active，
+        // 否则后续界面改文件仍往旧快照捕获、clean 也一直跳过它；
+        // 三者全对才清，旧任务收尾不误清新任务的 active。
         @JavascriptInterface
-        public void clearActiveSnapshot() {
-            activeSnapWs = "";
-            activeSnapId = "";
-            shellCapturedSnapId = "";
+        public void clearActiveSnapshot() { activeSnap.clearAll(); }
+        @JavascriptInterface
+        public void clearActiveSnapshotIf(String ws, String id, String owner) {
+            activeSnap.clearIf(ws, id, owner);
         }
         public String snapshotEnd(String ws, String id) {
-            if (id != null && id.equals(activeSnapId)) clearActiveSnapshot();
+            activeSnap.clearIfWsId(ws, id);
             return "OK";
         }
-        private boolean insideActiveWs(String path) {
-            if (activeSnapId.isEmpty() || activeSnapWs.isEmpty() || path == null)
-                return false;
+        public String snapshotEnd(String ws, String id, String owner) {
+            activeSnap.clearIf(ws, id, owner);
+            return "OK";
+        }
+        private boolean insideActiveWs(Snapshot.Active a, String path) {
+            if (a.isEmpty() || path == null) return false;
             try {
-                String ws = new File(activeSnapWs).getCanonicalPath();
+                String ws = new File(a.ws).getCanonicalPath();
                 String p = new File(path).getCanonicalPath();
                 return p.equals(ws) || p.startsWith(ws + File.separator);
             } catch (Exception e) { return false; }
@@ -711,13 +1065,25 @@ public class MainActivity extends Activity {
         // 改文件前捕获。无 active 快照或路径在工作区外时无事可做；
         // 捕获失败必须抛错让调用方放弃修改，绝不静默继续（假可回滚）。
         private void captureChecked(String path) throws Exception {
-            if (activeSnapId.isEmpty() || activeSnapWs.isEmpty() || path == null)
-                return;
+            if (path == null) return;
+            // active 中途换人（新任务登记）时对新快照重捕一遍，不把修改
+            // 漏在新快照外；最多重捕 3 轮，仍在换人则抛错放弃修改。
+            for (int round = 0; round < 3; round++) {
+                Snapshot.Active a = activeSnap.current();
+                if (a.isEmpty()) return;
+                captureCheckedFor(a, path);
+                Snapshot.Active now = activeSnap.current();
+                if (now.gen == a.gen || now.isEmpty()) return;
+            }
+            throw new Exception("快照捕获失败，未做修改: active 快照连续切换 " + path);
+        }
+        private void captureCheckedFor(Snapshot.Active a, String path)
+                throws Exception {
             // 词法在工作区内、canonical 却在工作区外 = 经符号链接写穿：
             // 拒绝并回报，绝不静默改工作区外文件还假装可回滚。
             // 目标本身是链接时 canonical 指向目标，也按写穿拒绝（改链接本身请用 fileOp）。
             try {
-                String wsLex = new File(activeSnapWs).getAbsoluteFile()
+                String wsLex = new File(a.ws).getAbsoluteFile()
                         .toPath().normalize().toString();
                 String pLex = new File(path).getAbsoluteFile()
                         .toPath().normalize().toString();
@@ -728,11 +1094,10 @@ public class MainActivity extends Activity {
                                 new File(path).toPath())) {
                     // 目标本身是链接：捕获链接本身，调用方一律原子替换/删除链接、
                     // 不跟随写穿目标，回滚可恢复链接。
-                    Snapshot.captureBefore(new File(activeSnapWs),
-                            activeSnapId, new File(path));
+                    Snapshot.captureBefore(new File(a.ws), a.id, new File(path));
                     return;
                 }
-                if (lexInside && !insideActiveWs(path)) {
+                if (lexInside && !insideActiveWs(a, path)) {
                     throw new Exception("路径经符号链接指向工作区外，拒绝修改"
                             + "（写穿内容不在快照内）: " + path);
                 }
@@ -742,10 +1107,9 @@ public class MainActivity extends Activity {
                 throw new Exception("快照捕获失败，未做修改: " + path
                         + "（" + e.getMessage() + "）");
             }
-            if (!insideActiveWs(path)) return;
+            if (!insideActiveWs(a, path)) return;
             try {
-                Snapshot.captureBefore(new File(activeSnapWs),
-                        activeSnapId, new File(path));
+                Snapshot.captureBefore(new File(a.ws), a.id, new File(path));
             } catch (Exception e) {
                 throw new Exception("快照捕获失败，未做修改: " + path
                         + "（" + e.getMessage() + "）");
@@ -760,19 +1124,31 @@ public class MainActivity extends Activity {
         // 回滚时按 added 删除。捕获失败抛错，命令不执行。
         // 返回给用户看的说明（无 active 快照/已捕获过返回 null）。
         private String captureWorkspaceForShell() throws Exception {
-            if (activeSnapId.isEmpty() || activeSnapWs.isEmpty()) return null;
-            if (activeSnapId.equals(shellCapturedSnapId)) return null;
-            File ws = new File(activeSnapWs);
+            // active 中途换人则对新快照重捕；捕获的是旧快照时命令不得
+            // 在新快照未捕获的情况下执行。
+            for (int round = 0; round < 3; round++) {
+                String note = captureWorkspaceForShellOnce();
+                Snapshot.Active now = activeSnap.current();
+                if (now.isEmpty() || activeSnap.isShellCaptured(now.gen))
+                    return note;
+            }
+            throw new Exception("快照捕获失败，shell 命令未执行: active 快照连续切换");
+        }
+        private String captureWorkspaceForShellOnce() throws Exception {
+            Snapshot.Active a = activeSnap.current();
+            if (a.isEmpty()) return null;
+            if (activeSnap.isShellCaptured(a.gen)) return null;
+            File ws = new File(a.ws);
             try {
-                Snapshot.captureBefore(ws, activeSnapId, ws);
+                Snapshot.captureBefore(ws, a.id, ws);
             } catch (Exception e) {
                 throw new Exception("快照捕获失败，shell 命令未执行: "
                         + e.getMessage());
             }
-            shellCapturedSnapId = activeSnapId;
+            if (!activeSnap.markShellCaptured(a.gen)) return null;
             int unrecoverable = 0, links = 0;
             try {
-                File cap = new File(ws, ".snapshots/" + activeSnapId + "/captured.txt");
+                File cap = new File(ws, ".snapshots/" + a.id + "/captured.txt");
                 if (cap.isFile()) {
                     String t = new String(java.nio.file.Files.readAllBytes(
                             cap.toPath()), "UTF-8");
@@ -846,21 +1222,19 @@ public class MainActivity extends Activity {
         }
 
         /**
-         * 终结一个调用并回调（只回调一次）：状态转移在 callLock 内完成，
-         * 谁先转移谁回调，另一方（取消/任务完成）看到条目已删直接放弃。
+         * 终结一个调用并回调（只回调一次）：状态认领在 CallGate 锁内完成，
+         * 谁先认领谁回调，另一方（取消/任务完成）看到条目已删直接放弃。
          * 所有登记集合随终结一并清理，不泄漏。
          */
         private boolean finishCall(String id, String result) {
-            synchronized (callLock) {
-                if (callStates.remove(id) == null) return false;
-                asyncTasks.remove(id);
-                callKinds.remove(id);
-                cancelledCallIds.remove(id);
-            }
+            if (!callGate.claimFinish(id)) return false;
+            emitBridgeCallback(id, result);
+            return true;
+        }
+        private void emitBridgeCallback(String id, String result) {
             jsCallback("window.__bridgeCallback && window.__bridgeCallback("
                     + JSONObject.quote(id) + ","
                     + JSONObject.quote(result == null ? "" : result) + ")");
-            return true;
         }
 
         @JavascriptInterface
@@ -876,11 +1250,8 @@ public class MainActivity extends Activity {
             java.util.concurrent.FutureTask<Void> ft =
                     new java.util.concurrent.FutureTask<Void>(new Runnable() {
                 public void run() {
-                    synchronized (callLock) {
-                        // 排队时已被取消终结：不再执行、不再回调
-                        if (!"QUEUED".equals(callStates.get(id))) return;
-                        callStates.put(id, "RUNNING");
-                    }
+                    // 排队时已被取消认领终结：tryStart 失败，不执行、不回调（不复活）
+                    if (!callGate.tryStart(id)) return;
                     currentCallId.set(id);
                     currentCallKind.set(k);
                     String result;
@@ -902,22 +1273,18 @@ public class MainActivity extends Activity {
                         currentCallKind.remove();
                         Thread.interrupted(); // 清中断标志，不污染线程池下一任务
                     }
+                    if (unconfirmedCallIds.remove(id) != null)
+                        result = (result == null ? "" : result)
+                                + "\n[[UNCONFIRMED_STOP]] 未确认停止：进程树终止未确认"
+                                + "（可能仍有子进程），确认终止前不会开始下一任务";
                     finishCall(id, result);
                 }
             }, null);
-            synchronized (callLock) {
-                if (callStates.containsKey(id)) {
-                    // id 必须唯一（JS 以 seq+时间戳生成）；重复 id 拒绝第二个，
-                    // 不覆盖第一个的登记导致回调串话/泄漏。
-                    jsCallback("window.__bridgeCallback && window.__bridgeCallback("
-                            + JSONObject.quote(id) + ","
-                            + JSONObject.quote("ERROR: 重复的调用 id，已拒绝: " + id)
-                            + ")");
-                    return;
-                }
-                callStates.put(id, "QUEUED");
-                asyncTasks.put(id, ft);
-                callKinds.put(id, k);
+            if (!callGate.register(id, k, ft)) {
+                // id 必须唯一（JS 以 seq+时间戳生成）；重复 id 拒绝第二个，
+                // 不覆盖第一个的登记导致回调串话/泄漏。
+                emitBridgeCallback(id, "ERROR: 重复的调用 id，已拒绝: " + id);
+                return;
             }
             try {
                 executor.execute(ft);
@@ -929,25 +1296,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void cancelCall(String id) {
             if (id == null) return;
-            Future<?> f;
-            boolean queued;
-            synchronized (callLock) {
-                String state = callStates.get(id);
-                if (state == null) return; // 已完成/不存在：不留取消标记泄漏
-                queued = "QUEUED".equals(state);
-                cancelledCallIds.put(id, Boolean.TRUE);
-                f = asyncTasks.get(id);
-            }
+            // 锁内复查状态并决胜：QUEUED 时原子认领终结（删状态），
+            // Runnable 之后 tryStart 必失败，排队窗口取消后任务不得复活；
+            // RUNNING 时只标记 cancelled，由 Runnable 自己终结回调。
+            CallGate.CancelResult cr = callGate.cancel(id);
+            if (cr.outcome == CallGate.CANCEL_NOT_FOUND) return;
             Process proc = runningProcs.get(id);
             if (proc != null) killProcessTree(proc);
-            if (f != null) f.cancel(true);
-            if (queued) {
-                // 还在排队：FutureTask 已取消、Runnable 不会执行（即使刚被
-                // 线程取走，run() 开头状态检查也会放弃），在这里终结回调。
-                finishCall(id, "ERROR: 已取消");
+            if (cr.future != null) cr.future.cancel(true);
+            if (cr.outcome == CallGate.CANCEL_QUEUED_CLAIMED) {
+                // 已在锁内认领终结：杀/取消 Future 后再回调，JS 收到回调
+                // 开始下一任务时旧任务保证不会再执行。
+                emitBridgeCallback(id, "ERROR: 已取消");
             }
             // 正在跑：中断+杀进程后由 Runnable 自己终结回调（只回一次），
-            // 已输出/部分落盘由工具在结果里如实报告。
+            // 已输出/部分落盘由工具在结果里如实报告；进程树未确认终止时
+            // 结果带 [[UNCONFIRMED_STOP]] 标记，JS 闸门不启动下一任务。
         }
 
         // 只取消 Agent 工具调用，不碰界面/终端调用
@@ -955,21 +1319,12 @@ public class MainActivity extends Activity {
         public void cancelAgentCalls() { cancelCallsByKind("agent"); }
         @JavascriptInterface
         public void cancelCallsByKind(String kind) {
-            java.util.List<String> ids = new ArrayList<String>();
-            synchronized (callLock) {
-                for (java.util.Map.Entry<String, String> e : callKinds.entrySet())
-                    if (e.getValue().equals(kind)) ids.add(e.getKey());
-            }
-            for (String id : ids) cancelCall(id);
+            for (String id : callGate.idsByKind(kind)) cancelCall(id);
         }
 
         void shutdown() {
             try { stopLogTail(); } catch (Exception ignored) {}
-            java.util.List<String> ids;
-            synchronized (callLock) {
-                ids = new ArrayList<String>(callStates.keySet());
-            }
-            for (String id : ids) cancelCall(id);
+            for (String id : callGate.allIds()) cancelCall(id);
             for (HttpURLConnection c : httpConns.values()) {
                 try { c.disconnect(); } catch (Exception ignored) {}
             }
@@ -982,7 +1337,13 @@ public class MainActivity extends Activity {
         private String dispatch(String m, JSONArray a) throws Exception {
             checkInterrupted();
             if ("clearActiveSnapshot".equals(m)) { clearActiveSnapshot(); return "OK"; }
-            if ("snapshotEnd".equals(m)) return snapshotEnd(a.optString(0), a.optString(1));
+            if ("clearActiveSnapshotIf".equals(m)) {
+                clearActiveSnapshotIf(a.optString(0), a.optString(1), a.optString(2));
+                return "OK";
+            }
+            if ("snapshotEnd".equals(m))
+                return snapshotEnd(a.optString(0), a.optString(1), a.optString(2));
+            if ("killConfirmStatus".equals(m)) return killConfirmStatus();
             if ("runShell".equals(m)) return runShell(a.optString(0), a.optBoolean(1));
             if ("runShellTimeout".equals(m))
                 return runShellTimeout(a.optString(0), a.optBoolean(1), a.optInt(2, 60));
@@ -1015,7 +1376,7 @@ public class MainActivity extends Activity {
             if ("replaceIcon".equals(m)) return replaceIcon(a.optString(0), a.optString(1));
             if ("installApk".equals(m)) return installApk(a.optString(0), a.optString(1), a.optBoolean(2));
             if ("launchApp".equals(m)) return launchApp(a.optString(0));
-            if ("snapshotBegin".equals(m)) return snapshotBegin(a.optString(0), a.optString(1));
+            if ("snapshotBegin".equals(m)) return snapshotBegin(a.optString(0), a.optString(1), a.optString(2));
             if ("snapshotChanges".equals(m)) return snapshotChanges(a.optString(0), a.optString(1));
             if ("snapshotRollback".equals(m)) return snapshotRollback(a.optString(0), a.optString(1), a.optString(2));
             if ("snapshotList".equals(m)) return snapshotList(a.optString(0));
@@ -1226,8 +1587,18 @@ public class MainActivity extends Activity {
                         | PackageManager.GET_SIGNATURES;
                 PackageInfo pi = pm.getPackageArchiveInfo(path, flags);
                 JSONObject o = new JSONObject();
+                JSONArray analyzeWarns = new JSONArray();
                 File f = new File(path);
                 o.put("fileSize", f.length());
+                if (pi == null) {
+                    o.put("degraded", true);
+                    analyzeWarns.put("降级报告：PackageManager 未能解析该 APK，"
+                            + "包名/版本/权限/组件/证书/split 未分析（未统计），"
+                            + "只有 zip 文件统计，不要当完整报告");
+                    o.put("splits", new JSONArray());
+                    o.put("splitsSource", "unknown");
+                    o.put("manifestSplit", manifestIndicatesSplit(f));
+                }
                 if (pi != null) {
                     o.put("pkg", pi.packageName);
                     o.put("versionName", pi.versionName);
@@ -1398,8 +1769,17 @@ public class MainActivity extends Activity {
                         o.put("debuggable", in.debuggable);
                         o.put("allowBackup", in.allowBackup);
                         o.put("label", in.label);
+                    } else {
+                        o.put("degraded", true);
+                        analyzeWarns.put("降级报告：APK 内无 AndroidManifest.xml，"
+                                + "入口/Application/label 未分析");
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception e) {
+                    o.put("degraded", true);
+                    analyzeWarns.put("降级报告：Manifest 结构化解析失败（"
+                            + e.getMessage() + "），入口/Application/label 未分析");
+                }
+                if (analyzeWarns.length() > 0) o.put("warnings", analyzeWarns);
                 zip.close();
                 o.put("packerEvidence", packerEvidence);
                 o.put("entries", total);
@@ -1443,11 +1823,20 @@ public class MainActivity extends Activity {
                 File root = new File(ws);
                 if (!root.isDirectory()) return "{\"error\":\"工作区不存在\"}";
                 JSONObject o = new JSONObject();
+                JSONArray wsWarns = new JSONArray();
                 String mi = manifestInfo(ws);
                 if (!mi.startsWith("ERROR")) {
                     JSONObject m = new JSONObject(mi);
                     Iterator<String> ks = m.keys();
                     while (ks.hasNext()) { String k = ks.next(); o.put(k, m.get(k)); }
+                    JSONArray mw = m.optJSONArray("warnings");
+                    if (mw != null) for (int i = 0; i < mw.length(); i++)
+                        wsWarns.put(mw.optString(i));
+                } else {
+                    o.put("degraded", true);
+                    wsWarns.put("降级报告：Manifest 未分析成功（"
+                            + mi.replaceFirst("^ERROR:\\s*", "")
+                            + "），包名/版本/权限/组件未统计（未分析），不要当完整报告");
                 }
                 int dex = 0, so = 0, assets = 0, res = 0, total = 0;
                 long uncompressed = 0;
@@ -1496,9 +1885,10 @@ public class MainActivity extends Activity {
                 File[] sfs = splitsDir.listFiles();
                 if (sfs != null) for (File f : sfs) if (f.isDirectory()) sp.put(f.getName());
                 o.put("splits", sp); o.put("splitsSource", sp.length() > 0 ? "workspace" : "none");
-                JSONArray warns = new JSONArray();
-                warns.put("报告由当前工作区文件重新分析（Manifest/dex/so/assets/res/框架/加固）；证书与已安装 splits 不在此列");
-                o.put("warnings", warns);
+                o.put("manifestSplit",
+                        manifestIndicatesSplit(new File(root, "AndroidManifest.xml")));
+                wsWarns.put("报告由当前工作区文件重新分析（Manifest/dex/so/assets/res/框架/加固）；证书与已安装 splits 不在此列");
+                o.put("warnings", wsWarns);
                 return o.toString();
             } catch (InterruptedException e) { return "ERROR: 已取消"; }
             catch (Exception e) {
@@ -1523,8 +1913,30 @@ public class MainActivity extends Activity {
             return openWorkspaceInternal(apkPath, pkg, true);
         }
 
+        /**
+         * 解包串行化：同一工作区同时只解一个包。快速切换 APK 时 JS 取消旧
+         * 解包，新解包在锁上可中断等待，旧解包确认退出（不再落盘）后新解包
+         * 才进，最终工作区与最后选择一致；等待中被取消则不解包直接返回。
+         */
         private String openWorkspaceInternal(String apkPath, String pkg,
                                              boolean force) {
+            String safePkg = pkg == null ? ""
+                    : pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
+            if (safePkg.isEmpty() || safePkg.contains(".."))
+                return "ERROR: 包名不合法";
+            File dir = new File(workspaceRoot(), safePkg);
+            java.util.concurrent.locks.ReentrantLock lock =
+                    wsLockFor(dir.getAbsolutePath());
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区解包锁时取消，未解包）";
+            }
+            try { return openWorkspaceLocked(apkPath, pkg, force); }
+            finally { lock.unlock(); }
+        }
+        private String openWorkspaceLocked(String apkPath, String pkg,
+                                           boolean force) {
             try {
                 String safePkg = pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
                 if (safePkg.isEmpty() || safePkg.contains(".."))
@@ -1688,6 +2100,23 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String openWorkspaceSplits(String apkPath, String pkg,
                                           String splitsJson, boolean force) {
+            // 主包+split 全程同一把工作区锁，旧解包不与新解包交叉落盘
+            String safePkg = pkg == null ? ""
+                    : pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
+            if (safePkg.isEmpty() || safePkg.contains(".."))
+                return "ERROR: 包名不合法";
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(
+                    new File(workspaceRoot(), safePkg).getAbsolutePath());
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区解包锁时取消，未解包）";
+            }
+            try { return openWorkspaceSplitsLocked(apkPath, pkg, splitsJson, force); }
+            finally { lock.unlock(); }
+        }
+        private String openWorkspaceSplitsLocked(String apkPath, String pkg,
+                                          String splitsJson, boolean force) {
             String r = openWorkspaceInternal(apkPath, pkg, force);
             if (r.startsWith("ERROR") || r.startsWith("STALE")) return r;
             try {
@@ -1736,6 +2165,21 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String reopenMerge(String apkPath, String pkg) {
+            String safePkg0 = pkg == null ? ""
+                    : pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
+            if (safePkg0.isEmpty() || safePkg0.contains(".."))
+                return "ERROR: 包名不合法";
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(
+                    new File(workspaceRoot(), safePkg0).getAbsolutePath());
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区解包锁时取消，未合并）";
+            }
+            try { return reopenMergeLocked(apkPath, pkg); }
+            finally { lock.unlock(); }
+        }
+        private String reopenMergeLocked(String apkPath, String pkg) {
             File tmp = null;
             int updated = 0, kept = 0, removed = 0, keptDeleted = 0;
             int userDeleted = 0, userCreatedKept = 0, conflicts = 0;
@@ -2173,7 +2617,7 @@ public class MainActivity extends Activity {
                 lock.lockInterruptibly();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return "ERROR: 打包已取消（等待同工作区打包锁时取消，未做修改）";
+                return Verify.failed("打包已取消（等待同工作区打包锁时取消，未做修改）");
             }
             try {
                 return packInternalLocked(wsPath, outputName, newName, newCode,
@@ -2197,18 +2641,18 @@ public class MainActivity extends Activity {
             try {
                 checkInterrupted();
                 File ws = new File(wsPath == null ? "" : wsPath);
-                if (!ws.isDirectory()) return "ERROR: 打包失败[工作区] 工作区不存在，先打开工作区";
+                if (!ws.isDirectory()) return Verify.failed("打包失败[工作区] 工作区不存在，先打开工作区");
                 String vn = newName == null ? "" : newName.trim();
-                if (newCode < 0) return "ERROR: 打包失败[版本号] versionCode 不能为负数";
+                if (newCode < 0) return Verify.failed("打包失败[版本号] versionCode 不能为负数");
                 if (isRefString(vn))
-                    return "ERROR: 打包失败[版本号] versionName 不能是资源引用 " + vn;
+                    return Verify.failed("打包失败[版本号] versionName 不能是资源引用 " + vn);
                 // packVersion/打包统一格式校验：字母数字开头，只含 . _ + -
                 if (!vn.isEmpty() && !vn.matches(
                         "[0-9A-Za-z][0-9A-Za-z._+-]*"))
-                    return "ERROR: 打包失败[版本号] versionName 格式不合法: " + vn
-                            + "（只能字母数字开头，含 . _ + -，不能有空格/斜杠）";
+                    return Verify.failed("打包失败[版本号] versionName 格式不合法: " + vn
+                            + "（只能字母数字开头，含 . _ + -，不能有空格/斜杠）");
                 String pre = Packer.precheck(ws);
-                if (!"OK".equals(pre)) return "ERROR: 打包失败[" + stage + "] " + pre;
+                if (!"OK".equals(pre)) return Verify.failed("打包失败[" + stage + "] " + pre);
                 if (!vn.isEmpty() || newCode > 0) {
                     stage = "改版本号";
                     manifest = new File(ws, "AndroidManifest.xml");
@@ -2216,9 +2660,9 @@ public class MainActivity extends Activity {
                     Axml.Info cur = Axml.parse(manifestBackup);
                     if (newCode > 0 && cur.versionCode > 0
                             && newCode < cur.versionCode)
-                        return "ERROR: 打包失败[版本号] versionCode 不能倒退：当前 "
+                        return Verify.failed("打包失败[版本号] versionCode 不能倒退：当前 "
                                 + cur.versionCode + "，传了 " + newCode
-                                + "，未做任何修改";
+                                + "，未做任何修改");
                     Axml.Edit ed = new Axml.Edit();
                     if (!vn.isEmpty() && !vn.equals(cur.versionName)) ed.versionName = vn;
                     if (newCode > 0 && newCode != cur.versionCode)
@@ -2273,20 +2717,113 @@ public class MainActivity extends Activity {
                     unsignedNote = "\n警告：未签名临时包删除失败: "
                             + unsigned.getAbsolutePath();
                 unsigned = null;
-                return "OK 打包完成\n产物路径: " + signed.getAbsolutePath()
+                // 第4步产物验证：系统解析比对 + 签名校验 + zip 对齐复检
+                // + 产物内 Manifest 复读。任一不一致报 failed（产物保留
+                // 供排查、不要安装），不报打包成功；有未检项降 unverified。
+                stage = "产物验证";
+                java.util.List<String> checks = new ArrayList<String>();
+                java.util.List<String> warns = new ArrayList<String>();
+                for (String line : manifestWarnings.toString().split("\n")) {
+                    String w = line.replaceFirst("^警告: ", "").trim();
+                    if (!w.isEmpty()) warns.add(w);
+                }
+                if (!unsignedNote.isEmpty())
+                    warns.add(unsignedNote.replaceFirst("^\n警告：", ""));
+                if (splitLeft)
+                    warns.add("这是单 base 包，split 资源/lib 在 _splits/ 未打入；需要完整包先合并 split。");
+                if (manifestSplit && splitLeft)
+                    warns.add("Manifest 声明了 split 依赖，单 base 包安装可能报 INSTALL_FAILED_MISSING_SPLIT（缺少 split 分包）。");
+                java.util.List<String> problems = new ArrayList<String>();
+                java.util.List<String> unchecked = new ArrayList<String>();
+                try {
+                    Axml.Info expected = Axml.parse(java.nio.file.Files
+                            .readAllBytes(new File(ws,
+                                    "AndroidManifest.xml").toPath()));
+                    // 产物内 Manifest 复读（逻辑层，桌面同逻辑可测）
+                    ZipFile zf = new ZipFile(signed);
+                    try {
+                        ZipEntry mfEntry = zf.getEntry("AndroidManifest.xml");
+                        if (mfEntry == null) {
+                            problems.add("产物内缺 AndroidManifest.xml");
+                        } else {
+                            java.io.InputStream min =
+                                    zf.getInputStream(mfEntry);
+                            java.io.ByteArrayOutputStream mb =
+                                    new java.io.ByteArrayOutputStream();
+                            byte[] buf = new byte[65536]; int n;
+                            while ((n = min.read(buf)) > 0)
+                                mb.write(buf, 0, n);
+                            min.close();
+                            Axml.Info inApk = Axml.parse(mb.toByteArray());
+                            Verify.SystemManifest asSys =
+                                    new Verify.SystemManifest();
+                            asSys.pkg = inApk.pkg;
+                            asSys.versionName = inApk.versionName;
+                            asSys.versionCode =
+                                    Verify.effectiveVersionCode(inApk);
+                            asSys.label = inApk.label;
+                            asSys.permissions.addAll(inApk.permissions);
+                            for (Axml.Comp c : inApk.components)
+                                if (c.exported != null)
+                                    asSys.exported.put(Verify
+                                            .fullComponentName(inApk.pkg,
+                                                    c.name), c.exported);
+                            java.util.List<String> mp = Verify
+                                    .systemManifestProblems(asSys, expected,
+                                            null);
+                            problems.addAll(mp);
+                            if (mp.isEmpty())
+                                checks.add("产物内 AndroidManifest.xml 复读解析与工作区一致（包名/versionName/versionCode/应用名/权限/exported）");
+                        }
+                    } finally { zf.close(); }
+                    // 系统解析产物比对（真机 getPackageArchiveInfo）
+                    Verify.SystemManifest sys = systemManifestOf(signed);
+                    if (sys == null) {
+                        problems.add("系统 getPackageArchiveInfo 解析产物失败，产物可能装不上");
+                    } else {
+                        java.util.List<String> sp = Verify
+                                .systemManifestProblems(sys, expected, null);
+                        problems.addAll(sp);
+                        if (sp.isEmpty())
+                            checks.add("系统 getPackageArchiveInfo 解析一致（包名/versionName/versionCode/应用名/权限/exported"
+                                    + (expected.labelIsRef
+                                        ? "；应用名为资源引用，系统解析名=" + sys.label
+                                        : "")
+                                    + (expected.versionNameIsRef
+                                        ? "；versionName 为资源引用，系统解析值=" + sys.versionName
+                                        : "") + "）");
+                    }
+                } catch (Exception ve) {
+                    problems.add("产物 Manifest/系统解析验证异常：" + ve.getMessage());
+                }
+                java.util.List<String> sigProblems = Verify
+                        .signatureProblems(signed, signResult.certSha256);
+                problems.addAll(sigProblems);
+                if (sigProblems.isEmpty())
+                    checks.add("签名校验通过（ApkVerifier，证书指纹与签名时一致）");
+                Verify.Alignment al = Verify.zipAlignment(signed);
+                problems.addAll(al.problems);
+                unchecked.addAll(al.unchecked);
+                if (al.problems.isEmpty())
+                    checks.add("zip 对齐复检通过（.so " + al.checkedSo
+                            + " 个 4096 页对齐、resources.arsc "
+                            + al.checkedArsc + " 个 4 字节对齐）");
+                String packMsg = "打包完成\n产物路径: " + signed.getAbsolutePath()
                         + "\n大小: " + size + " 字节"
                         + "\n签名别名: " + signResult.alias
                         + "\n证书 SHA-256 指纹: " + signResult.certSha256
                         + (signResult.certSubject == null ? ""
                             : "\n证书主题: " + signResult.certSubject)
                         + (ksPath != null && !ksPath.trim().isEmpty()
-                            ? "\n已用自定义 keystore 签名。" : "\n测试签名与原版不同，安装前先卸载原版。")
-                        + manifestWarnings
-                        + unsignedNote
-                        + (splitLeft ? "\n注意：这是单 base 包，split 资源/lib 在 _splits/ 未打入；需要完整包先合并 split。" : "")
-                        + (manifestSplit && splitLeft
-                            ? "\n注意：Manifest 声明了 split 依赖，单 base 包安装可能报 INSTALL_FAILED_MISSING_SPLIT（缺少 split 分包）。"
-                            : "");
+                            ? "\n已用自定义 keystore 签名。" : "\n测试签名与原版不同，安装前先卸载原版。");
+                String packStatus = Verify.packStatus(problems, unchecked);
+                checks.addAll(problems);
+                checks.addAll(unchecked);
+                if (Verify.FAILED.equals(packStatus))
+                    return Verify.result(packStatus,
+                            "打包产物验证失败，不要安装（产物保留供排查）\n"
+                                    + packMsg, checks, warns);
+                return Verify.result(packStatus, packMsg, checks, warns);
             } catch (Exception e) {
                 // 失败：恢复工作区 Manifest、删残产物；恢复/删除失败如实报告，
                 // 不假装已恢复。
@@ -2313,11 +2850,11 @@ public class MainActivity extends Activity {
                             + unsigned.getAbsolutePath() + "）";
                 if (e instanceof InterruptedException
                         || isCancelledCall())
-                    return "ERROR: 打包已取消" + restoreNote + cleanupNote;
+                    return Verify.failed("打包已取消" + restoreNote + cleanupNote);
                 String m = e.getMessage();
-                return "ERROR: 打包失败[" + stage + "] "
+                return Verify.failed("打包失败[" + stage + "] "
                         + (m == null ? e.getClass().getSimpleName() : m)
-                        + restoreNote + cleanupNote;
+                        + restoreNote + cleanupNote);
             }
         }
 
@@ -2325,7 +2862,7 @@ public class MainActivity extends Activity {
         public String packVersion(String wsPath, String oldName,
                                   String newName, int newCode) {
             if ((newName == null || newName.trim().isEmpty()) && newCode <= 0)
-                return "ERROR: 填新 versionName 或 versionCode";
+                return Verify.failed("填新 versionName 或 versionCode");
             // 旧入口与 packApk/packApkEx 统一：产物都在工作区 out/
             return packInternal(wsPath, "", newName, newCode, "", "", "", "", false);
         }
@@ -2458,6 +2995,8 @@ public class MainActivity extends Activity {
                 JSONArray hits=new JSONArray();
                 JSONArray errors=new JSONArray();
                 int total=0, searched=0;
+                int definedHits=0, referencedHits=0, skippedTypes=0;
+                String scope="";
                 final int HIT_CAP=300;
                 try{
                     for(String dexName:dexNames){
@@ -2484,6 +3023,10 @@ public class MainActivity extends Activity {
                                     data,keyword.trim(),dexMode,Math.max(1,remaining));
                             searched++;
                             total+=r.total;
+                            definedHits+=r.classDefinedHits;
+                            referencedHits+=r.classReferencedHits;
+                            skippedTypes+=r.skippedMalformedTypes;
+                            if(!r.scope.isEmpty())scope=r.scope;
                             for(String h:r.hits){
                                 if(hits.length()>=HIT_CAP)break;
                                 String shown=h.length()>500
@@ -2502,6 +3045,10 @@ public class MainActivity extends Activity {
                 o.put("truncated",total>hits.length());
                 o.put("dexCount",dexNames.size());o.put("searchedDex",searched);
                 o.put("errors",errors);
+                o.put("classDefinedHits",definedHits);
+                o.put("classReferencedHits",referencedHits);
+                o.put("skippedMalformedTypes",skippedTypes);
+                o.put("scope",scope);
                 if(searched==0&&errors.length()>0)
                     return "ERROR: 全部 dex 搜索失败: "+errors.optString(0);
                 return o.toString();
@@ -2768,16 +3315,16 @@ public class MainActivity extends Activity {
                     body.append("\n[stderr]\n").append(r.err);
                 StringBuilder footer = new StringBuilder();
                 if (r.cancelled)
-                    footer.append("\n[已停止：以上为已输出部分，进程树")
-                            .append(r.killedConfirmed
-                                    ? "已确认终止" : "终止未确认（可能仍有子进程）")
-                            .append("]");
+                    footer.append(r.killedConfirmed
+                            ? "\n[已停止：以上为已输出部分，进程树已确认终止]"
+                            : "\n[未确认停止：以上为已输出部分，进程树终止未确认"
+                              + "（可能仍有子进程），确认终止前不会开始下一任务]");
                 if (r.timeout)
-                    footer.append("\n[超时 ").append(s)
-                            .append(" 秒已终止，以上为已输出部分，进程树")
+                    footer.append("\n[超时 ").append(s).append(" 秒，")
                             .append(r.killedConfirmed
-                                    ? "已确认终止" : "终止未确认（可能仍有子进程）")
-                            .append("]");
+                                    ? "进程树已确认终止，以上为已输出部分]"
+                                    : "未确认停止：进程树终止未确认（可能仍有子进程），"
+                                      + "以上为已输出部分，确认终止前不会开始下一任务]");
                 if (r.truncated)
                     footer.append("\n[输出过长，保存部分已截断]");
                 footer.append("\n[exit=").append(r.exit).append("]");
@@ -2930,6 +3477,91 @@ public class MainActivity extends Activity {
 
         private File wsManifest(String ws) { return new File(ws, "AndroidManifest.xml"); }
 
+        /**
+         * 真机系统解析：getPackageArchiveInfo 填 Verify.SystemManifest
+         * （包名/versionName/versionCode/应用名/权限/各组件 exported）。
+         * 解析不了返回 null，调用方按档位明示（打包=失败，改 Manifest=
+         * 未验证），不拿自家 Axml 解析冒充系统解析。桌面无此路径，
+         * 比对逻辑在 Verify.systemManifestProblems 桌面可测。
+         */
+        private Verify.SystemManifest systemManifestOf(File apk) {
+            try {
+                PackageManager pm = getPackageManager();
+                int flags = PackageManager.GET_PERMISSIONS
+                        | PackageManager.GET_ACTIVITIES
+                        | PackageManager.GET_SERVICES
+                        | PackageManager.GET_RECEIVERS
+                        | PackageManager.GET_PROVIDERS;
+                PackageInfo pi = pm.getPackageArchiveInfo(
+                        apk.getAbsolutePath(), flags);
+                if (pi == null || pi.packageName == null) return null;
+                Verify.SystemManifest sys = new Verify.SystemManifest();
+                sys.pkg = pi.packageName;
+                sys.versionName = pi.versionName;
+                sys.versionCode = android.os.Build.VERSION.SDK_INT >= 28
+                        ? pi.getLongVersionCode() : pi.versionCode;
+                if (pi.applicationInfo != null) {
+                    // archive 解析的 label 需 sourceDir 指向产物才能解资源
+                    pi.applicationInfo.sourceDir = apk.getAbsolutePath();
+                    pi.applicationInfo.publicSourceDir = apk.getAbsolutePath();
+                    CharSequence lb = pi.applicationInfo.loadLabel(pm);
+                    sys.label = lb == null ? null : lb.toString();
+                }
+                if (pi.requestedPermissions != null)
+                    for (String p : pi.requestedPermissions)
+                        sys.permissions.add(p);
+                if (pi.activities != null)
+                    for (android.content.pm.ActivityInfo a : pi.activities)
+                        sys.exported.put(a.name, Boolean.valueOf(a.exported));
+                if (pi.services != null)
+                    for (android.content.pm.ServiceInfo s : pi.services)
+                        sys.exported.put(s.name, Boolean.valueOf(s.exported));
+                if (pi.receivers != null)
+                    for (android.content.pm.ActivityInfo a : pi.receivers)
+                        sys.exported.put(a.name, Boolean.valueOf(a.exported));
+                if (pi.providers != null)
+                    for (android.content.pm.ProviderInfo p : pi.providers)
+                        sys.exported.put(p.name, Boolean.valueOf(p.exported));
+                return sys;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /**
+         * 改 Manifest 后、落盘前的系统解析试探：把编辑后 Manifest
+         * （+工作区 resources.arsc 供 label 解资源）打成临时 zip 交系统
+         * 解析。系统解析不了（临时包不完整等）返回 null，调用方降
+         * unverified 明示，不假装系统验过；解析出但与目标不一致由
+         * 调用方报 failed 且不落盘。
+         */
+        private Verify.SystemManifest systemParseManifestBytes(
+                String ws, byte[] manifestBytes) {
+            File tmp = null;
+            try {
+                tmp = File.createTempFile("mfverify", ".apk", getCacheDir());
+                java.util.zip.ZipOutputStream zos =
+                        new java.util.zip.ZipOutputStream(
+                                new FileOutputStream(tmp));
+                try {
+                    zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+                    zos.write(manifestBytes);
+                    zos.closeEntry();
+                    File arsc = new File(ws, "resources.arsc");
+                    if (arsc.isFile()) {
+                        zos.putNextEntry(new ZipEntry("resources.arsc"));
+                        java.nio.file.Files.copy(arsc.toPath(), zos);
+                        zos.closeEntry();
+                    }
+                } finally { zos.close(); }
+                return systemManifestOf(tmp);
+            } catch (Exception e) {
+                return null;
+            } finally {
+                if (tmp != null) tmp.delete();
+            }
+        }
+
 
         private boolean isRefString(String s) {
             return s != null && s.matches("@[0-9a-fA-F]{8}");
@@ -2983,12 +3615,12 @@ public class MainActivity extends Activity {
                 while (allKeys.hasNext()) {
                     String key = allKeys.next();
                     if (!allowed.contains(key))
-                        return "ERROR: 未知字段 " + key + "，未修改（可用字段: "
+                        return Verify.failed("未知字段 " + key + "，未修改（可用字段: "
                                 + "versionName/versionCode/versionCodeMajor/label/addPerms/"
-                                + "removePerms/exported）";
+                                + "removePerms/exported）");
                 }
                 File mf = wsManifest(ws);
-                if (!mf.isFile()) return "ERROR: 工作区无 AndroidManifest.xml";
+                if (!mf.isFile()) return Verify.failed("工作区无 AndroidManifest.xml");
                 byte[] orig = java.nio.file.Files.readAllBytes(mf.toPath());
                 Axml.Info cur = Axml.parse(orig);
                 Axml.Edit ed = new Axml.Edit();
@@ -2996,14 +3628,14 @@ public class MainActivity extends Activity {
                 if (j.has("versionName") && !j.isNull("versionName")) {
                     Object v = j.get("versionName");
                     if (!(v instanceof String))
-                        return "ERROR: versionName 必须是字符串（传了 "
-                                + v.getClass().getSimpleName() + "），未修改";
+                        return Verify.failed("versionName 必须是字符串（传了 "
+                                + v.getClass().getSimpleName() + "），未修改");
                     String vn = ((String) v).trim();
-                    if (vn.isEmpty()) return "ERROR: versionName 不能为空，未修改";
+                    if (vn.isEmpty()) return Verify.failed("versionName 不能为空，未修改");
                     if (isRefString(vn)) {
                         if (!(versionNameIsRef(cur) && vn.equals(cur.versionName)))
-                            return "ERROR: versionName 是资源引用 " + vn
-                                    + "，不能直接保存为字面值，未修改";
+                            return Verify.failed("versionName 是资源引用 " + vn
+                                    + "，不能直接保存为字面值，未修改");
                     } else if (!vn.equals(cur.versionName)) {
                         ed.versionName = vn; anyEdit = true;
                     }
@@ -3011,16 +3643,16 @@ public class MainActivity extends Activity {
                 if (j.has("versionCode") && !j.isNull("versionCode")) {
                     Object vcObj = j.get("versionCode");
                     if (!(vcObj instanceof Number))
-                        return "ERROR: versionCode 必须是整数（传了 "
-                                + vcObj.getClass().getSimpleName() + "），未修改";
+                        return Verify.failed("versionCode 必须是整数（传了 "
+                                + vcObj.getClass().getSimpleName() + "），未修改");
                     double dv = ((Number) vcObj).doubleValue();
                     long vc = ((Number) vcObj).longValue();
                     if (dv != vc)
-                        return "ERROR: versionCode 必须是整数（传了 " + vcObj
-                                + "），未修改";
+                        return Verify.failed("versionCode 必须是整数（传了 " + vcObj
+                                + "），未修改");
                     if (vc <= 0 || vc > Integer.MAX_VALUE)
-                        return "ERROR: versionCode 必须为正整数（当前传了 " + vc
-                                + "，-1 表示未声明不能保存），未修改";
+                        return Verify.failed("versionCode 必须为正整数（当前传了 " + vc
+                                + "，-1 表示未声明不能保存），未修改");
                     if ((int) vc != cur.versionCode) {
                         ed.versionCode = Integer.valueOf((int) vc); anyEdit = true;
                     }
@@ -3028,13 +3660,13 @@ public class MainActivity extends Activity {
                 if (j.has("label") && !j.isNull("label")) {
                     Object v = j.get("label");
                     if (!(v instanceof String))
-                        return "ERROR: label 必须是字符串（传了 "
-                                + v.getClass().getSimpleName() + "），未修改";
+                        return Verify.failed("label 必须是字符串（传了 "
+                                + v.getClass().getSimpleName() + "），未修改");
                     String lb = (String) v;
                     if (isRefString(lb)) {
                         if (!(cur.labelIsRef && lb.equals(cur.label)))
-                            return "ERROR: label 是资源引用 " + lb
-                                    + "，不能直接保存为字面值，未修改";
+                            return Verify.failed("label 是资源引用 " + lb
+                                    + "，不能直接保存为字面值，未修改");
                     } else if (!lb.equals(cur.label)) {
                         ed.label = lb; anyEdit = true;
                     }
@@ -3043,15 +3675,15 @@ public class MainActivity extends Activity {
                     if (!j.has(field) || j.isNull(field)) continue;
                     Object v = j.get(field);
                     if (!(v instanceof JSONArray))
-                        return "ERROR: " + field + " 必须是字符串数组（传了 "
-                                + v.getClass().getSimpleName() + "），未修改";
+                        return Verify.failed("" + field + " 必须是字符串数组（传了 "
+                                + v.getClass().getSimpleName() + "），未修改");
                     JSONArray arr = (JSONArray) v;
                     java.util.List<String> list = new ArrayList<String>();
                     for (int i = 0; i < arr.length(); i++) {
                         Object e = arr.get(i);
                         if (!(e instanceof String) || ((String) e).trim().isEmpty())
-                            return "ERROR: " + field + "[" + i
-                                    + "] 必须是非空字符串，未修改";
+                            return Verify.failed("" + field + "[" + i
+                                    + "] 必须是非空字符串，未修改");
                         String perm = ((String) e).trim();
                         boolean relevant = "addPerms".equals(field)
                                 ? !cur.permissions.contains(perm)
@@ -3066,8 +3698,8 @@ public class MainActivity extends Activity {
                 if (j.has("exported") && !j.isNull("exported")) {
                     Object v = j.get("exported");
                     if (!(v instanceof JSONObject))
-                        return "ERROR: exported 必须是对象 {组件名:true/false}（传了 "
-                                + v.getClass().getSimpleName() + "），未修改";
+                        return Verify.failed("exported 必须是对象 {组件名:true/false}（传了 "
+                                + v.getClass().getSimpleName() + "），未修改");
                     JSONObject exp = (JSONObject) v;
                     if (exp.length() > 0) {
                         ed.exported = new java.util.HashMap<String, Boolean>();
@@ -3075,12 +3707,12 @@ public class MainActivity extends Activity {
                         while (ks.hasNext()) {
                             String k = ks.next();
                             if (k.trim().isEmpty())
-                                return "ERROR: exported 组件名不能为空，未修改";
+                                return Verify.failed("exported 组件名不能为空，未修改");
                             Object ev = exp.get(k);
                             if (!(ev instanceof Boolean))
-                                return "ERROR: exported." + k
+                                return Verify.failed("exported." + k
                                         + " 必须是布尔 true/false（传了 "
-                                        + ev + "），未修改";
+                                        + ev + "），未修改");
                             ed.exported.put(k, (Boolean) ev);
                         }
                         anyEdit = true;
@@ -3089,25 +3721,63 @@ public class MainActivity extends Activity {
                 if (j.has("versionCodeMajor") && !j.isNull("versionCodeMajor")) {
                     Object v = j.get("versionCodeMajor");
                     if (!(v instanceof Number) || ((Number) v).doubleValue() != ((Number) v).longValue())
-                        return "ERROR: versionCodeMajor 必须是整数，未修改";
+                        return Verify.failed("versionCodeMajor 必须是整数，未修改");
                     long major = ((Number) v).longValue();
                     try { Axml.checkVersionCodeMajor(major); }
-                    catch (IllegalArgumentException e) { return "ERROR: " + e.getMessage() + "，未修改"; }
+                    catch (IllegalArgumentException e) { return Verify.failed("" + e.getMessage() + "，未修改"); }
                     if ((int) major != cur.versionCodeMajor) {
                         ed.versionCodeMajor = Integer.valueOf((int) major); anyEdit = true;
                     }
                 }
-                if (!anyEdit) return "OK 无实际变更，未写入\n" + manifestInfo(ws);
-                captureChecked(mf.getAbsolutePath());
+                if (!anyEdit)
+                    return Verify.unverified("无实际变更，未写入",
+                            Verify.list("目标值与当前 Manifest 相同，未写入、无需验证"));
                 Axml.EditResult er = Axml.editWithReport(orig, ed);
+                // 第4步：落盘前先验证编辑产物——逻辑复读比对目标值
+                // （版本名/应用名/权限/exported），再交系统解析比对；
+                // 任一不一致报 failed 且不落盘。系统解析不了（临时包
+                // 不完整）降 unverified 明示，不冒充系统验过。
+                Axml.Info edited = Axml.parse(er.data);
+                java.util.List<String> problems =
+                        Verify.manifestEditProblems(edited, ed);
+                if (!problems.isEmpty())
+                    return Verify.failed("Manifest 编辑产物与目标不一致，未落盘："
+                            + problems, problems);
+                java.util.List<String> checks =
+                        Verify.manifestEditChecks(edited, ed);
+                checks.add(0, "编辑产物复读解析比对目标值一致（逻辑层）");
+                Verify.SystemManifest sys =
+                        systemParseManifestBytes(ws, er.data);
+                boolean systemOk = false;
+                if (sys == null) {
+                    checks.add("系统 getPackageArchiveInfo 解析临时产物无结果，系统解析未验证（打包时会对完整产物再验）");
+                } else {
+                    java.util.List<String> sp = Verify
+                            .systemManifestProblems(sys, edited, ed);
+                    if (!sp.isEmpty())
+                        return Verify.failed("系统解析 Manifest 与目标不一致，未落盘："
+                                + sp, sp);
+                    systemOk = true;
+                    checks.add("系统 getPackageArchiveInfo 解析比对目标值一致（版本名/应用名/权限/exported）");
+                }
+                captureChecked(mf.getAbsolutePath());
                 writeBytesAtomic(mf, er.data);
-                StringBuilder warn = new StringBuilder();
-                for (String w : er.warnings) warn.append("\n警告: ").append(w);
-                return "OK Manifest 已修改" + warn + "\n" + manifestInfo(ws);
+                // 落盘后复读磁盘文件再比对，确认写进去的就是验过的
+                Axml.Info reread = Axml.parse(java.nio.file.Files
+                        .readAllBytes(mf.toPath()));
+                java.util.List<String> rp =
+                        Verify.manifestEditProblems(reread, ed);
+                if (!rp.isEmpty())
+                    return Verify.failed("Manifest 已落盘但复读与目标不一致："
+                            + rp + "，请用快照回滚", rp);
+                checks.add("落盘后复读磁盘 Manifest 与目标一致");
+                return Verify.result(systemOk ? Verify.VERIFIED
+                        : Verify.UNVERIFIED, "Manifest 已修改", checks,
+                        er.warnings);
             } catch (InterruptedException e) {
-                return "ERROR: 已取消（未落盘，原 Manifest 未动）";
+                return Verify.failed("已取消（未落盘，原 Manifest 未动）");
             }
-            catch (Exception e) { return "ERROR: Manifest 修改失败: " + e.getMessage(); }
+            catch (Exception e) { return Verify.failed("Manifest 修改失败: " + e.getMessage()); }
         }
 
 
@@ -3142,21 +3812,51 @@ public class MainActivity extends Activity {
             try {
                 checkInterrupted();
                 File f = new File(ws, "resources.arsc");
-                if (!f.isFile()) return "ERROR: 工作区无 resources.arsc";
+                if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
                 byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                // 落盘复读基线：替换前整串精确计数（countStrings 是子串
+                // 计数，不能用），复读后 old 应减 entries、new 应增 entries。
+                int beforeOld = 0, beforeNew = 0;
+                for (Arsc.Entry e : Arsc.listStrings(data, "",
+                        Integer.MAX_VALUE)) {
+                    if (oldS != null && oldS.equals(e.value)) beforeOld++;
+                    if (newS != null && newS.equals(e.value)) beforeNew++;
+                }
                 // distinctOffsets 是实际写入处数，entries 是命中池条目数
                 // （共享 offset 的多条 entry 只写一次），两个数分开报不混淆。
                 Arsc.ReplaceResult rr = Arsc.replaceStringDetailed(data, oldS, newS);
                 if (rr.entries <= 0)
-                    return "ERROR: 没找到该字符串（arsc 替换须整串精确匹配、等长），未修改";
+                    return Verify.failed("没找到该字符串（arsc 替换须整串精确匹配、等长），未修改。"
+                            + rr.note
+                            + (rr.substringEntries > 0
+                                ? "。只有子串命中不能整串替换：先用 arsc_strings 搜出整条原文，再整串等长替换"
+                                : ""));
                 captureChecked(f.getAbsolutePath());
                 writeBytesAtomic(f, data);
-                return "OK arsc 已替换：命中池条目 " + rr.entries
+                // 第4步：落盘后复读磁盘 resources.arsc，确认替换处已落盘
+                byte[] reread = java.nio.file.Files.readAllBytes(f.toPath());
+                int afterOld = 0, afterNew = 0;
+                for (Arsc.Entry e : Arsc.listStrings(reread, "",
+                        Integer.MAX_VALUE)) {
+                    if (oldS != null && oldS.equals(e.value)) afterOld++;
+                    if (newS != null && newS.equals(e.value)) afterNew++;
+                }
+                java.util.List<String> problems = Verify.arscRereadProblems(
+                        beforeOld, beforeNew, afterOld, afterNew,
+                        rr.entries, oldS, newS);
+                String msg = "arsc 已替换：命中池条目 " + rr.entries
                         + " 条，实际写入 " + rr.distinctOffsets + " 处（"
                         + rr.note + "）";
+                if (!problems.isEmpty())
+                    return Verify.failed(msg + "，但落盘复读不一致：" + problems
+                            + "，请用快照回滚", problems);
+                return Verify.verified(msg, Verify.list(
+                        "落盘复读 resources.arsc：旧串整串 " + beforeOld + "->"
+                                + afterOld + " 条、新串整串 " + beforeNew
+                                + "->" + afterNew + " 条，与替换条目数一致"));
             } catch (InterruptedException e) {
-                return "ERROR: 已取消（未落盘，resources.arsc 未动）";
-            } catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                return Verify.failed("已取消（未落盘，resources.arsc 未动）");
+            } catch (Exception e) { return Verify.failed("" + e.getMessage()); }
         }
         private java.util.List<File> wsDexFiles(String ws) {
             java.util.List<File> out = new ArrayList<File>();
@@ -3179,35 +3879,60 @@ public class MainActivity extends Activity {
             java.util.List<String> written = new ArrayList<String>();
             try {
                 java.util.List<File> dexes = wsDexFiles(ws);
-                if (dexes.isEmpty()) return "ERROR: 工作区没有 .dex 文件，未修改";
+                if (dexes.isEmpty()) return Verify.failed("工作区没有 .dex 文件，未修改");
                 // 多 dex 原子性：先对全部 dex 预检+在内存完成替换+校验，
                 // 任一 dex 预检失败（不看命中数，畸形 dex 也拦）则一个都不写。
                 java.util.List<Object[]> pending = new ArrayList<Object[]>();
                 StringBuilder sb = new StringBuilder();
+                java.util.List<String> checks = new ArrayList<String>();
+                java.util.List<String> unmodifiedInvalid =
+                        new ArrayList<String>();
                 int total = 0;
+                int substringTotal = 0;
                 for (File f : dexes) {
                     checkInterrupted();
                     byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
-                    String chk = DexTools.checkReplace(data, oldS, newS, force);
-                    if (chk != null)
-                        return "ERROR: 预检未通过，未写入任何 dex："
-                                + f.getName() + ": " + chk;
                     String verrBefore = DexTools.validateError(data);
+                    DexTools.ReplaceCheck rc =
+                            DexTools.replaceCheck(data, oldS, newS, force);
+                    substringTotal += rc.substringEntries;
+                    if (!rc.ok)
+                        return Verify.failed("预检未通过，未写入任何 dex："
+                                + f.getName() + ": " + rc.error
+                                + (verrBefore != null
+                                    ? "（原 dex 已无效：" + verrBefore
+                                        + "，先修复原 dex 再替换）" : ""));
                     int n = DexTools.replaceString(data, oldS, newS, force);
                     if (n > 0) {
+                        // 第4步：改 dex 后完整 validate。替换前已无效、
+                        // 替换后仍无效同样不落盘报失败并提示原 dex 问题，
+                        // 不再像旧版那样照常写入报 OK。
                         String verr = DexTools.validateError(data);
-                        if (verr != null && verrBefore == null)
-                            return "ERROR: " + f.getName()
-                                    + " 替换后校验失败，未写入任何 dex（" + verr + "）";
+                        if (Verify.FAILED.equals(Verify.dexReplaceStatus(
+                                verrBefore, verr)))
+                            return Verify.failed(Verify.dexReplaceProblem(
+                                    f.getName(), verrBefore, verr)
+                                    + "，未写入任何 dex");
+                        checks.add(f.getName() + " 替换后完整 validate 通过"
+                                + (verrBefore != null
+                                    ? "（原 dex 无效：" + verrBefore
+                                        + "，替换后已修复）" : ""));
                         pending.add(new Object[]{f, data, Integer.valueOf(n)});
                         total += n;
                         sb.append(f.getName()).append(" 替换 ").append(n)
                                 .append(" 处\n");
+                    } else if (verrBefore != null) {
+                        unmodifiedInvalid.add(f.getName()
+                                + " 未命中但原 dex 已无效：" + verrBefore);
                     }
                 }
                 if (pending.isEmpty())
-                    return "ERROR: 没替换到（字符串不存在或新旧编码长度不一致，"
-                            + "dex 替换须等长），未修改任何 dex";
+                    return Verify.failed("没替换到（dex 替换须整串精确匹配、等长），未修改任何 dex。"
+                            + (substringTotal > 0
+                                ? "整串精确匹配未命中；有 " + substringTotal
+                                    + " 条 string_ids 仅子串包含该串，只有子串命中不能整串替换："
+                                    + "先用 dex_search（strings）搜出整条原文，再整串等长替换"
+                                : "整串与子串均未命中，该字符串不在 dex 字符串池"));
                 for (Object[] w : pending)
                     captureChecked(((File) w[0]).getAbsolutePath());
                 for (Object[] w : pending) {
@@ -3215,18 +3940,36 @@ public class MainActivity extends Activity {
                     writeBytesAtomic((File) w[0], (byte[]) w[1]);
                     written.add(((File) w[0]).getName());
                 }
-                return "OK dex 字符串已替换共 " + total
+                // 落盘后复读每个已写 dex 再完整 validate 一遍
+                for (Object[] w : pending) {
+                    File df = (File) w[0];
+                    String verr = DexTools.validateError(java.nio.file.Files
+                            .readAllBytes(df.toPath()));
+                    if (verr != null)
+                        return Verify.failed(df.getName()
+                                + " 已落盘但复读完整 validate 失败：" + verr
+                                + "，请用快照回滚", checks);
+                    checks.add(df.getName() + " 落盘复读完整 validate 通过");
+                }
+                String msg = "dex 字符串已替换共 " + total
                         + " 处（按不同 string_data 偏移计），checksum/SHA-1 已修复\n" + sb;
+                if (!unmodifiedInvalid.isEmpty()) {
+                    checks.addAll(unmodifiedInvalid);
+                    return Verify.partial(msg
+                            + "（未命中的 dex 原已无效，工作区 dex 集未全部有效）",
+                            checks);
+                }
+                return Verify.verified(msg, checks);
             } catch (InterruptedException e) {
                 return written.isEmpty()
-                        ? "ERROR: 已取消（未写入任何 dex）"
-                        : "PARTIAL 已取消：已写入 " + written
-                                + "，其余 dex 未写，工作区处于部分替换状态";
+                        ? Verify.failed("已取消（未写入任何 dex）")
+                        : Verify.partial("已取消：已写入 " + written
+                                + "，其余 dex 未写，工作区处于部分替换状态", null);
             } catch (Exception e) {
                 return written.isEmpty()
-                        ? "ERROR: " + e.getMessage() + "（未写入任何 dex）"
-                        : "PARTIAL 写入失败：" + e.getMessage() + "；已写入 "
-                                + written + "，其余 dex 未写";
+                        ? Verify.failed("" + e.getMessage() + "（未写入任何 dex）")
+                        : Verify.partial("写入失败：" + e.getMessage() + "；已写入 "
+                                + written + "，其余 dex 未写", null);
             }
         }
 
@@ -3633,18 +4376,18 @@ public class MainActivity extends Activity {
         public String installApk(String path, String pkg, boolean uninstallFirst) {
             try {
                 checkInterrupted();
-                if (path == null || path.contains("\n")) return "ERROR: 路径不合法";
+                if (path == null || path.contains("\n")) return Verify.failed("路径不合法");
                 File apkFile = new File(path);
-                if (!apkFile.isFile()) return "ERROR: APK 不存在: " + path;
+                if (!apkFile.isFile()) return Verify.failed("APK 不存在: " + path);
                 // 先核对 APK 本身包名，防 pkg 传错把别的应用卸载掉
                 PackageInfo pi = getPackageManager()
                         .getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
                 if (pi == null || pi.packageName == null)
-                    return "ERROR: 不是有效的 APK（读不到包名），未卸载任何应用: " + path;
+                    return Verify.failed("不是有效的 APK（读不到包名），未卸载任何应用: " + path);
                 String apkPkg = pi.packageName;
                 if (pkg != null && !pkg.trim().isEmpty() && !pkg.trim().equals(apkPkg))
-                    return "ERROR: 包名不一致：传入 " + pkg + "，APK 实际是 " + apkPkg
-                            + "。已拒绝，未卸载任何应用。";
+                    return Verify.failed("包名不一致：传入 " + pkg + "，APK 实际是 " + apkPkg
+                            + "。已拒绝，未卸载任何应用。");
                 StringBuilder notes = new StringBuilder();
                 // 安装前状态：pm 超时后靠它判断是否真的装上了
                 int beforeCode = -1;
@@ -3659,7 +4402,7 @@ public class MainActivity extends Activity {
                     CmdResult un;
                     try { un = runSu("pm uninstall " + apkPkg, 60000); }
                     catch (Exception e) {
-                        return "ERROR: 卸载失败（无 root？）: " + e.getMessage();
+                        return Verify.failed("卸载失败（无 root？）: " + e.getMessage());
                     }
                     String unOut = (un.out + un.err).trim();
                     if (un.timeout || un.cancelled)
@@ -3672,7 +4415,7 @@ public class MainActivity extends Activity {
                         stillInstalled = true;
                     } catch (Exception e) { stillInstalled = false; }
                     if (stillInstalled)
-                        return "ERROR: 卸载 " + apkPkg + " 失败，已中止安装。\n" + unOut;
+                        return Verify.failed("卸载 " + apkPkg + " 失败，已中止安装。\n" + unOut);
                     notes.append(unOut.contains("Success")
                             ? "已卸载旧版 " + apkPkg + "（数据已清）。\n"
                             : "旧版未安装或已卸载。\n");
@@ -3682,13 +4425,14 @@ public class MainActivity extends Activity {
                 try {
                     r = runSu("pm install -r -d " + shellQuote(apkFile.getAbsolutePath()), 300000);
                 } catch (Exception e) {
-                    return "ERROR: 安装失败（无 root？）: " + e.getMessage();
+                    return Verify.failed("安装失败（无 root？）: " + e.getMessage());
                 }
                 String out = (r.out + (r.err.trim().isEmpty() ? "" : "\n" + r.err)).trim();
                 boolean success = false;
                 for (String line : out.split("\n"))
                     if (line.trim().equals("Success")) success = true;
-                if (success) return "OK 安装成功 " + apkPkg + "\n" + notes + out;
+                if (success) return installSuccessResult(apkPkg,
+                        "安装成功 " + apkPkg + "\n" + notes + out);
                 if (r.timeout || r.cancelled) {
                     // pm 超时/被取消不等于安装失败：复查已装状态再下结论
                     try {
@@ -3697,65 +4441,114 @@ public class MainActivity extends Activity {
                         boolean changed = after.lastUpdateTime != beforeUpdate
                                 || after.versionCode != beforeCode;
                         if (after.versionCode == pi.versionCode && changed)
-                            return "OK 安装成功 " + apkPkg
+                            return installSuccessResult(apkPkg,
+                                    "安装成功 " + apkPkg
                                     + "（pm 命令" + (r.timeout ? "超时" : "被取消")
                                     + "，复查已安装 versionCode="
-                                    + after.versionCode + "）\n" + notes + out;
-                        return "PARTIAL pm 命令" + (r.timeout ? "超时" : "被取消")
+                                    + after.versionCode + "）\n" + notes + out);
+                        return Verify.partial("pm 命令" + (r.timeout ? "超时" : "被取消")
                                 + "，复查已安装 versionCode=" + after.versionCode
                                 + "（APK 为 " + pi.versionCode
                                 + "），无法确认本次是否装上，请启动验证\n"
-                                + notes + out;
+                                + notes + out, null);
                     } catch (Exception notInstalled) {
-                        return "ERROR: 安装未完成（pm 命令"
+                        return Verify.failed("安装未完成（pm 命令"
                                 + (r.timeout ? "超时" : "被取消")
-                                + "，复查未安装）" + apkPkg + "\n" + notes + out;
+                                + "，复查未安装）" + apkPkg + "\n" + notes + out);
                     }
                 }
                 String explain = installErrorExplain(out);
                 // 安装失败不附崩溃日志（那是运行期问题，会误导排查）
-                return "ERROR: 安装失败 " + apkPkg + "\n" + notes + out
-                        + (explain.isEmpty() ? "" : "\n" + explain);
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
-            catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                return Verify.failed("安装失败 " + apkPkg + "\n" + notes + out
+                        + (explain.isEmpty() ? "" : "\n" + explain));
+            } catch (InterruptedException e) { return Verify.failed("已取消"); }
+            catch (Exception e) { return Verify.failed("" + e.getMessage()); }
         }
 
 
+
+        /**
+         * 启动探活（第4步）：返回 {status, message, check}。新 pid 存活
+         * 且启动后无新崩溃段=verified；旧 pid/未检出/存活但有崩溃段=
+         * partial；崩溃且无新进程=failed；无启动入口=unverified
+         * （安装探活时不冒充已验证，单独 launch 时由调用方转 failed）。
+         */
+        private String[] launchProbe(String pkg) throws Exception {
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i == null)
+                return new String[]{Verify.UNVERIFIED,
+                        "无启动入口（未安装或无 LAUNCHER），无法探活",
+                        "启动探活未做：无启动入口"};
+            String pidBefore = pidOf(pkg); // 旧 pid 不算本次启动存活
+            long startMs = System.currentTimeMillis();
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            // 轮询存活：至少等 3 秒（防刚起就崩误判存活），最长 8 秒；
+            // 只认与启动前不同的新 pid
+            String pid = "";
+            long deadline = startMs + 8000;
+            while (System.currentTimeMillis() < deadline) {
+                checkInterrupted();
+                Thread.sleep(700);
+                pid = pidOf(pkg);
+                if (!pid.isEmpty() && !pid.equals(pidBefore)
+                        && System.currentTimeMillis() - startMs >= 3000) break;
+            }
+            String crash = crashSegment(pkg, startMs);
+            String status = Verify.launchStatus(pidBefore, pid, crash, true);
+            String verdict = launchVerdict(pkg, pidBefore, pid, crash);
+            // verdict 是人读文案（带旧前缀），档位以 status 字段为准
+            String msg = verdict.replaceFirst("^(OK|PARTIAL|ERROR:)\\s*", "");
+            String check = Verify.VERIFIED.equals(status)
+                    ? "启动探活：新进程存活 pid=" + pid + "，启动后无新崩溃段"
+                    : "启动探活未确认存活（pidBefore=" + pidBefore
+                            + "，pidAfter=" + pid + "，崩溃段"
+                            + (crash == null || crash.isEmpty() ? "无" : "有")
+                            + "）";
+            return new String[]{status, msg, check};
+        }
+
+        /**
+         * 安装成功后自动启动探活，结果进档位：探活 verified 才报
+         * verified；探活 partial/failed 降 partial（装上但启动未确认/
+         * 崩溃）；无入口探不了报 unverified。探活被取消不推翻安装成功。
+         */
+        private String installSuccessResult(String apkPkg, String msg) {
+            String[] probe;
+            try {
+                probe = launchProbe(apkPkg);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.partial(msg + "\n启动探活被取消，启动未验证",
+                        Verify.list("安装成功已确认", "启动探活被取消"));
+            } catch (Exception e) {
+                return Verify.unverified(msg + "\n启动探活异常："
+                        + e.getMessage(),
+                        Verify.list("安装成功已确认", "启动探活异常，未验证启动"));
+            }
+            java.util.List<String> checks = Verify.list(
+                    "安装成功已确认（pm Success/复查已装版本）", probe[2]);
+            return Verify.result(Verify.installStatus(probe[0]),
+                    msg + "\n启动探活：" + probe[1], checks, null);
+        }
 
         @JavascriptInterface
         public String launchApp(String pkg) {
             try {
                 checkInterrupted();
                 if (!isValidPkg(pkg))
-                    return "ERROR: 包名不合法";
-                Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
-                if (i == null) return "ERROR: 无启动入口（未安装或无 LAUNCHER）";
-                long startMs = System.currentTimeMillis();
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(i);
-                // 轮询存活：至少等 3 秒（防刚起就崩误判存活），最长 8 秒
-                String pid = "";
-                long deadline = startMs + 8000;
-                while (System.currentTimeMillis() < deadline) {
-                    checkInterrupted();
-                    Thread.sleep(700);
-                    pid = pidOf(pkg);
-                    if (!pid.isEmpty()
-                            && System.currentTimeMillis() - startMs >= 3000) break;
-                }
-                String crash = crashSegment(pkg, startMs);
-                boolean alive = !pid.isEmpty();
-                if (!alive && !crash.isEmpty())
-                    return "ERROR: 启动后崩溃 " + pkg + crash;
-                if (alive && !crash.isEmpty())
-                    return "PARTIAL 已启动 " + pkg + "，进程存活 pid=" + pid
-                            + "，但启动后有崩溃段（可能是旧进程崩溃后重启）" + crash;
-                return "OK 已启动 " + pkg + (alive
-                        ? "，进程存活 pid=" + pid
-                        : "，进程未检出（可能已崩溃或退出，未见本次 FATAL 段）")
-                        + crash;
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
-            catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                    return Verify.failed("包名不合法");
+                String[] probe = launchProbe(pkg);
+                // 单独 launch 无入口是启动失败，不是成功未验证
+                String status = Verify.UNVERIFIED.equals(probe[0])
+                        ? Verify.FAILED : probe[0];
+                return Verify.result(status, probe[1],
+                        Verify.list(probe[2]), null);
+            } catch (InterruptedException e) {
+                return Verify.failed("已取消");
+            } catch (Exception e) {
+                return Verify.failed("" + e.getMessage());
+            }
         }
 
 
@@ -3775,25 +4568,55 @@ public class MainActivity extends Activity {
         }
 
 
+        /** Agent 运行中（active 快照有 owner）手工回滚/清理同工作区：拦截。 */
+        private String agentActiveBlock(String ws, String action) {
+            Snapshot.Active a = activeSnap.current();
+            if (!a.isEmpty() && a.owner.startsWith("r")
+                    && activeSnap.isActiveFor(ws))
+                return "ERROR: Agent 运行中，已拦截" + action
+                        + "（快照 " + a.id + " 正在捕获，先停止 Agent 并等确认结束再操作）";
+            return null;
+        }
         @JavascriptInterface
         public String snapshotBegin(String ws, String label) {
+            return snapshotBegin(ws, label, "");
+        }
+        public String snapshotBegin(String ws, String label, String owner) {
+            // 票据在 begin 开始时发：迟到完成的旧 begin 不覆盖新任务 active
+            final long ticket = activeSnap.beginTicket();
+            // 与解包同锁：解包未落盘完不快照，旧解包不得在快照后落盘污染
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(ws);
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                activeSnap.clearIfTicketNotNewer(ticket);
+                return Verify.failed("快照创建失败: 已取消（等待解包结束时取消）");
+            }
             try {
                 String id = Snapshot.begin(new File(ws), label);
                 if (id == null || id.isEmpty())
                     throw new Exception("快照创建返回空 id");
-                setActiveSnapshot(ws, id);
+                // 票据更旧的迟到 begin 不覆盖新任务 active（set 返回 false）
+                activeSnap.set(ws, id, owner, ticket);
                 // cleanLimits 接线：自动保留最近 10 个完好快照（损坏/active/
-                // .begin 不删）；清理失败不影响本次快照已创建的事实。
+                // .begin 不删）；本次快照与当前 active 都保护，迟到旧 begin
+                // 的清理不误删新任务 active。清理失败不影响快照已创建。
                 try {
-                    Snapshot.cleanLimits(new File(ws), 10, 0, 0, id);
+                    java.util.Set<String> protect =
+                            new java.util.HashSet<String>();
+                    protect.add(id);
+                    String cur = activeSnap.protectIdFor(ws);
+                    if (cur != null) protect.add(cur);
+                    Snapshot.cleanLimits(new File(ws), 10, 0, 0, protect);
                 } catch (Exception ignored) {}
                 return id;
             } catch (Exception e) {
-                // begin 失败不能保留旧 active，否则后续改动捕获进旧快照冒充本任务
-                clearActiveSnapshot();
+                // begin 失败不能保留旧 active，否则后续改动捕获进旧快照冒充本任务；
+                // 但不误清更新任务的 active
+                activeSnap.clearIfTicketNotNewer(ticket);
                 String m = e.getMessage();
-                return "ERROR: 快照创建失败: " + (m == null ? e.getClass().getSimpleName() : m);
-            }
+                return Verify.failed("快照创建失败: " + (m == null ? e.getClass().getSimpleName() : m));
+            } finally { lock.unlock(); }
         }
 
         @JavascriptInterface
@@ -3815,16 +4638,28 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String snapshotRollback(String ws, String id, String rel) {
+            String block = agentActiveBlock(ws, "手工回滚");
+            if (block != null) return block;
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(ws);
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待解包/快照操作结束时取消，未回滚）";
+            }
             try {
+                // 拿锁后复查：等待期间 Agent 可能已开始并登记 active
+                block = agentActiveBlock(ws, "手工回滚");
+                if (block != null) return block;
                 String r;
                 if (rel == null || rel.isEmpty()) {
                     r = Snapshot.rollbackAll(new File(ws), id);
-                    // 整任务回滚后 active 失效，清掉避免继续往该快照捕获
-                    if (id != null && id.equals(activeSnapId)) clearActiveSnapshot();
+                    // 整任务回滚后 active 失效，按 ws+id 清掉避免继续捕获
+                    activeSnap.clearIfWsId(ws, id);
                     return r;
                 }
                 return Snapshot.rollbackFile(new File(ws), id, rel);
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
+            finally { lock.unlock(); }
         }
 
         @JavascriptInterface
@@ -3835,30 +4670,44 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String snapshotClean(String ws, int keep) {
+            String block = agentActiveBlock(ws, "清理快照");
+            if (block != null) return block;
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(ws);
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待解包/快照操作结束时取消，未清理）";
+            }
             try {
-                // 调 Snapshot.clean：损坏快照与 .begin-* 不删；当前 active
+                block = agentActiveBlock(ws, "清理快照");
+                if (block != null) return block;
+                // Snapshot.clean：损坏快照与 .begin-* 不删；当前 active
                 // 快照额外保护（不在最近 keep 个里也不删）。
-                String protect = null;
-                if (!activeSnapId.isEmpty() && ws != null
-                        && new File(ws).getCanonicalPath().equals(
-                                new File(activeSnapWs).getCanonicalPath()))
-                    protect = activeSnapId;
-                return Snapshot.clean(new File(ws), Math.max(0, keep), protect);
+                return Snapshot.clean(new File(ws), Math.max(0, keep),
+                        activeSnap.protectIdFor(ws));
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
+            finally { lock.unlock(); }
         }
 
         @JavascriptInterface
         public String snapshotCleanLimits(String ws, int maxCount,
                                           long maxTotalBytes, long maxAgeMillis) {
+            String block = agentActiveBlock(ws, "清理快照");
+            if (block != null) return block;
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(ws);
+            try { lock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待解包/快照操作结束时取消，未清理）";
+            }
             try {
-                String protect = null;
-                if (!activeSnapId.isEmpty() && ws != null
-                        && new File(ws).getCanonicalPath().equals(
-                                new File(activeSnapWs).getCanonicalPath()))
-                    protect = activeSnapId;
+                block = agentActiveBlock(ws, "清理快照");
+                if (block != null) return block;
                 return Snapshot.cleanLimits(new File(ws), maxCount,
-                        maxTotalBytes, maxAgeMillis, protect);
+                        maxTotalBytes, maxAgeMillis,
+                        activeSnap.protectIdFor(ws));
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
+            finally { lock.unlock(); }
         }
         private String joinLines(java.util.List<String> l) {
             StringBuilder sb = new StringBuilder();
@@ -3887,16 +4736,40 @@ public class MainActivity extends Activity {
             try {
                 checkInterrupted();
                 File splits = new File(ws, "_splits");
-                if (!splits.isDirectory()) return "ERROR: 无 _splits 目录（不是 split 应用或未分目录解包）";
-                if (new File(splits, ".merged").exists())
-                    return "OK 已合并过（_splits/.merged 标记存在），未重复合并。如需重合并先删该标记（已合并的相同文件不会冲突）。";
+                if (!splits.isDirectory()) return "ERROR: 无 _splits 目录（不是 split 应用或未分目录解包）。"
+                        + "合法途径：从应用列表或文件重新打开该应用（文件打开路径会把 split 解包到 _splits）后再合并；"
+                        + "若 Manifest 声明 split 但拿不到 split 文件，只能 base 与 split 一起安装。";
+                if (new File(splits, ".merged").exists()) {
+                    // 复核不假 OK：逐文件核对 + Manifest split 属性
+                    java.util.List<String> problems =
+                            verifyMergedSplits(new File(ws));
+                    if (problems.isEmpty())
+                        return "OK 已合并过且复核通过（split 文件与工作区一致、"
+                                + "Manifest 未检出 split 属性），未重复合并。"
+                                + "如需重合并先删 _splits/.merged 标记（已合并的相同文件不会冲突）。";
+                    captureChecked(new File(ws).getAbsolutePath());
+                    boolean markerRemoved =
+                            new File(splits, ".merged").delete();
+                    StringBuilder pb = new StringBuilder();
+                    for (String pr : problems) pb.append("\n- ").append(pr);
+                    return "PARTIAL _splits/.merged 标记存在但复核未通过，未当已合并："
+                            + pb
+                            + "\n已" + (markerRemoved ? "移除失效的 .merged 标记"
+                                    : "尝试移除 .merged 标记但删除失败，请手工删 _splits/.merged")
+                            + "，打包会重新提示未合并。"
+                            + "\n合法消解途径：缺失文件直接再点合并即可补齐；"
+                            + "不一致文件先决定保留哪版——保留 split 版就删/改名工作区冲突文件后重合并，"
+                            + "保留工作区版就接受 PARTIAL（不要手写 .merged 冒充已合并）；"
+                            + "Manifest split 属性目前无自动清除途径，只能 base 与 split 一起安装或接受单 base 警告。";
+                }
                 File[] dirs = splits.listFiles();
                 if (dirs == null) return "ERROR: 无法列出 _splits 目录，未合并";
                 java.util.List<File> splitDirs = new ArrayList<File>();
                 for (File d : dirs)
                     if (d.isDirectory() && !isSymlink(d)) splitDirs.add(d);
                 if (splitDirs.isEmpty())
-                    return "ERROR: _splits 里没有 split 子目录，空转未合并（未写 .merged 标记）";
+                    return "ERROR: _splits 里没有 split 子目录，空转未合并（未写 .merged 标记）。"
+                            + "合法途径：从应用列表或文件重新打开该应用让 split 重新解包到 _splits 后再合并。";
                 // 合并前整区捕获一次，冲突覆盖/新增都可回滚；失败不合并
                 captureChecked(new File(ws).getAbsolutePath());
                 java.util.Collections.sort(splitDirs);
@@ -3993,6 +4866,14 @@ public class MainActivity extends Activity {
             if (partial) {
                 // 有冲突/属性未清：不写 .merged，打包仍提示未合并，可解决后重合并
                 report.append("\n未写 _splits/.merged 标记（未完全合并），可重新合并。");
+                report.append("\n合法消解途径：");
+                if (counts[2] > 0)
+                    report.append("冲突文件先决定保留哪版——保留 split 版就删/改名工作区冲突文件后"
+                            + "再点合并（已相同文件不会冲突），保留 base 版就接受 PARTIAL；");
+                if (splitAttrLeft)
+                    report.append("Manifest split 属性目前无自动清除途径，只能 base 与 split "
+                            + "一起安装，或接受单 base 包的安装警告；");
+                report.append("不要手写 _splits/.merged 标记冒充已合并，复核会抓出来。");
                 return report.toString();
             }
             try {
@@ -4343,8 +5224,8 @@ public class MainActivity extends Activity {
                 File dst = new File(src.getParentFile(), safe);
                 if (lexists(dst)) return "ERROR: 已存在同名工作区";
                 if (!src.renameTo(dst)) return "ERROR: 重命名失败（原工作区未动）";
-                if (src.getAbsolutePath().equals(activeSnapWs))
-                    activeSnapWs = dst.getAbsolutePath();
+                activeSnap.renameWs(src.getAbsolutePath(),
+                        dst.getAbsolutePath());
                 return "OK " + dst.getAbsolutePath();
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
@@ -4355,8 +5236,7 @@ public class MainActivity extends Activity {
                 if (!f.getParentFile().equals(workspaceRoot()))
                     return "ERROR: 只能删工作区目录";
                 boolean ok = deleteRec(f);
-                if (ok && f.getAbsolutePath().equals(activeSnapWs))
-                    clearActiveSnapshot();
+                if (ok) activeSnap.clearIfWs(f.getAbsolutePath());
                 return ok ? "OK 已删除"
                         : "PARTIAL 删除未完成（部分文件可能已删）";
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }

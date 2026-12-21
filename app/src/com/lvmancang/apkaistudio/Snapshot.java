@@ -77,6 +77,111 @@ public class Snapshot {
             "out", SNAP_DIR, "_splits", ".orig_hashes", ".opened", ".git"
     };
 
+    // ---------------- active 快照注册表（owner/代次令牌） ----------------
+    // Agent 任务开始 snapshotBegin 后把 (ws,id,owner) 登记为 active，后续改文件
+    // 捕获进该快照。owner 是 JS 给的任务令牌（收尾按 ws/id/owner 三者全对才
+    // 清除，旧任务收尾不误清新任务的 active）；新旧判定不用 JS 序号（页面
+    // 重载会倒退），而是 Java 在 begin 开始时发票据 beginTicket()：迟到完成
+    // 的旧 begin 票据更小，不得覆盖新任务的 active。每次成功登记/清除代次
+    // gen 递增，捕获方用 gen 判断 active 是否中途换人。
+    public static final class Active {
+        public final String ws, id, owner;
+        public final long gen;
+        public final long ticket;
+        Active(String ws, String id, String owner, long gen, long ticket) {
+            this.ws = ws == null ? "" : ws;
+            this.id = id == null ? "" : id;
+            this.owner = owner == null ? "" : owner;
+            this.gen = gen;
+            this.ticket = ticket;
+        }
+        public boolean isEmpty() { return id.isEmpty() || ws.isEmpty(); }
+    }
+    public static final class ActiveRegistry {
+        private Active cur = new Active("", "", "", 0, 0);
+        private long genCounter = 0;
+        private long latestTicket = 0;
+        private long shellCapturedGen = -1;
+        /** begin 开始时发票据（执行顺序即新旧顺序，与完成顺序无关）。 */
+        public synchronized long beginTicket() { return ++latestTicket; }
+        private static boolean sameWs(String a, String b) {
+            if (a == null || b == null) return false;
+            if (a.equals(b)) return true;
+            try {
+                return new File(a).getCanonicalPath()
+                        .equals(new File(b).getCanonicalPath());
+            } catch (Exception e) { return false; }
+        }
+        public synchronized Active current() { return cur; }
+        /** 登记 active（无票据的直接登记，按最新处理）。 */
+        public synchronized boolean set(String ws, String id, String owner) {
+            return set(ws, id, owner, beginTicket());
+        }
+        /** 登记 active。票据不是最新（迟到旧 begin）拒绝覆盖，返回 false。 */
+        public synchronized boolean set(String ws, String id, String owner,
+                                        long ticket) {
+            if (ticket < latestTicket) return false;
+            cur = new Active(ws, id, owner, ++genCounter, ticket);
+            shellCapturedGen = -1;
+            return true;
+        }
+        private boolean clearLocked() {
+            if (cur.isEmpty()) return false;
+            cur = new Active("", "", "", ++genCounter, cur.ticket);
+            shellCapturedGen = -1;
+            return true;
+        }
+        public synchronized boolean clearAll() { return clearLocked(); }
+        /** 收尾清除：ws/id/owner 全对才清，不误清他人的 active。 */
+        public synchronized boolean clearIf(String ws, String id, String owner) {
+            if (cur.isEmpty() || !sameWs(cur.ws, ws)
+                    || !cur.id.equals(id == null ? "" : id)
+                    || !cur.owner.equals(owner == null ? "" : owner))
+                return false;
+            return clearLocked();
+        }
+        /** 手工整任务回滚后清除：ws/id 对上才清（手工操作无 owner）。 */
+        public synchronized boolean clearIfWsId(String ws, String id) {
+            if (cur.isEmpty() || !sameWs(cur.ws, ws)
+                    || !cur.id.equals(id == null ? "" : id)) return false;
+            return clearLocked();
+        }
+        public synchronized boolean clearIfWs(String ws) {
+            if (cur.isEmpty() || !sameWs(cur.ws, ws)) return false;
+            return clearLocked();
+        }
+        /**
+         * begin 失败时清残留 active：当前 active 的票据不比本次新才清，
+         * 新任务的 active 不被旧任务的失败误清。
+         */
+        public synchronized boolean clearIfTicketNotNewer(long ticket) {
+            if (cur.isEmpty() || cur.ticket > ticket) return false;
+            return clearLocked();
+        }
+        /** 工作区改名：active 指向它时同步改 ws，id/owner/代次不变。 */
+        public synchronized boolean renameWs(String oldWs, String newWs) {
+            if (cur.isEmpty() || !sameWs(cur.ws, oldWs)) return false;
+            cur = new Active(newWs, cur.id, cur.owner, cur.gen, cur.ticket);
+            return true;
+        }
+        public synchronized boolean isActiveFor(String ws) {
+            return !cur.isEmpty() && sameWs(cur.ws, ws);
+        }
+        /** 该工作区当前 active 快照 id（clean 保护用），无则 null。 */
+        public synchronized String protectIdFor(String ws) {
+            return isActiveFor(ws) ? cur.id : null;
+        }
+        public synchronized boolean isShellCaptured(long gen) {
+            return gen >= 0 && shellCapturedGen == gen;
+        }
+        /** shell 整区捕获完成登记：active 已换代次则不登记（捕获的是旧快照）。 */
+        public synchronized boolean markShellCaptured(long gen) {
+            if (cur.isEmpty() || cur.gen != gen) return false;
+            shellCapturedGen = gen;
+            return true;
+        }
+    }
+
     // ---------------- 公开 API ----------------
 
     /** 建快照，返回 id（时间戳，字典序即时间序）。 */
@@ -317,6 +422,7 @@ public class Snapshot {
             Meta meta;
             try {
                 meta = readMeta(dir);
+                readCaptured(dir); // captured 损坏同样标损坏，不冒充完好
             } catch (RuntimeException e) {
                 sb.append(id).append("\t损坏（校验失败，未自动删除）\t\t0\t")
                         .append(dirSize(dir));
@@ -337,7 +443,7 @@ public class Snapshot {
      * 返回 "OK freed=<释放字节> removed=<删了几个> kept=<保留几个>[ skippedCorrupt=<n>]"。
      */
     public static synchronized String clean(File ws, int keep) {
-        return clean(ws, keep, null);
+        return clean(ws, keep, (String) null);
     }
 
     /**
@@ -345,6 +451,14 @@ public class Snapshot {
      * 之外再额外保留它。损坏快照与 .begin-* 临时目录不删。
      */
     public static synchronized String clean(File ws, int keep, String protectId) {
+        java.util.Set<String> protect = new java.util.HashSet<String>();
+        if (protectId != null) protect.add(protectId);
+        return clean(ws, keep, protect);
+    }
+
+    /** 同 clean，protectIds 中多个快照永不删（如新快照 + 当前 active 并存时）。 */
+    public static synchronized String clean(File ws, int keep,
+                                            java.util.Set<String> protectIds) {
         File root = requireWs(ws);
         if (keep < 0) keep = 0;
         List<String> valid = new ArrayList<String>();
@@ -355,9 +469,12 @@ public class Snapshot {
         java.util.Set<String> keepSet = new java.util.HashSet<String>();
         for (int i = Math.max(0, valid.size() - keep); i < valid.size(); i++)
             keepSet.add(valid.get(i));
-        boolean protectedKept = protectId != null && valid.contains(protectId)
-                && !keepSet.contains(protectId);
-        if (protectId != null) keepSet.add(protectId);
+        java.util.List<String> protectedKept = new ArrayList<String>();
+        if (protectIds != null) for (String pid : protectIds) {
+            if (pid != null && valid.contains(pid) && !keepSet.contains(pid))
+                protectedKept.add(pid);
+            if (pid != null) keepSet.add(pid);
+        }
         long freed = 0;
         int removed = 0, failed = 0;
         for (String id : valid) {
@@ -370,7 +487,8 @@ public class Snapshot {
                 + " removed=" + removed
                 + " kept=" + (valid.size() - removed);
         if (corrupt > 0) r += " skippedCorrupt=" + corrupt;
-        if (protectedKept) r += " protectedActive=" + protectId;
+        if (!protectedKept.isEmpty())
+            r += " protectedActive=" + joinComma(protectedKept);
         if (failed > 0) r += " deleteFailed=" + failed;
         return r;
     }
@@ -383,13 +501,22 @@ public class Snapshot {
      */
     public static synchronized String cleanLimits(File ws, int maxCount,
                                                   long maxTotalBytes, long maxAgeMillis) {
-        return cleanLimits(ws, maxCount, maxTotalBytes, maxAgeMillis, null);
+        return cleanLimits(ws, maxCount, maxTotalBytes, maxAgeMillis, (String) null);
     }
 
     /** 同 cleanLimits，但 protectId（当前 active 快照）永不删（计入占用但跳过删除）。 */
     public static synchronized String cleanLimits(File ws, int maxCount,
                                                   long maxTotalBytes, long maxAgeMillis,
                                                   String protectId) {
+        java.util.Set<String> protect = new java.util.HashSet<String>();
+        if (protectId != null) protect.add(protectId);
+        return cleanLimits(ws, maxCount, maxTotalBytes, maxAgeMillis, protect);
+    }
+
+    /** 同 cleanLimits，protectIds 中多个快照永不删。 */
+    public static synchronized String cleanLimits(File ws, int maxCount,
+                                                  long maxTotalBytes, long maxAgeMillis,
+                                                  java.util.Set<String> protectIds) {
         File root = requireWs(ws);
         List<String> valid = new ArrayList<String>();
         Map<String, Long> sizes = new LinkedHashMap<String, Long>();
@@ -399,6 +526,7 @@ public class Snapshot {
             File dir = new File(new File(root, SNAP_DIR), id);
             try {
                 Meta m = readMeta(dir);
+                readCaptured(dir); // captured 损坏不算完好，cleanLimits 不误删
                 valid.add(id);
                 sizes.put(id, dirSize(dir));
                 times.put(id, m.time);
@@ -408,9 +536,13 @@ public class Snapshot {
         }
         // protect 不在最近 maxCount 个里时额外保留（与 clean 的 keep+protect 一致）
         int countLimit = maxCount;
-        if (maxCount >= 0 && protectId != null && valid.contains(protectId)
-                && valid.indexOf(protectId) < valid.size() - maxCount)
-            countLimit = maxCount + 1;
+        if (maxCount >= 0 && protectIds != null) {
+            int extra = 0;
+            for (String pid : protectIds)
+                if (pid != null && valid.contains(pid)
+                        && valid.indexOf(pid) < valid.size() - maxCount) extra++;
+            countLimit = maxCount + extra;
+        }
         long total = 0;
         for (long v : sizes.values()) total += v;
         long now = System.currentTimeMillis();
@@ -421,7 +553,9 @@ public class Snapshot {
             // 最旧的非保护快照；只剩保护快照时停（超限也如实保留）
             String oldest = null;
             for (String id : valid) {
-                if (!id.equals(protectId)) { oldest = id; break; }
+                if (protectIds == null || !protectIds.contains(id)) {
+                    oldest = id; break;
+                }
             }
             if (oldest == null) break;
             boolean overCount = maxCount >= 0 && valid.size() > countLimit;
@@ -445,15 +579,29 @@ public class Snapshot {
         String r = (deleteFailed ? "PARTIAL" : "OK") + " freed=" + freed
                 + " removed=" + removed + " kept=" + valid.size();
         if (corrupt > 0) r += " skippedCorrupt=" + corrupt;
-        if (protectId != null && valid.contains(protectId))
-            r += " protectedActive=" + protectId;
+        if (protectIds != null) {
+            java.util.List<String> kept = new ArrayList<String>();
+            for (String pid : protectIds)
+                if (pid != null && valid.contains(pid)) kept.add(pid);
+            if (!kept.isEmpty()) r += " protectedActive=" + joinComma(kept);
+        }
         if (deleteFailed) r += " deleteFailed=1";
         return r;
     }
 
+    private static String joinComma(java.util.List<String> l) {
+        StringBuilder sb = new StringBuilder();
+        for (String x : l) { if (sb.length() > 0) sb.append(','); sb.append(x); }
+        return sb.toString();
+    }
+
     private static boolean isValidSnapshot(File root, String id) {
         try {
-            readMeta(new File(new File(root, SNAP_DIR), id));
+            File dir = new File(new File(root, SNAP_DIR), id);
+            readMeta(dir);
+            // captured.txt 缺失/损坏（校验失败）同样不算完好：
+            // clean 跳过不删，避免把还能人工抢救的捕获清单误删。
+            readCaptured(dir);
             return true;
         } catch (RuntimeException e) {
             return false;
