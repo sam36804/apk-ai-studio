@@ -1,4 +1,28 @@
+# 构建产物与历史包（git add . 不得推上仓库）
 build/
 output/
-release.keystore
+*.apk
+*.aab
 *.idsig
+*_源码.zip
+# 本地备份与 GitHub 上传暂存集
+backup_*/
+gh_v*/
+# 钥匙与凭据（绝不入库）
+release.keystore
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+.env
+.env.*
+# app/assets/debug.p12 是随包分发的测试签名钥匙（非正式钥匙），例外保留
+!app/assets/debug.p12
+# 历史 404 HTML 冒充的 jar（未被构建引用；已跟踪文件需另行 git rm --cached）
+libs/apksig.jar
+# 工具链与杂项
+toolchain/
+__pycache__/
+*.log
+.DS_Store
