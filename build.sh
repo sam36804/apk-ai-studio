@@ -8,13 +8,13 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$TOOLS/android-sdk/build-tools/34.0.0"
 ANDROID_JAR="$TOOLS/android-sdk/platforms/android-34/android.jar"
 APP="$PWD/app"; BUILD="$PWD/build"
-OUT="$PWD/output/APK_AI工坊_v2.0.apk"
+OUT="$PWD/output/APK_AI工坊_v2.1.apk"
 rm -rf "$BUILD"; mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$PWD/output"
 "$BT/aapt2" compile --dir "$APP/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
   --java "$BUILD/gen" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 23 --version-name 2.0 "$BUILD/res.zip"
+  --version-code 24 --version-name 2.1 "$BUILD/res.zip"
 find "$APP/src" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
 javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar" \
   -d "$BUILD/classes" @"$BUILD/sources.txt"
