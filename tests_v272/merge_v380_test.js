@@ -622,6 +622,63 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
     ok(html.indexOf('�') < 0, '显示无替换符乱码');
   }
 
+  /* ---------- v3.8.2 复查修复：假状态/分组崩溃/同步警告 ---------- */
+  {
+    // AI 保存 ERROR：插件中心必须按文件真值显示，不留假已关闭
+    const cur = 'p1\t1\tcom.a\tprobe\t旧探针\t\t\n';
+    const { sandbox: sb, els } = load({
+      pluginText: () => cur,
+      pluginSave: () => 'ERROR: 目标包名不合法: x',
+    });
+    sb.lsposedList();
+    const r = sb.lsposedAiSave({ action: 'disable', id: 'p1' });
+    ok(/^ERROR:/.test(r), 'v382 AI 保存失败报 ERROR');
+    ok(sb.lsposedPlugins[0].enabled === true &&
+       els.lsposedList.innerHTML.indexOf('已打开') >= 0,
+      'v382 AI 保存失败后插件中心仍显示文件真值已打开');
+  }
+  {
+    // 目标为 __proto__/constructor 等也不能让分组渲染崩溃
+    const { sandbox: sb, els } = load({});
+    sb.lsposedPlugins = [
+      { id: 'p1', enabled: true, target: '__proto__', type: 'probe', name: '甲', cls: '', method: '' },
+      { id: 'p2', enabled: false, target: 'constructor', type: 'probe', name: '乙', cls: '', method: '' },
+    ];
+    sb.lsposedSaved = true;
+    let crashed = false;
+    try { sb.lsposedRender(); } catch (e) { crashed = true; }
+    ok(!crashed && els.lsposedList.innerHTML.indexOf('甲') >= 0,
+      'v382 特殊目标名分组渲染不崩溃');
+    eq(sb.pluginCenterStats().groups, 2, 'v382 特殊目标名分组计数正确');
+  }
+  {
+    // Java 双通道同步失败 warning 必须在统计行与 AI list 明示
+    const { sandbox: sb, els } = load({
+      pluginEx: () => ({ saved: true,
+        text: 'p1\t1\tcom.a\tprobe\t探针\t\t\n',
+        warning: 'SharedPreferences 同步失败：目标进程可能读旧配置' }),
+    });
+    sb.lsposedList();
+    ok(/同步失败/.test(els.lpStats.textContent),
+      'v382 同步失败警告显示在插件中心统计行');
+    ok(/同步失败/.test(sb.lsposedAiList()),
+      'v382 同步失败警告同步给 AI list');
+  }
+  {
+    // 重复 id 时点第二行只改第二行
+    let cur = 'p1\t1\tcom.a\tprobe\t甲\t\t\np1\t1\tcom.b\tprobe\t乙\t\t\n';
+    let saved = null;
+    const { sandbox: sb } = load({
+      pluginText: () => cur,
+      pluginSave: (x) => { saved = x; cur = x; return 'OK 已保存'; },
+    });
+    sb.lsposedList();
+    sb.lsposedToggle(1, false);
+    const rows = sb.lpParse(saved);
+    ok(rows[0].enabled === true && rows[1].enabled === false,
+      'v382 重复 id 点第二行只关第二行');
+  }
+
   console.log('----');
   console.log('merge_v380: ' + pass + ' pass / ' + fail + ' fail');
   process.exit(fail ? 1 : 0);

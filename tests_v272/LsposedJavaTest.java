@@ -90,6 +90,15 @@ public class LsposedJavaTest {
                 PluginConfig.parse(PluginConfig.withSeq("", 6)).isEmpty()
                         && PluginConfig.seqOf(
                                 PluginConfig.withSeq("", 6)) == 6);
+        // ---- v3.8.2 双通道修复方向 ----
+        check("reconcile 两边一致不修",
+                PluginConfig.reconcileAction(fileNewOff, fileNewOff) == 0);
+        check("reconcile 文件较新同步到 prefs",
+                PluginConfig.reconcileAction(prefsOldOn, fileNewOff) == 1);
+        check("reconcile prefs 较新写回文件(不拿旧文件覆盖)",
+                PluginConfig.reconcileAction(fileNewOff, prefsOldOn) == 2);
+        check("reconcile prefs 缺失按文件修复",
+                PluginConfig.reconcileAction(null, fileNewOff) == 1);
         System.out.println("----\nlsposed-java: " + pass + " pass / "
                 + fail + " fail");
         if (fail > 0) System.exit(1);
