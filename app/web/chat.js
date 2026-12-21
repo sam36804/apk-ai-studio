@@ -409,7 +409,7 @@ var _saveAi=saveAi;saveAi=function(){var ok=_saveAi();refreshModelChip();return 
 var _useProfile=useProfile;useProfile=function(i){_useProfile(i);refreshModelChip()};
 refreshModelChip();
 // 主题色
-var PALETTE=[['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
+var PALETTE=[['#ff6900','#f95d00'],['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
 function applyAccent(i){
   var c=PALETTE[i]||PALETTE[0];
   document.documentElement.style.setProperty('--accent',c[0]);
@@ -655,13 +655,13 @@ var BRIDGE_READONLY={rootCheck:1,listApps:1,listProjects:1,listDir:1,readFile:1,
 var BRIDGE_MUTATING={writeFile:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
   arscReplace:1,replaceIcon:1,packApk:1,packApkEx:1,packVersion:1,installApk:1,launchApp:1,
   appAction:1,mergeSplits:1,snapshotBegin:1,snapshotRollback:1,snapshotClean:1,
-  snapshotCleanLimits:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
+  snapshotCleanLimits:1,downloadUpdate:1,installUpdate:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
   reopenWorkspace:1,reopenMerge:1};
 function bridgeTimeoutSec(method,args,opts){
   if(opts&&opts.timeoutSec)return opts.timeoutSec;
   if(method==='killConfirmStatus'||method==='killConfirmForce')return 20;
   if(method==='runShellTimeout')return (+(args&&args[2])||toolTimeoutSec())+60;
-  if(method==='packApkEx'||method==='packApk'||method==='installApk')return 900;
+  if(method==='packApkEx'||method==='packApk'||method==='installApk'||method==='downloadUpdate')return 900;
   if(method==='openWorkspace'||method==='openWorkspaceSplits'||method==='reopenMerge')return 600;
   if(BRIDGE_MUTATING[method])return 300;
   if(method==='searchWorkspaceEx'||method==='dexSearch'||method==='analyzeApk')return 300;
@@ -2857,3 +2857,112 @@ function compressMsgs(msgs){
     return c;
   });
 }
+
+// ---- v3.1.0 更新检测（GitHub Releases）----
+var updateInfo=null,updatePath='',updateBusy=false;
+function cmpVer(a,b){
+  function parts(v){return String(v||'').replace(/^v/i,'').split(/[-+]/)[0].split('.')
+    .map(function(x){return parseInt(x,10)||0})}
+  var x=parts(a),y=parts(b),n=Math.max(x.length,y.length);
+  for(var i=0;i<n;i++){var d=(x[i]||0)-(y[i]||0);if(d)return d>0?1:-1}
+  return 0;
+}
+function parseRelease(json){
+  var r=typeof json==='string'?JSON.parse(json):json;
+  if(!isObj(r)||typeof r.tag_name!=='string')throw new Error('Release 数据不合法');
+  var assets=Array.isArray(r.assets)?r.assets:[];
+  var apks=assets.filter(function(a){return isObj(a)&&/\.apk$/i.test(strOr(a.name))
+    &&!/个人|personal/i.test(strOr(a.name))
+    &&/^https:\/\/github\.com\//.test(strOr(a.browser_download_url))});
+  apks.sort(function(a,b){
+    function score(x){return (/apk-ai-studio/i.test(x.name)?2:0)+(/v?\d+\.\d+/.test(x.name)?1:0)}
+    return score(b)-score(a)});
+  return {version:r.tag_name.replace(/^v/i,''),name:strOr(r.name),
+    notes:strOr(r.body),htmlUrl:strOr(r.html_url),
+    publishedAt:strOr(r.published_at),
+    asset:apks.length?{name:apks[0].name,url:apks[0].browser_download_url,
+      size:+apks[0].size||0}:null};
+}
+function openWebUrl(u){if(B&&B.openBrowser)B.openBrowser(u);else window.open(u)}
+function setUpdateStatus(t){var e=$('updateStatus');if(e)e.textContent=t}
+function checkUpdate(manual){
+  if(updateBusy){toast('更新检查/下载进行中');return Promise.resolve(null)}
+  if(!B||!B.callAsync){if(manual)toast('浏览器预览模式不能检查更新');return Promise.resolve(null)}
+  updateBusy=true;if(manual)setUpdateStatus('正在连接 GitHub 检查…');
+  return bridgeCall('checkUpdate',[],null,{timeoutSec:60}).then(function(r){
+    updateBusy=false;
+    if(/^ERROR/.test(String(r))){if(manual){setUpdateStatus(String(r));toast(String(r))}return null}
+    var info;
+    try{info=parseRelease(r)}catch(e){
+      if(manual){setUpdateStatus('更新数据解析失败：'+e.message);toast('更新数据解析失败')}return null}
+    lsSet('apkstudio_update_checked',String(Date.now()));
+    if(cmpVer(info.version,APP_VERSION)>0&&info.asset){
+      updateInfo=info;updatePath='';
+      var dot=$('updateDot');if(dot)dot.style.display='inline-block';
+      setUpdateStatus('发现新版本 v'+info.version+'（当前 v'+APP_VERSION+'）');
+      if(manual||lsGet('apkstudio_update_dismissed')!==info.version)showUpdate();
+      return info;
+    }
+    setUpdateStatus('已是最新版本 v'+APP_VERSION+'（GitHub 最新 v'+info.version+'）');
+    if(manual)toast('已是最新版本 v'+APP_VERSION);
+    return info;
+  });
+}
+function showUpdate(){
+  if(!updateInfo)return;
+  $('updateTitle').textContent='🎉 发现新版本 v'+updateInfo.version;
+  $('updateMeta').textContent='当前 v'+APP_VERSION+' → v'+updateInfo.version
+    +(updateInfo.asset?' · '+fmtSize(updateInfo.asset.size):'')
+    +(updateInfo.publishedAt?' · '+updateInfo.publishedAt.slice(0,10):'');
+  $('updateNotes').textContent=updateInfo.notes||'（无更新说明）';
+  $('updateBar').style.display='none';$('updateProg').textContent='';
+  $('updateBtn').textContent=updatePath?'立即安装':'下载并安装';
+  $('updateBtn').disabled=false;
+  $('updateScrim').style.display='block';$('updateBox').style.display='block';
+}
+function closeUpdate(){
+  $('updateScrim').style.display='none';$('updateBox').style.display='none';
+  if(updateInfo)lsSet('apkstudio_update_dismissed',updateInfo.version);
+}
+window.__updateProgress=function(pct,done,total){
+  var bar=$('updateBar'),fill=$('updateBarFill'),prog=$('updateProg');
+  if(!bar)return;bar.style.display='block';
+  if(pct>=0)fill.style.width=Math.min(100,pct)+'%';
+  prog.textContent='下载中 '+fmtSize(done)+(total>0?' / '+fmtSize(total)+'（'+pct+'%）':'');
+};
+window.__updateInstallResult=function(r){
+  toast(String(r));setUpdateStatus(String(r));
+  var b=$('updateBtn');if(b)b.disabled=false;
+};
+function updateAction(){
+  if(!updateInfo||updateBusy)return;
+  if(updatePath){installUpdateUi();return}
+  updateBusy=true;$('updateBtn').disabled=true;
+  $('updateProg').textContent='开始下载…';
+  bridgeCall('downloadUpdate',[updateInfo.asset.url,updateInfo.asset.name,
+    updateInfo.asset.size],null,{timeoutSec:900}).then(function(r){
+    updateBusy=false;
+    if(/^ERROR/.test(String(r))){
+      $('updateProg').textContent=String(r);$('updateBtn').disabled=false;
+      $('updateBtn').textContent='重试下载';toast(String(r));return}
+    try{updatePath=JSON.parse(r).path||''}catch(e){updatePath=''}
+    if(!updatePath){$('updateProg').textContent='下载结果不合法';$('updateBtn').disabled=false;return}
+    $('updateProg').textContent='下载完成，签名校验通过，正在调起安装…';
+    installUpdateUi();
+  });
+}
+function installUpdateUi(){
+  if(!updatePath)return;
+  $('updateBtn').disabled=true;$('updateBtn').textContent='立即安装';
+  bridgeCall('installUpdate',[updatePath],null,{timeoutSec:120}).then(function(r){
+    $('updateBtn').disabled=false;
+    $('updateProg').textContent=String(r);
+    toast(String(r));
+    if(/^OK/.test(String(r)))closeUpdate();
+  });
+}
+// 启动自动检查（每天最多一次，静默；有新版亮红点并弹窗一次）
+setTimeout(function(){
+  var last=+lsGet('apkstudio_update_checked')||0;
+  if(Date.now()-last>24*3600*1000)checkUpdate(false);
+},4000);

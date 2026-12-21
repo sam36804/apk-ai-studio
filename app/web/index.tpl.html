@@ -320,6 +320,11 @@
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
     <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
     <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
+  <div class="card"><div class="label">🔄 软件更新</div>
+    <div class="small">当前版本 <span class="appVer"></span> · 从 GitHub（sam36804/apk-ai-studio）检测新版本，下载后校验签名再安装。</div>
+    <div class="row" style="margin-top:10px"><button onclick="checkUpdate(true)">检查更新</button>
+    <button class="ghost" onclick="openWebUrl('https://github.com/sam36804/apk-ai-studio/releases')">看 Releases</button></div>
+    <div class="small" id="updateStatus" style="margin-top:8px"></div></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
@@ -337,7 +342,7 @@
   <button data-page="apps"><span class="ico">📱</span>应用</button>
   <button data-page="tools"><span class="ico">🧰</span>工具箱</button>
   <button data-page="term"><span class="ico">💻</span>终端</button>
-  <button data-page="me"><span class="ico">👤</span>我的</button>
+  <button data-page="me"><span class="ico">👤</span>我的<span id="updateDot" class="update-dot" style="display:none"></span></button>
 </nav>
 <div id="pickerScrim" onclick="closePicker()"></div>
 <div id="picker">
@@ -349,6 +354,18 @@
   <div id="pickerProjects" class="small">暂无</div>
   <div class="sect" style="margin-left:0">已安装应用</div>
   <div id="pickerApps" class="small">加载中…</div>
+</div>
+<div id="updateScrim" onclick="closeUpdate()"></div>
+<div id="updateBox">
+  <h3 id="updateTitle">发现新版本</h3>
+  <div class="small" id="updateMeta"></div>
+  <div id="updateNotes"></div>
+  <div id="updateBar"><div id="updateBarFill"></div></div>
+  <div class="small" id="updateProg"></div>
+  <div class="row" style="margin-top:14px">
+    <button class="ghost grow" onclick="closeUpdate()">以后再说</button>
+    <button class="grow" id="updateBtn" onclick="updateAction()">下载并安装</button>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <script>/*@core.js*//*@chat.js*//*@agent.js*/</script>

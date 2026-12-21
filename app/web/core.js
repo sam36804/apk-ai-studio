@@ -1,7 +1,7 @@
 
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.1.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -220,15 +220,18 @@ function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+' MB':n>1024?Math.ro
 document.querySelectorAll('nav button').forEach(function(b){
   b.onclick=function(){switchPage(b.dataset.page)};
 });
-function toggleTheme(){var light=document.body.classList.toggle('light');
-lsSet('apkstudio_theme',light?'light':'dark');
-  $('themeBtn').textContent=light?'🌙':'☀️'}
+function toggleTheme(){var dark=document.body.classList.toggle('dark');
+document.body.classList.toggle('light',!dark);
+lsSet('apkstudio_theme',dark?'dark':'light');
+  $('themeBtn').textContent=dark?'☀️':'🌙'}
 function confirmExecOn(){return lsGet('apkstudio_confirm_exec')==='1'}
 function setConfirmExec(on){if(!lsSet('apkstudio_confirm_exec',on?'1':'0')){toast('设置保存失败（存储不可用）');return}toast(on?'已开启执行前确认':'已关闭确认，AI 直接执行')}
 function agentMaxSteps(){var n=parseInt(lsGet('apkstudio_agent_steps')||'50',10);return isNaN(n)||n<1?50:Math.min(n,500)}
 function setAgentMaxSteps(v){var n=parseInt(v,10);if(isNaN(n)||n<1)n=50;lsSet('apkstudio_agent_steps',String(Math.min(n,500)));toast('Agent 步数上限 '+agentMaxSteps())}
 setTimeout(function(){var c=$('confirmExec');if(c)c.checked=confirmExecOn();var m=$('agentMaxSteps');if(m)m.value=agentMaxSteps()},0);
-if(lsGet('apkstudio_theme')==='light'){document.body.classList.add('light');
+if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
+  setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
+else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
 var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件模板',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能'};
 var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools'};
