@@ -1,0 +1,81 @@
+
+:root{--bg:#0d1117;--panel:#161c24;--panel2:#1e2733;--line:#2a3644;--text:#e8eef5;--muted:#8fa0b3;--accent:#35c759;--accent2:#1f7a44;--warn:#ffb340;--radius:16px}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);padding-bottom:76px}
+body.light{--bg:#f2f5f7;--panel:#ffffff;--panel2:#e9eff4;--line:#d3dee8;--text:#16232e;--muted:#5f7285}
+body.light input,body.light textarea,body.light select{background:#fff;color:var(--text)}
+body.light #editor,body.light pre{background:#fbfdff;color:#16232e}
+body.light nav,body.light header,body.light #composer{background:rgba(255,255,255,.97)}
+header{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;padding:10px 14px;background:rgba(13,17,23,.96);border-bottom:1px solid var(--line)}
+header .ttl{flex:1;min-width:0}header h1{margin:0;font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header .sub{color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iconbtn{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:8px 11px;font-size:15px}
+.chip{display:inline-block;background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:20px;padding:6px 12px;font-size:12.5px;margin:3px 4px 3px 0;cursor:pointer}
+.chip.on{background:var(--accent2);color:#fff;border-color:var(--accent2)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin:12px}
+.label{font-weight:700;margin-bottom:10px;font-size:15px}
+.small{font-size:12.5px;color:var(--muted);line-height:1.55}
+button{background:var(--accent2);color:#fff;border:0;border-radius:11px;padding:11px 16px;font-size:14.5px;font-weight:600;cursor:pointer}
+button:active{opacity:.8}button.ghost{background:var(--panel2);color:var(--text);border:1px solid var(--line)}
+button.danger{background:#8c2f2f}button:disabled{opacity:.45}
+input,textarea,select{width:100%;padding:12px;border:1.5px solid var(--line);border-radius:11px;margin:6px 0;font-size:14.5px;background:#0a0e13;color:var(--text)}
+.row{display:flex;gap:10px;align-items:center}.grow{flex:1}
+.app-row{display:flex;align-items:center;gap:12px;padding:13px 6px;border-bottom:1px solid var(--line);cursor:pointer}
+.app-ico{width:42px;height:42px;border-radius:11px;background:linear-gradient(135deg,var(--accent2),var(--accent));display:flex;align-items:center;justify-content:center;font-size:19px;flex:none;color:#fff}
+.app-row b{font-size:15px}.app-row .pkg{font-size:12px;color:var(--muted)}
+.badge{display:inline-block;background:var(--panel2);color:var(--accent);border:1px solid var(--line);border-radius:20px;padding:2px 10px;font-size:11.5px;margin:2px 4px 2px 0;cursor:pointer}
+.badge.warn{color:var(--warn)}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.kv b{text-align:right;word-break:break-all}
+.crumb{font-size:12.5px;color:var(--muted);word-break:break-all;margin-bottom:8px}.crumb span{color:var(--accent);cursor:pointer}
+.file-row{display:flex;align-items:center;gap:11px;padding:11px 6px;border-bottom:1px solid var(--line);cursor:pointer}
+.file-ico{font-size:19px;width:26px;text-align:center;flex:none}.file-row .nm{flex:1;word-break:break-all;font-size:14px}.file-row .sz{font-size:11.5px;color:var(--muted)}
+#editor{width:100%;height:52vh;background:#0a0e13;color:#d6f5df;border:1px solid var(--line);border-radius:12px;padding:12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55}
+pre{white-space:pre-wrap;word-break:break-all;background:#0a0e13;color:#c8f7d4;padding:12px;border-radius:12px;font-size:11.5px;max-height:46vh;overflow:auto;border:1px solid var(--line)}
+/* 对话（成品式 Agent 首页） */
+#page-chat{padding-bottom:8px}
+.welcome{margin:18px 16px 6px}.welcome .big{font-size:24px;font-weight:800;line-height:1.35}
+.welcome .sub{color:var(--muted);font-size:13px;margin-top:6px;line-height:1.6}
+#chatLog{padding:6px 12px}
+.chat-me{background:var(--accent2);color:#fff;border-radius:16px 16px 4px 16px;padding:11px 13px;margin:10px 0 10px 44px;font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
+.chat-ai{background:var(--panel);border:1px solid var(--line);border-radius:16px 16px 16px 4px;padding:11px 13px;margin:10px 24px 10px 0;font-size:14px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.think{border:1px dashed var(--line);border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12.5px;color:var(--muted)}
+.think summary{cursor:pointer;font-weight:600}.think .think-body{white-space:pre-wrap;word-break:break-word;margin-top:6px;max-height:32vh;overflow:auto}
+.chat-status{font-size:12px;color:var(--muted);margin-bottom:6px}
+.queue-item{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin:6px 0;font-size:13px}
+#composer{position:sticky;bottom:64px;z-index:15;margin:8px 12px;background:rgba(22,28,36,.98);border:1px solid var(--line);border-radius:18px;padding:10px;box-shadow:0 8px 28px rgba(0,0,0,.35)}
+#composer textarea{border:0;background:transparent;margin:0;padding:4px 6px;resize:none;outline:none}
+#attachRow{display:none;flex-wrap:wrap;margin-bottom:6px}
+.targetbar{display:flex;gap:8px;align-items:center;margin:10px 12px 2px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px 12px}
+.targetbar .tinfo{flex:1;min-width:0}.targetbar .tname{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.targetbar .tpkg{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pickerScrim{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:none}
+#picker{position:fixed;left:0;right:0;bottom:0;top:8vh;background:var(--panel);z-index:51;border-radius:20px 20px 0 0;padding:16px;overflow:auto;display:none;border-top:1px solid var(--line)}
+.modebar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:0 12px}
+/* 工具箱网格 */
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px}
+.tool{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px 8px;text-align:center;cursor:pointer}
+.tool .ico{font-size:27px;display:block;margin-bottom:7px}.tool b{font-size:13.5px;display:block}.tool span{font-size:11px;color:var(--muted);display:block;margin-top:3px;line-height:1.4}
+.sect{margin:16px 16px 2px;font-size:13px;font-weight:700;color:var(--muted);letter-spacing:1px}
+.menurow{display:flex;align-items:center;gap:12px;padding:14px 6px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14.5px}
+.menurow .arr{margin-left:auto;color:var(--muted)}
+.swatch{width:34px;height:34px;border-radius:50%;display:inline-block;margin:4px;cursor:pointer;border:3px solid transparent}
+.swatch.on{border-color:var(--text)}
+/* 抽屉 */
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30;display:none}
+#drawer{position:fixed;top:0;left:0;bottom:0;width:78vw;max-width:320px;background:var(--panel);z-index:31;transform:translateX(-105%);transition:transform .25s;padding:18px 16px;overflow:auto;border-right:1px solid var(--line)}
+#drawer.open{transform:none}
+#drawer h2{margin:4px 0 2px;font-size:19px}
+nav{position:fixed;bottom:0;left:0;right:0;background:rgba(13,17,23,.98);display:flex;border-top:1px solid var(--line);z-index:20}
+nav button{flex:1;background:none;color:var(--muted);border-radius:0;padding:9px 0 7px;font-size:11.5px;font-weight:500}
+nav button .ico{display:block;font-size:20px;margin-bottom:2px}
+nav button.on{color:var(--accent);font-weight:700}
+.page{display:none}.page.on{display:block}
+.backbar{display:flex;align-items:center;gap:10px;padding:12px 14px 0}.backbar b{font-size:16px}
+.toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:#000d;color:#fff;padding:10px 18px;border-radius:24px;font-size:13.5px;display:none;z-index:40;max-width:88vw;text-align:center}
+/* v2.8 */
+button{min-height:40px;border-radius:12px}
+input,textarea,select{border-radius:12px}
+.chat-ai,.chat-me{content-visibility:auto;contain-intrinsic-size:auto 80px}
+.diff{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:12px;font:12px/1.5 monospace;overflow-x:auto;white-space:pre}
+.diff .del{background:rgba(255,80,80,.18)}
+.diff .add{background:rgba(60,200,100,.18)}
