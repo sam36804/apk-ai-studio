@@ -54,9 +54,24 @@ def main():
     m = re.search(r"APP_VERSION\s*=\s*'([^']+)'", out)
     if not m:
         fail("拼接结果找不到 APP_VERSION 定义（core.js 版本单一来源丢了？）")
+    for marker in ("checkUpdate", "updateDot", "updateBox",
+                   "downloadUpdate", "installUpdate", "TaskEngine",
+                   "task_plan", "page-task", "Loop34"):
+        if marker not in out:
+            fail(f"拼接结果缺功能标记 {marker}"
+                 "（app/web 源与产物分叉？先把产物改动回灌 web 源）")
     if len(out) < 10000:
         fail(f"拼接结果异常小（{len(out)} 字符），疑似源文件截断")
 
+    if "--check" in sys.argv:
+        cur = app / "assets" / "index.html"
+        if not cur.is_file():
+            fail("--check: app/assets/index.html 不存在")
+        if cur.read_text(encoding="utf-8") != out:
+            fail("--check: app/assets/index.html 与 app/web/ 源拼接结果不一致"
+                 "（只改了产物或只改了源；请改 app/web/ 后重跑 assemble）")
+        print(f"ASSEMBLE_CHECK_OK {len(out.encode('utf-8'))} bytes APP_VERSION={m[1]}")
+        return
     assets = app / "assets"
     assets.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(assets), prefix=".index-", suffix=".tmp")

@@ -58,6 +58,12 @@ def check_apk(path):
                 problems.append(f"assets/index.html 残留未展开占位符 {leftover}")
             if not re.search(r"APP_VERSION\s*=\s*'[^']+'", index):
                 problems.append("assets/index.html 找不到 APP_VERSION 定义")
+            for marker in ("checkUpdate", "updateDot", "updateBox",
+                           "downloadUpdate", "installUpdate", "TaskEngine",
+                           "task_plan", "page-task"):
+                if marker not in index:
+                    problems.append(
+                        f"assets/index.html 缺功能标记 {marker}（前端源码/产物分叉？）")
         # LSPosed 合一完整性：模块坏了不能 BUILD_OK 假绿
         if "assets/xposed_init" in name_set:
             init = z.read("assets/xposed_init").decode("utf-8", "replace").strip()
