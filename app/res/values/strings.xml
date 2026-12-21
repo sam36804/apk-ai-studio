@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="xposed_description">APK AI 工坊：分析/改包 + LSPosed 现代 API 探针插件（BRIDGE_OK 日志确认注入）</string>
+</resources>
