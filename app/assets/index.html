@@ -38,6 +38,13 @@ input,textarea{width:100%;padding:12px;border:1.5px solid var(--line);border-rad
 #editor{width:100%;height:52vh;background:#0b120e;color:#d6f5df;border:1px solid var(--line);border-radius:12px;padding:12px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55}
 pre{white-space:pre-wrap;word-break:break-all;background:#0b120e;color:#c8f7d4;padding:12px;border-radius:12px;font-size:11.5px;max-height:46vh;overflow:auto;border:1px solid var(--line)}
 .chat-me{background:#1f4a33;border-radius:14px 14px 4px 14px;padding:11px 13px;margin:8px 0 8px 36px;font-size:14px;line-height:1.6}
+.think{border:1px dashed var(--line);border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:12.5px;color:var(--muted)}
+.think summary{cursor:pointer;font-weight:600}
+.think .think-body{white-space:pre-wrap;word-break:break-word;margin-top:6px;max-height:32vh;overflow:auto}
+.chat-status{font-size:12px;color:var(--muted);margin-bottom:6px}
+.queue-item{display:flex;gap:8px;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:7px 10px;margin:6px 0;font-size:13px}
+button.danger{background:#8c2f2f}
+button:disabled{opacity:.45}
 .chat-ai{background:var(--panel2);border-radius:14px 14px 14px 4px;padding:11px 13px;margin:8px 36px 8px 0;font-size:14px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
 nav{position:fixed;bottom:0;left:0;right:0;background:rgba(18,28,22,.97);display:flex;border-top:1px solid var(--line);z-index:5}
 nav button{flex:1;background:none;color:var(--muted);border-radius:0;padding:10px 0 8px;font-size:12px;font-weight:500}
@@ -115,7 +122,10 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label">AI 助手（带工作区上下文）</div>
     <div id="chatLog"></div>
     <textarea id="chatInput" rows="3" placeholder="比如：这个 APK 广告可能在哪？帮我看看 AndroidManifest"></textarea>
-    <div class="row"><button class="grow" onclick="sendChat()">发送</button><button class="ghost" onclick="clearChat()">清空对话</button></div><div class="small" id="chatCtxInfo"></div>
+    <div id="queueList"></div>
+    <div class="row"><button class="grow" id="sendBtn" onclick="sendChat()">发送</button><button class="danger" id="stopBtn" onclick="stopChat()" style="display:none">⏹ 停止</button><button class="ghost" onclick="clearChat()">清空</button></div>
+    <div class="row" id="insertRow" style="display:none;margin-top:8px"><button class="grow" onclick="insertChat()">➕ 插入并继续（停当前，带新要求续答）</button><button class="ghost" onclick="queueChat()">排队发送</button></div>
+    <div class="small" id="chatCtxInfo"></div>
   </div>
 </section>
 
@@ -140,7 +150,7 @@ nav button.on{color:var(--accent);font-weight:700}
     <button onclick="packVersion()">修改并打包</button>
     <div class="small" id="packResult"></div>
   </div>
-  <div class="card small"><b>APK AI 工坊 v1.0</b><br>用法：首页选应用或 APK 建工作区 → 文件页浏览编辑 → 分析页看报告 → AI 页带上下文提问 → 测试页抓日志、改版本号打包。<br>边界：原包不覆盖；AI 改文件先预览确认；Key 只存本机；root 命令白名单；测试签名与原版不同，装打包产物前先卸载原版。<br>v1.0：root 逐路径实测+授权引导、打包流式防大包溢出与 .so/arsc 对齐、工作区跟随存储回退、源 APK 变化提示重解包。v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
+  <div class="card small"><b>APK AI 工坊 v1.1</b><br>用法：首页选应用或 APK 建工作区 → 文件页浏览编辑 → 分析页看报告 → AI 页带上下文提问 → 测试页抓日志、改版本号打包。<br>边界：原包不覆盖；AI 改文件先预览确认；Key 只存本机；root 命令白名单；测试签名与原版不同，装打包产物前先卸载原版。<br>v1.1：聊天流式回复、思考过程折叠展示（接口不返回思考时只显示发送/等待/字数/耗时状态）、回复中可停止/插入新要求/排队发送。v1.0：root 逐路径实测+授权引导、打包流式防大包溢出与 .so/arsc 对齐、工作区跟随存储回退、源 APK 变化提示重解包。v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
 </section>
 
 <nav>
@@ -338,12 +348,173 @@ function saveAi(){
   $('aiBaseUrl').value=s.baseUrl||'';$('aiModel').value=s.model||'';$('aiKey').value=s.key||'';
 }catch(e){}})();
 var aiCallbacks={},seq=0,chatHistory=[];
-function clearChat(){chatHistory=[];$('chatLog').innerHTML='';$('chatCtxInfo').textContent='';toast('对话已清空')}
+var activeReq=null,chatQueue=[],holdPump=false;
+function clearChat(){chatQueue=[];stopChat(true);renderQueue();chatHistory=[];$('chatLog').innerHTML='';$('chatCtxInfo').textContent='';toast('对话已清空')}
 window.__aiCallback=function(id,ok,status,body){var cb=aiCallbacks[id];delete aiCallbacks[id];if(cb)cb(ok,status,body)};
+function setChatBusy(busy){
+  $('stopBtn').style.display=busy?'':'none';
+  $('insertRow').style.display=busy?'flex':'none';
+  $('sendBtn').textContent=busy?'排队发送':'发送';
+  $('chatInput').placeholder=busy?'AI 回复中…可输入新要求，点「插入并继续」或「排队发送」':'比如：这个 APK 广告可能在哪？帮我看看 AndroidManifest';
+}
+function renderQueue(){
+  $('queueList').innerHTML=chatQueue.map(function(q,i){
+    return '<div class="queue-item"><span class="grow">⏳ 排队 '+(i+1)+'：'+esc(q.slice(0,80))+'</span>'+
+      '<button class="ghost" style="padding:4px 10px" onclick="dropQueue('+i+')">✕</button></div>'}).join('');
+}
+function dropQueue(i){chatQueue.splice(i,1);renderQueue()}
+function queueChat(){
+  var t=$('chatInput').value.trim();if(!t){toast('先输入要排队的要求');return}
+  chatQueue.push(t);$('chatInput').value='';renderQueue();toast('已排队，当前回复完自动发送');
+}
+function stopChat(silent){
+  if(!activeReq)return;
+  var r=activeReq;
+  if(B&&B.httpCancel)B.httpCancel(r.id);
+  finishReq(r,'stopped');
+  if(!silent)toast('已停止');
+}
+function insertChat(){
+  var t=$('chatInput').value.trim();if(!t){toast('先输入要插入的要求');return}
+  $('chatInput').value='';
+  holdPump=true;stopChat(true);holdPump=false;
+  // 插入要求排到队首，立即发送（带上被打断的已答内容上下文）
+  chatQueue.unshift('【中途插入要求，请结合上面已答内容继续】'+t);
+  renderQueue();pumpQueue();
+}
+function pumpQueue(){
+  if(activeReq||!chatQueue.length)return;
+  var t=chatQueue.shift();renderQueue();sendChat(t);
+}
+function reqStatus(r){
+  var sec=((Date.now()-r.start)/1000).toFixed(1);
+  var phase=r.answer?'回答中':(r.reasoning?'思考中':(r.gotChunk?'等待内容':'已发送，等待响应'));
+  return phase+' · 思考 '+r.reasoning.length+' 字 · 回答 '+r.answer.length+' 字 · '+sec+' 秒';
+}
+function renderReq(r){
+  if(!r.el)return;
+  r.el.querySelector('.chat-status').textContent=
+    r.done?(r.doneLabel+' · 耗时 '+((r.end-r.start)/1000).toFixed(1)+' 秒 · 回答 '+r.answer.length+' 字')
+          :reqStatus(r);
+  var think=r.el.querySelector('.think');
+  if(r.reasoning){
+    think.style.display='';
+    think.querySelector('summary').textContent='💭 思考过程（'+r.reasoning.length+' 字，点开看）';
+    think.querySelector('.think-body').textContent=r.reasoning;
+  }else think.style.display='none';
+  r.el.querySelector('.chat-answer').textContent=r.answer||(r.done?'':'…');
+}
+function finishReq(r,how,errText){
+  if(!r||r.done)return;
+  r.done=true;r.end=Date.now();
+  clearInterval(r.timer);
+  if(activeReq===r)activeReq=null;
+  setChatBusy(false);
+  if(how==='ok'){
+    r.doneLabel='✅ 已完成';
+    chatHistory.push({role:'user',content:r.text});
+    chatHistory.push({role:'assistant',content:r.answer});
+  }else if(how==='stopped'){
+    r.doneLabel='⏹ 已停止（保留已答部分）';
+    if(r.answer){
+      chatHistory.push({role:'user',content:r.text});
+      chatHistory.push({role:'assistant',content:r.answer+'\n（此回答被用户中途停止，未答完）'});
+    }
+  }else{
+    r.doneLabel='❌ 失败';
+    if(!r.answer)r.answer=errText||'请求失败';
+  }
+  if(chatHistory.length>20)chatHistory=chatHistory.slice(-20);
+  renderReq(r);
+  if(r.el)r.el.scrollIntoView({behavior:'smooth'});
+  if(!holdPump)pumpQueue();
+}
+function splitThink(r,delta){
+  // 处理正文里内嵌的 <think>...</think>
+  r.rawAnswer=(r.rawAnswer||'')+delta;
+  var raw=r.rawAnswer,ans='',think='',i=0;
+  while(i<raw.length){
+    var a=raw.indexOf('<think>',i);
+    if(a<0){ans+=raw.slice(i);break}
+    ans+=raw.slice(i,a);
+    var b=raw.indexOf('</think>',a+7);
+    if(b<0){think+=raw.slice(a+7);i=raw.length}
+    else{think+=raw.slice(a+7,b);i=b+8}
+  }
+  r.answer=ans;
+  r.embeddedThink=think;r.reasoning=r.baseReasoning+think;
+}
+function applyDelta(r,msg){
+  if(!msg)return;
+  var think=msg.reasoning_content||msg.reasoning||msg.thinking||'';
+  if(think){r.baseReasoning+=think;r.reasoning=r.baseReasoning+(r.embeddedThink||'');}
+  var content=msg.content||'';
+  if(content)splitThink(r,content);
+  renderReq(r);
+}
+window.__aiStream=function(id,type,status,data){
+  var r=activeReq;
+  if(!r||r.id!==id||r.done)return;
+  if(type==='chunk'){
+    r.gotChunk=true;
+    var line=String(data||'');
+    if(line.indexOf('data:')===0)line=line.slice(5).trim();
+    if(!line||line==='[DONE]'){renderReq(r);return}
+    try{
+      var d=JSON.parse(line);
+      var ch=(d.choices||[])[0]||{};
+      applyDelta(r,ch.delta||ch.message||{});
+    }catch(e){/* 非 JSON 行忽略 */}
+    return;
+  }
+  if(type==='cancelled'){finishReq(r,'stopped');return}
+  if(type==='error'){
+    if(!r.gotChunk&&!r.answer&&!r.fellBack){fallbackNonStream(r,'流式连接失败，改非流式重试…');return}
+    finishReq(r,'error','请求失败：'+String(data||'').slice(0,500));return;
+  }
+  if(type==='done'){
+    if(status<200||status>=300){
+      if(!r.answer&&!r.fellBack&&(status===400||status===404||status===422)){
+        fallbackNonStream(r,'接口不支持流式（HTTP '+status+'），改非流式重试…');return;
+      }
+      var out=data;try{out=JSON.parse(data).error.message||out}catch(e){}
+      finishReq(r,'error','请求失败（HTTP '+status+'）：'+String(out).slice(0,500));return;
+    }
+    if(data){ // 非流式完整响应
+      try{
+        var d=JSON.parse(data);
+        var msg=((d.choices||[])[0]||{}).message||{};
+        applyDelta(r,msg);
+      }catch(e){if(!r.answer)splitThink(r,String(data))}
+    }
+    finishReq(r,'ok');
+  }
+};
+function fallbackNonStream(r,note){
+  r.fellBack=true;
+  r.el.querySelector('.chat-status').textContent=note;
+  var payload=JSON.parse(JSON.stringify(r.payload));delete payload.stream;
+  var id='cb'+(++seq);r.id=id;
+  aiCallbacks[id]=function(ok,status,body){
+    if(r.done)return;
+    if(!ok){finishReq(r,'error','请求失败（HTTP '+status+'）：'+String(body).slice(0,500));return}
+    try{
+      var d=JSON.parse(body);
+      applyDelta(r,((d.choices||[])[0]||{}).message||{});
+    }catch(e){splitThink(r,String(body))}
+    finishReq(r,'ok');
+  };
+  if(B&&B.httpPost)B.httpPost(r.url,JSON.stringify(r.headers),JSON.stringify(payload),id);
+  else finishReq(r,'error','无网络桥');
+}
 function sendChat(prefill){
   var s;try{s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}')}catch(e){s={}}
   if(!s.baseUrl||!s.model||!s.key){alert('先填 AI 设置');return}
   var text=prefill||$('chatInput').value.trim();if(!text)return;
+  if(activeReq){ // 回复中点发送 = 排队
+    chatQueue.push(text);$('chatInput').value='';renderQueue();
+    toast('已排队，当前回复完自动发送');return;
+  }
   var m=text.match(/版本号?[^0-9]*(\d+\.\d+\.\d+)/);
   if(m&&/修改|改|打包/.test(text)){
     $('chatLog').innerHTML+='<div class="chat-me">'+esc(text)+'</div>';
@@ -361,20 +532,23 @@ function sendChat(prefill){
   var msgs=[{role:'system',content:'你是 Android APK 分析与修改助手，回答简洁直接。\n'+ctx}]
     .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
   $('chatCtxInfo').textContent='上下文：报告 '+(report?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
-  var payload={model:s.model,temperature:0,messages:msgs};
-  var id='cb'+(++seq);
-  aiCallbacks[id]=function(ok,status,body){
-    var out=body;
-    try{var d=JSON.parse(body);out=d.choices[0].message.content}catch(e){}
-    if(!ok)out='请求失败（HTTP '+status+'）：'+String(out).slice(0,500);
-    else{chatHistory.push({role:'user',content:text});chatHistory.push({role:'assistant',content:out});
-      if(chatHistory.length>20)chatHistory=chatHistory.slice(-20)}
-    $('chatLog').innerHTML+='<div class="chat-ai">'+esc(out)+'</div>';
-    $('chatLog').lastChild.scrollIntoView({behavior:'smooth'});
-  };
-  if(B&&B.httpPost)B.httpPost(s.baseUrl.replace(/\/$/,'')+'/chat/completions',
-    JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+s.key}),
-    JSON.stringify(payload),id);
+  var payload={model:s.model,temperature:0,messages:msgs,stream:true};
+  var bubble=document.createElement('div');bubble.className='chat-ai';
+  bubble.innerHTML='<div class="chat-status">已发送，等待响应…</div>'+
+    '<details class="think" style="display:none"><summary>💭 思考过程</summary><div class="think-body"></div></details>'+
+    '<div class="chat-answer">…</div>';
+  $('chatLog').appendChild(bubble);
+  bubble.scrollIntoView({behavior:'smooth'});
+  var r={id:'cb'+(++seq),text:text,answer:'',rawAnswer:'',reasoning:'',baseReasoning:'',embeddedThink:'',
+    start:Date.now(),el:bubble,done:false,gotChunk:false,fellBack:false,
+    url:s.baseUrl.replace(/\/$/,'')+'/chat/completions',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+s.key},
+    payload:payload};
+  activeReq=r;setChatBusy(true);renderReq(r);
+  r.timer=setInterval(function(){if(!r.done)renderReq(r)},300);
+  if(B&&B.httpPostStream)B.httpPostStream(r.url,JSON.stringify(r.headers),JSON.stringify(payload),r.id);
+  else if(B&&B.httpPost)fallbackNonStream(r,'当前版本无流式桥，改非流式…');
+  else finishReq(r,'error','浏览器预览模式无网络桥');
 }
 function packVersion(v){
   var nv=v||$('newVersion').value.trim();
