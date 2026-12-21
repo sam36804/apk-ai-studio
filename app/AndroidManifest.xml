@@ -13,10 +13,53 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <application android:label="APK AI 工坊" android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true">
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- 分享 APK 到工坊直接打开分析 -->
+            <intent-filter android:label="用 APK AI 工坊分析">
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/vnd.android.package-archive"/>
+            </intent-filter>
+            <!-- 部分文件管理器/聊天软件把 APK 当二进制分享，导入时校验确为 APK -->
+            <intent-filter android:label="用 APK AI 工坊分析">
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/octet-stream"/>
+            </intent-filter>
+            <!-- 用工坊打开 APK 文件 -->
+            <intent-filter android:label="用 APK AI 工坊分析">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:mimeType="application/vnd.android.package-archive"/>
+            </intent-filter>
+            <!-- MIME 不准时按 .apk 后缀兜底（pathPattern 需逐级写全，避免抢其它文件） -->
+            <intent-filter android:label="用 APK AI 工坊分析">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content"/>
+                <data android:scheme="file"/>
+                <data android:host="*"/>
+                <data android:mimeType="*/*"/>
+                <data android:pathPattern=".*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.apk"/>
+                <data android:pathPattern=".*\\.APK"/>
+                <data android:pathPattern=".*\\..*\\.APK"/>
+                <data android:pathPattern=".*\\..*\\..*\\.APK"/>
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.APK"/>
             </intent-filter>
         </activity>
     </application>
