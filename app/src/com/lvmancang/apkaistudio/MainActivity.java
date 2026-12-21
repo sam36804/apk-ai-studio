@@ -90,7 +90,11 @@ public class MainActivity extends Activity {
 
 
     @Override
+    public void onBackPressed() { moveTaskToBack(true); }
+
+    @Override
     protected void onDestroy() {
+        try { stopService(new Intent(this, KeepAliveService.class)); } catch (Exception ignored) {}
         try { if (bridge != null) bridge.shutdown(); } catch (Exception ignored) {}
         try { if (webView != null) webView.destroy(); } catch (Exception ignored) {}
         super.onDestroy();
@@ -4373,6 +4377,14 @@ public class MainActivity extends Activity {
 
 
         @JavascriptInterface
+        public void keepAlive(boolean on) {
+            try {
+                Intent i = new Intent(MainActivity.this, KeepAliveService.class);
+                if (on) startForegroundService(i); else stopService(i);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
         public String installApk(String path, String pkg, boolean uninstallFirst) {
             try {
                 checkInterrupted();
@@ -4398,6 +4410,37 @@ public class MainActivity extends Activity {
                     beforeCode = before.versionCode;
                     beforeUpdate = before.lastUpdateTime;
                 } catch (Exception ignored) {}
+                // 先暂存到 /data/local/tmp（卸载前收集已装应用的 split）
+                String[] splits = null;
+                try { splits = getPackageManager().getApplicationInfo(apkPkg, 0).splitSourceDirs; }
+                catch (Exception ignored) {}
+                String tmp = "/data/local/tmp/apkai_" + System.currentTimeMillis();
+                StringBuilder stage = new StringBuilder("mkdir -p " + tmp + " && cp "
+                        + shellQuote(apkFile.getAbsolutePath()) + " " + tmp + "/base.apk");
+                String files = tmp + "/base.apk";
+                if (splits != null && splits.length > 0) {
+                    if (beforeCode != pi.versionCode)
+                        return Verify.failed("Split 应用不能改 versionCode（与已装 split 不一致），未卸载、未安装");
+                    for (int i = 0; i < splits.length; i++) {
+                        File signed = new File(getExternalCacheDir(), "split" + i + ".apk");
+                        Packer.signWithResult(MainActivity.this, new File(splits[i]), signed);
+                        stage.append(" && cp ").append(shellQuote(signed.getAbsolutePath()))
+                                .append(" ").append(tmp).append("/split").append(i).append(".apk");
+                        files += " " + tmp + "/split" + i + ".apk";
+                    }
+                    // base 须与 split 同签名，统一用内置密钥重签
+                    File base = new File(getExternalCacheDir(), "base_signed.apk");
+                    Packer.signWithResult(MainActivity.this, apkFile, base);
+                    stage.append(" && cp ").append(shellQuote(base.getAbsolutePath()))
+                            .append(" ").append(tmp).append("/base.apk");
+                    notes.append("Split 应用：base 与 split 已用内置密钥重签。\n");
+                }
+                try {
+                    CmdResult st = runSu(stage.toString(), 120000);
+                    if (st.exit != 0) return Verify.failed("暂存 APK 失败，未卸载: " + st.err);
+                } catch (Exception e) {
+                    return Verify.failed("暂存 APK 失败（无 root？）: " + e.getMessage());
+                }
                 if (uninstallFirst) {
                     CmdResult un;
                     try { un = runSu("pm uninstall " + apkPkg, 60000); }
@@ -4423,7 +4466,9 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 CmdResult r;
                 try {
-                    r = runSu("pm install -r -d " + shellQuote(apkFile.getAbsolutePath()), 300000);
+                    r = runSu((files.indexOf(' ') < 0 ? "pm install -r -d " : "pm install-multiple -r -d ")
+                            + files, 300000);
+                    if (r.exit == 0) runSu("rm -rf " + tmp, 30000);
                 } catch (Exception e) {
                     return Verify.failed("安装失败（无 root？）: " + e.getMessage());
                 }
@@ -5309,7 +5354,7 @@ public class MainActivity extends Activity {
                         c.setRequestMethod("POST");
                         c.setDoOutput(true);
                         c.setConnectTimeout(30000);
-                        c.setReadTimeout(90000);
+                        c.setReadTimeout(3600000);
                         JSONObject h = new JSONObject(headersJson);
                         Iterator<String> keys = h.keys();
                         while (keys.hasNext()) {
