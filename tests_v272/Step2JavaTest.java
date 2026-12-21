@@ -320,6 +320,16 @@ public class Step2JavaTest {
                     "窗口未满应判覆盖");
             assertTrue(!MainActivity.logcatWindowCovers(
                     "", 1700000000000L, 4000), "空输出不应判覆盖");
+            // v3.1.3：行首空格 epoch + 首行分隔行，窗口判定须解析到时间戳
+            StringBuilder sb2 = new StringBuilder("--------- beginning of main\n");
+            for (int i = 0; i < 4000; i++)
+                sb2.append(" 1700000100.000  1  1 I tag: line\n");
+            assertTrue(!MainActivity.logcatWindowCovers(
+                    sb2.toString(), 1700000000000L, 4000),
+                    "行首空格窗口满且最早晚于启动应判不覆盖");
+            assertTrue(MainActivity.logcatWindowCovers(
+                    sb2.toString(), 1700000200000L, 4000),
+                    "行首空格窗口满但最早早于启动应判覆盖");
         });
         System.out.println("----");
         System.out.println("step2-java: " + pass + " pass / " + fail + " fail");

@@ -234,6 +234,11 @@ public class Step3JavaTest {
                     "别包崩溃段误命中");
             assertTrue(MainActivity.findCrashSegment(log, "com.x",
                     since + 60000L) == null, "旧崩溃段误命中");
+            // v3.1.3：logcat -v epoch 行首有空格，时间戳须能解析
+            String logSp = " 1700000001.000  1  2 E AndroidRuntime: FATAL EXCEPTION: main\n"
+                    + " 1700000001.001  1  2 E AndroidRuntime: Process: com.x, PID: 222\n";
+            assertTrue(MainActivity.findCrashSegment(logSp, "com.x", since) != null,
+                    "行首空格 epoch 崩溃段未找到");
             assertTrue(MainActivity.findCrashSegment("", "com.x", since) == null
                     && MainActivity.findCrashSegment(null, "com.x", since) == null,
                     "空日志不应有崩溃段");

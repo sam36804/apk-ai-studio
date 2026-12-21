@@ -77,6 +77,7 @@ function load(env) {
     lsposedPluginList: () => env.bridgeHandler ? env.bridgeHandler('lsposedPluginList', []) : '',
     lsposedPluginSave: (s) => env.bridgeHandler ? env.bridgeHandler('lsposedPluginSave', [s]) : 'OK',
     cancelAgentCalls: () => { rec.cancelAgentCalls++; },
+    isPersonalBuild: () => !!env.personalBuild,
     httpPost(url, headersJson, body, id) {
       rec.http.push({ url, body, id });
       const isMcp = url.indexOf('mcp.test') >= 0;
@@ -1650,6 +1651,217 @@ test('v311', '底栏五等分与输入按钮不撑圆', async () => {
   assert(/#composer button\{[^}]*white-space:nowrap/.test(css),'输入按钮会换行撑圆');
   assert(/nav\{[^}]*background:var\(--panel\)/.test(css),'底栏非不透明');
 });
+
+
+/* ---------- v3.1.2 个人版更新拦截 ---------- */
+function updateEnv(personal, tag) {
+  return { storage: AI_STORAGE, personalBuild: personal, bridgeHandler: m => {
+    if (m === 'checkUpdate') return JSON.stringify({ tag_name: tag, body: '新功能说明', assets: [
+      { name: 'apk-ai-studio-' + tag + '.apk', browser_download_url: 'https://github.com/a/c.apk', size: 10 }] });
+    if (m === 'downloadUpdate') return JSON.stringify({ path: '/cache/updates/c.apk' });
+    if (m === 'installUpdate') return 'OK 已提交安装';
+    return 'bridge-ok:' + m; } };
+}
+test('v312', '个人版手动检查有新版：弹窗警告+按钮禁用+不下载', async () => {
+  const ctx = load(updateEnv(true, 'v99.0.0')); const sb = ctx.sandbox;
+  await sb.checkUpdate(true);
+  assert(ctx.els.updateBox.style.display === 'block', '个人版有新版未弹窗');
+  assert(/99\.0\.0/.test(ctx.els.updateTitle.textContent), '弹窗版本错');
+  assert(/这是个人版/.test(ctx.els.updateNotes.textContent)
+    && /公开版/.test(ctx.els.updateNotes.textContent)
+    && /个人提示词会没/.test(ctx.els.updateNotes.textContent)
+    && /等个人版包/.test(ctx.els.updateNotes.textContent),
+    '弹窗警告文案不全: ' + ctx.els.updateNotes.textContent);
+  assert(ctx.els.updateBtn.disabled === true, '个人版下载按钮未禁用');
+  assert(/个人版不可在此更新/.test(ctx.els.updateBtn.textContent),
+    '按钮文案错: ' + ctx.els.updateBtn.textContent);
+  assert(/个人版/.test(ctx.els.updateStatus.textContent), '状态文案未提个人版');
+  sb.updateAction(); // 即使绕过禁用按钮直调，也不得下载
+  await sleep(30);
+  assert(!ctx.rec.bridge.some(c => c.method === 'downloadUpdate'),
+    '个人版仍调用了 downloadUpdate');
+  assert(!ctx.rec.bridge.some(c => c.method === 'installUpdate'),
+    '个人版仍调用了 installUpdate');
+});
+test('v312', '个人版自动检查有新版：同样拦截', async () => {
+  const ctx = load(updateEnv(true, 'v99.0.0')); const sb = ctx.sandbox;
+  await sb.checkUpdate(false);
+  assert(ctx.els.updateBox.style.display === 'block', '自动检查未弹窗');
+  assert(ctx.els.updateBtn.disabled === true, '自动检查按钮未禁用');
+  sb.updateAction();
+  await sleep(30);
+  assert(!ctx.rec.bridge.some(c => c.method === 'downloadUpdate'),
+    '自动检查个人版仍下载');
+});
+test('v312', '公开版有新版：按钮可用且可下载安装', async () => {
+  const ctx = load(updateEnv(false, 'v99.0.0')); const sb = ctx.sandbox;
+  await sb.checkUpdate(true);
+  assert(ctx.els.updateBox.style.display === 'block', '公开版有新版未弹窗');
+  assert(ctx.els.updateBtn.disabled === false, '公开版按钮被误禁用');
+  assert(ctx.els.updateBtn.textContent === '下载并安装',
+    '公开版按钮文案错: ' + ctx.els.updateBtn.textContent);
+  assert(!/这是个人版/.test(ctx.els.updateNotes.textContent), '公开版误带个人版警告');
+  sb.updateAction();
+  assert(await waitFor(() => ctx.rec.bridge.some(c => c.method === 'downloadUpdate')),
+    '公开版未调用 downloadUpdate');
+  assert(await waitFor(() => ctx.rec.bridge.some(c => c.method === 'installUpdate')),
+    '公开版下载后未调用 installUpdate');
+});
+test('v312', '个人版无新版：不弹窗不误报', async () => {
+  const ctx = load(updateEnv(true, 'v0.0.1')); const sb = ctx.sandbox;
+  await sb.checkUpdate(true);
+  assert(!ctx.els.updateBox || ctx.els.updateBox.style.display !== 'block', '无新版误弹窗');
+  assert(/已是最新版本/.test(ctx.els.updateStatus.textContent),
+    '状态文案错: ' + ctx.els.updateStatus.textContent);
+});
+
+/* ---------- v3.1.3 评审1-6 ---------- */
+test('v313', '有新版无APK附件：单独提示不谎报最新', async () => {
+  const ctx = load({ storage: AI_STORAGE, bridgeHandler: m => {
+    if (m === 'checkUpdate') return JSON.stringify({ tag_name: 'v99.0.0', body: '说明', assets: [
+      { name: 'src.zip', browser_download_url: 'https://github.com/a/s.zip', size: 1 }] });
+    return 'bridge-ok:' + m; } });
+  const sb = ctx.sandbox;
+  await sb.checkUpdate(true);
+  assert(/没有 APK 安装包附件/.test(ctx.els.updateStatus.textContent),
+    '无附件未单独提示: ' + ctx.els.updateStatus.textContent);
+  assert(!/已是最新版本/.test(ctx.els.updateStatus.textContent), '无附件谎报最新');
+  assert(!ctx.els.updateBox || ctx.els.updateBox.style.display !== 'block', '无附件不应弹下载窗');
+});
+test('v313', 'downloadUpdate不在修改互斥集', async () => {
+  const fs = require('fs'); const src = fs.readFileSync('app/web/chat.js', 'utf8');
+  const m = src.match(/var BRIDGE_MUTATING=\{[^}]*\}/);
+  assert(m && !/downloadUpdate/.test(m[0]), 'downloadUpdate 仍在 BRIDGE_MUTATING');
+  assert(m && /installUpdate/.test(m[0]), 'installUpdate 应仍在互斥集');
+});
+
+/* ---------- v3.3 合并：项目记忆/持久计划/replace_text（另一 AI） ---------- */
+test('v330', '项目记忆按工作区隔离并限制长度', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/demo-a';
+  const keyA = sandbox.projectStoreKey('project_memory');
+  sandbox.lsSet(keyA, '架构：Java + WebView');
+  assert(sandbox.projectMemory() === '架构：Java + WebView', '项目记忆读取失败');
+  sandbox.wsPath = '/projects/demo-b';
+  assert(sandbox.projectMemory() === '', '不同工作区串记忆');
+  sandbox.wsPath = '/projects/demo-a';
+  assert(sandbox.projectMemory() === '架构：Java + WebView', '切回工作区后记忆丢失');
+});
+test('v330', '任务计划按工作区持久化并保留勾选状态', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/demo-a';
+  assert(sandbox.setProjectPlan(['分析结构', '修复构建']), '计划保存失败');
+  let plan = sandbox.projectPlan(); plan[0].done = true; sandbox.saveProjectPlan(plan);
+  sandbox.wsPath = '/projects/demo-b';
+  assert(sandbox.projectPlan().length === 0, '不同工作区共享任务计划');
+  sandbox.wsPath = '/projects/demo-a';
+  plan = sandbox.projectPlan();
+  assert(plan.length === 2 && plan[0].done && !plan[1].done, '计划状态未持久化');
+  assert(sandbox.setProjectPlan(['分析结构', '修复构建', '真机验证']), '计划更新失败');
+  plan = sandbox.projectPlan();
+  assert(plan.length === 3 && plan[0].done && !plan[2].done, '更新计划时未保留已有完成状态');
+});
+test('v330', 'Agent 项目记忆工具可写入并读取当前工作区', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/agent-memory';
+  const w = await sandbox.runToolAsync('project_memory_write', { content: '构建命令：bash build.sh\n状态：待真机验证' }, null);
+  assert(/已保存/.test(w), '写入工具未报告保存成功：' + w);
+  const r = await sandbox.runToolAsync('project_memory_read', {}, null);
+  assert(/bash build.sh/.test(r) && /待真机验证/.test(r), '读取工具未返回记忆：' + r);
+});
+test('v330', 'replace_text 精确补丁：参数校验、原子桥调用与结果回传', async () => {
+  const ctx = load({ bridgeHandler: (method, args) =>
+    method === 'replaceText'
+      ? (args[0] === '/ws/A.java' && args[1] === 'int a = 1;'
+          && args[2] === 'int a = 2;' && args[3] === 1
+          ? '[状态: verified] 精确补丁已原子写入；匹配 1 处；SHA-256 abc'
+          : 'ERROR: 参数不匹配')
+      : 'bridge-ok:' + method });
+  const { sandbox, rec } = ctx;
+  const bad = await settle(sandbox.runToolAsync('replace_text',
+    { path: '/ws/A.java', expected_old: '', replacement: 'x' }, null));
+  assert(bad.ok && /^ERROR:/.test(bad.v), '空 expected_old 未拒绝');
+  assert(rec.bridge.length === 0, '非法补丁仍调用 Java 桥');
+  const good = await settle(sandbox.runToolAsync('replace_text',
+    { path: '/ws/A.java', expected_old: 'int a = 1;', replacement: 'int a = 2;' }, null));
+  assert(good.ok && /\[状态: verified\]/.test(good.v), '有效补丁未返回 verified: ' + JSON.stringify(good));
+  const call = rec.bridge.find(x => x.method === 'replaceText');
+  assert(call && JSON.stringify(call.args) === JSON.stringify(['/ws/A.java','int a = 1;','int a = 2;',1]),
+    'Java 桥参数不正确: ' + JSON.stringify(call));
+});
+
+test('v330', '合并：记忆 append 不丢旧事实+疑似密钥拒绝+结构化 todo 持久计划+replaceText 互斥', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/merge';
+  await sandbox.runToolAsync('project_memory_write', { content: '架构：Java' }, null);
+  const ap = await sandbox.runToolAsync('project_memory_write', { content: '构建：bash build.sh', mode: 'append' }, null);
+  assert(/已保存/.test(ap) && /架构：Java/.test(sandbox.projectMemory()) && /bash build.sh/.test(sandbox.projectMemory()), 'append 丢旧事实');
+  const bad = await sandbox.runToolAsync('project_memory_write', { content: 'api_key=abcd1234efgh5678' }, null);
+  assert(/^ERROR:/.test(bad) && !/abcd1234/.test(sandbox.projectMemory()), '疑似密钥未拒绝');
+  const td = await sandbox.runToolAsync('todo_write', { items: [{ title: '改文件', tool: 'replace_text' }, '验证'] }, null);
+  assert(/已更新/.test(td) && sandbox.projectPlan().length === 2 && sandbox.projectPlan()[0].text === '改文件', '结构化 todo 未持久化计划: ' + td);
+  assert(sandbox.BRIDGE_MUTATING.replaceText === 1, 'replaceText 未纳入桥互斥');
+});
+
+/* ---------- v3.2 任务引擎 ---------- */
+test('v320', '结构化规划+持久化+统一信封+完成报告', async () => {
+  const ctx = load({ storage: AI_STORAGE, modelQueue: [
+    { content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'todo_write',
+      arguments: JSON.stringify({ items: [{ title: '改文件', tool: 'write_file', risk: '覆盖', verify: '打包' }, '验证'] }) } }] },
+    { content: '完成' }],
+    bridgeHandler: m => m === 'snapshotBegin' ? 'snap-320' : 'bridge-ok:' + m });
+  const sb = ctx.sandbox; sb.wsPath = '/ws/test';
+  sb.sendAgent('多步任务', S);
+  assert(await waitFor(() => sb.agentRun === null), '任务未完成');
+  const hist = sb.taskHistory();
+  assert(hist.length && hist[0].status === 'done', '历史无 done 任务');
+  assert(hist[0].snapshotId === 'snap-320', '快照未记录');
+  assert(hist[0].steps.some(x => x.title === '改文件' && x.tool === 'write_file'), '结构化步骤丢失');
+  assert(hist[0].toolResults.length && hist[0].toolResults[0].operation === 'todo_write' &&
+    'success' in hist[0].toolResults[0] && 'validation' in hist[0].toolResults[0], '信封不统一');
+  assert(hist[0].report && hist[0].report.stepsTotal >= 4, '完成报告缺失');
+  assert(!sb.loadTask(), '完成后 current 应清除');
+});
+test('v320', '暂停在边界生效、继续恢复', async () => {
+  const ctx = load({ storage: AI_STORAGE, modelQueue: [
+    { content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'todo_write', arguments: '{"items":["a"]}' } }] },
+    { content: '完' }],
+    bridgeHandler: m => m === 'snapshotBegin' ? { result: 'snap-p', delay: 30 } : 'bridge-ok:' + m });
+  const sb = ctx.sandbox; sb.wsPath = '/ws/test';
+  sb.sendAgent('暂停任务', S);
+  assert(await waitFor(() => sb.agentRun && sb.agentRun.task), '任务未建');
+  sb.agentRun.pauseTask();
+  await sleep(80);
+  assert(sb.agentRun && sb.agentRun.task.status === 'paused', '未暂停');
+  assert(ctx.rec.modelReqs.length === 0, '暂停后仍调模型');
+  sb.agentRun.resumeTask();
+  assert(await waitFor(() => sb.agentRun === null), '继续后未完成');
+  assert(sb.taskHistory()[0].status === 'done', '继续后状态不对');
+});
+test('v320', '失败保留现场+重启恢复标 interrupted 不自动重跑', async () => {
+  const ctx = load({ storage: AI_STORAGE });
+  const sb = ctx.sandbox;
+  const t = sb.createTaskRecord('中断任务', '/ws/test', 'com.x');
+  t.snapshotId = 'snap-x'; sb.taskSetStep(t, 'execute', 'running'); sb.persistTask(t);
+  const restored = sb.restoreInterruptedTask();
+  assert(restored && restored.status === 'interrupted', '未标 interrupted');
+  assert(restored.snapshotId === 'snap-x', '现场快照丢失');
+  assert(sb.taskHistory().some(x => x.id === t.id), '历史未保留现场');
+  const env = sb.toolResultEnvelope('pack_apk', 'ERROR: 编译失败', 12);
+  assert(env.success === false && env.validation === 'failed' && env.errorCode, '失败信封不对');
+});
+test('v320', '连续任务无串扰', async () => {
+  const ctx = load({ storage: AI_STORAGE, modelQueue: [{ content: '一' }, { content: '二' }],
+    bridgeHandler: m => m === 'snapshotBegin' ? 'snap-' + Math.random() : 'bridge-ok:' + m });
+  const sb = ctx.sandbox; sb.wsPath = '/ws/test';
+  sb.sendAgent('任务一', S);
+  assert(await waitFor(() => sb.agentRun === null), '一未完');
+  sb.sendAgent('任务二', S);
+  assert(await waitFor(() => sb.agentRun === null), '二未完');
+  const h = sb.taskHistory();
+  assert(h.length === 2 && h[0].goal === '任务二' && h[1].goal === '任务一', '历史串扰');
+});
+
 
 (async () => {
   console.log('目标: ' + htmlPath);

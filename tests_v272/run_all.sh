@@ -33,6 +33,7 @@ fi
 
 node tests_v272/run_tests.js "$HTML" || note_fail "[js] run_tests.js"
 node tests_v272/process_tree_test.js || note_fail "[js] process_tree_test.js"
+node tests_v272/loop_test.js || note_fail "[js] loop_test.js"
 
 echo "---- 固定夹具 APK ----"
 VERSION_NAME="$(sed -n 's/^VERSION_NAME="${VERSION_NAME:-\([^}]*\)}".*/\1/p' build.sh | head -n 1)"
