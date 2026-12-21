@@ -620,7 +620,7 @@ body.dark #composer{background:#1c1c20}
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.8.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.8.2'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -2938,13 +2938,14 @@ function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1
 * v3.8 起优先走 lsposedPluginListEx 的 saved 真值区分「未落盘默认探针」与
 * 「用户真保存的同 id 探针」；旧桥无 Ex 时 saved=null，退回同 id 启发式明示。 */
 var lsposedSaved=null;
+var lsposedWarn=''; /* 双通道同步失败警告（Java ListEx warning），明示不假装已生效 */
 function lpReadConfig(){
 if(B&&B.lsposedPluginListEx){
 var r;try{r=String(B.lsposedPluginListEx())}
 catch(e){return {error:'ERROR: 读取插件配置失败：'+((e&&e.message)||e)}}
 if(r.indexOf('ERROR:')===0)return {error:r};
 try{var o=JSON.parse(r);
-if(o&&typeof o.text==='string')return {text:o.text,saved:o.saved===true};
+if(o&&typeof o.text==='string')return {text:o.text,saved:o.saved===true,warning:String(o.warning||'')};
 }catch(e){}
 return {error:'ERROR: lsposedPluginListEx 返回结构不合法，未假装为空'};
 }
@@ -2960,7 +2961,7 @@ return Array.isArray(list)&&list.length===1&&list[0].id===LP_DEFAULT_ID&&
 }
 /* 分组（纯函数）：items.i 为原列表下标，搜索过滤后仍可按 id 定位 */
 function pluginGroups(list){
-var map={},order=[];
+var map=Object.create(null),order=[];
 (list||[]).forEach(function(p,i){
 var key=p.target||'';
 if(!map[key]){map[key]={target:key,label:key||'所有作用域',items:[]};order.push(key)}
@@ -2973,7 +2974,7 @@ function pluginCenterStats(list,saved){
 list=list||lsposedPlugins;
 if(saved===undefined)saved=(list===lsposedPlugins?lsposedSaved:null);
 var on=list.filter(function(p){return p.enabled}).length;
-var targets={};list.forEach(function(p){targets[p.target||'']=1});
+var targets=Object.create(null);list.forEach(function(p){targets[p.target||'']=1});
 return {total:list.length,enabled:on,disabled:list.length-on,
 groups:Object.keys(targets).length,
 defaultOnly:saved!==true&&lpIsDefaultOnly(list)};
@@ -3050,7 +3051,7 @@ if(stats)stats.textContent=st.defaultOnly
 ?'仅有默认探针（Java 已确认未落盘、未生效）：点开关或新建保存后才落盘生效。'
 :'仅有默认探针展示（可能未落盘、未生效）：点开关或新建保存后才落盘；若你已保存过同名探针则为已保存配置（桥暂不能区分）。')
 :'共 '+st.total+' 个插件 · 已打开 '+st.enabled+' · 已关闭 '+st.disabled+' · '+
-st.groups+' 个目标分组。开关即时保存，重启目标应用后生效。';
+st.groups+' 个目标分组。开关即时保存，重启目标应用后生效。'+(lsposedWarn?' ⚠️ '+lsposedWarn:'');
 if(!lsposedPlugins.length){pluginGroupsCache=[];
 el.innerHTML='<div class="small">暂无插件，在下方新建一个探针，写好后在这里打开/关闭。</div>';return}
 var kwEl=$('lpSearch'),kw=kwEl?String(kwEl.value||'').trim().toLowerCase():'';
@@ -3106,7 +3107,7 @@ var rc=lpReadConfig();
 if(rc.missing)return lsposedBridgeMissing(rc.missing);
 if(rc.error){toast(rc.error);var el=$('lsposedList');
 if(el)el.textContent='读取插件配置失败：'+rc.error;return false}
-lsposedPlugins=lpParse(rc.text);lsposedSaved=rc.saved;lsposedRender();return true}
+lsposedPlugins=lpParse(rc.text);lsposedSaved=rc.saved;lsposedWarn=rc.warning||'';lsposedRender();return true}
 function lsposedSave(note){
 if(!B||!B.lsposedPluginSave)return lsposedBridgeMissing('lsposedPluginSave');
 var r;
@@ -3119,7 +3120,7 @@ lsposedList(); /* 以文件真值刷新，保存失败不留假状态 */
 return v.ok}
 function lsposedToggle(i,want){var shown=lsposedPlugins[i];if(!shown)return;
 if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回）');return}
-var p=lsposedPlugins.filter(function(x){return x.id===shown.id})[0];
+var p=(lsposedPlugins[i]&&lsposedPlugins[i].id===shown.id)?lsposedPlugins[i]:lsposedPlugins.filter(function(x){return x.id===shown.id})[0];
 if(!p){toast('插件已被删除或配置已变，列表已刷新');return}
 p.enabled=(want===undefined?!p.enabled:!!want);
 lsposedSave((p.enabled?'已打开「':'已关闭「')+(p.name||p.id)+'」，重启目标应用后生效')}
@@ -3138,7 +3139,8 @@ lsposedRestartTarget()}
 function lsposedDel(i){var shown=lsposedPlugins[i];if(!shown)return;
 if(!confirm('删除插件「'+(shown.name||shown.id)+'」？'))return;
 if(!lsposedList()){toast('读取现有插件配置失败，已中止删除（未写回）');return}
-var idx=-1;lsposedPlugins.forEach(function(x,j){if(x.id===shown.id)idx=j});
+var idx=(lsposedPlugins[i]&&lsposedPlugins[i].id===shown.id)?i:-1;
+if(idx<0)lsposedPlugins.forEach(function(x,j){if(x.id===shown.id&&idx<0)idx=j});
 if(idx<0){toast('插件已被删除，列表已刷新');return}
 var wasLast=lsposedPlugins.length===1;
 lsposedPlugins.splice(idx,1);
@@ -3244,7 +3246,7 @@ var rc=lpReadConfig();
 if(rc.missing)return 'ERROR: 桥不可用（无 lsposedPluginList），读不到插件配置，未假装为空';
 if(rc.error)return rc.error;
 var list=lpParse(rc.text);
-lsposedPlugins=list;lsposedSaved=rc.saved;lsposedRender();
+lsposedPlugins=list;lsposedSaved=rc.saved;lsposedWarn=rc.warning||'';lsposedRender();
 if(!list.length)return '当前无插件配置。新建用 lsposed_plugin_save action=create，用户也可在插件中心新建。';
 var st=pluginCenterStats(list,rc.saved);
 var head='插件中心共 '+st.total+' 个插件（已打开 '+st.enabled+'，已关闭 '+st.disabled+'，'+st.groups+' 个目标分组），按目标包分组：';
@@ -3256,7 +3258,7 @@ var on=g.items.filter(function(x){return x.p.enabled}).length;
 return '目标应用：'+(g.target||'所有作用域')+'（'+on+'/'+g.items.length+' 已打开）\n'+g.items.map(function(x){var p=x.p;
 return '- '+(x.i+1)+'. '+lpName(p)+' id='+p.id+' '+(p.enabled?'[已打开]':'[已关闭]')+' 管理目标='+(p.target||'所有作用域')+
 ' type='+p.type+(p.cls?' '+p.cls+'.'+p.method:'')}).join('\n')}).join('\n');
-return head+'\n'+body+'\n用户可在插件中心用开关打开/关闭（整组开关作用于全组），改动重启目标应用后生效。';
+return head+(rc.warning?'\n⚠️ '+rc.warning:'')+'\n'+body+'\n用户可在插件中心用开关打开/关闭（整组开关作用于全组），改动重启目标应用后生效。';
 }
 function lsposedAiSave(args){
 var v=validatePluginCfg(args);
@@ -3314,8 +3316,9 @@ var sr;
 try{sr=String(B.lsposedPluginSave(lpSerialize(list)))}
 catch(e){return 'ERROR: 插件配置保存失败：'+((e&&e.message)||e)}
 var verdict=lpSaveVerdict(sr);
-if(verdict.ok||verdict.partial)lsposedSaved=true; /* 文件已落盘 */
-lsposedPlugins=list;lsposedRender(); /* 同步刷新插件中心 */
+if(verdict.ok||verdict.partial){lsposedSaved=true; /* 文件已落盘 */
+lsposedPlugins=list;lsposedWarn=verdict.partial?verdict.msg:'';lsposedRender()} /* 同步刷新插件中心 */
+else lsposedList(); /* 保存失败：按文件真值刷新，不留假开关状态 */
 if(verdict.partial)
 return '[状态: partial] '+verb+'，但 '+verdict.msg+' 不得宣称插件已生效。';
 if(!verdict.ok)return 'ERROR: 插件配置保存失败：'+sr.slice(0,300);
