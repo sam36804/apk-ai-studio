@@ -4,6 +4,22 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## v4.1.0（versionCode 61：架构整理 + 流式/预览/方法 Hook）
+- v4.0 架构整理（行为不变）：ProcessManager（CallGate/WsLocks/UnconfirmedKills/HttpGate）与 CrashLog（启动判定/崩溃段/窗口）从 MainActivity 拆出，旧入口保留兼容；工具规格单一表 TOOL_SPECS（名称/类别/只读/超时/确认/注入拦截），前端注册、只读、确认、注入拦截派生，Java ToolSpecs 同表。
+- Agent 流式输出：stream:true 增量接收思考/正文，tool_calls 按 index 拼 name/arguments，界面节流渲染；接口不支持流式（400/404/422 且无 chunk）自动改非流式重试。
+- 改动先预览 diff 再落盘：write_file/replace_text 落盘前在对话区展开 diff 预览，写入后更新为已写入记录；确认开关开启时仍先确认。
+- 插件 method_hook：记录方法参数与原返回值，可按 boolean/int/long/float/double/string/null/void 规格修改返回值；类型不符不替换并打 HOOK_FAIL，回调门控沿用（关掉/改配置旧 Hook 不生效）。插件中心与 AI lsposed_plugin_save（return_value/log_args）支持，配置字段向后兼容。实验功能，真机未验。
+- smali：交《smali可行性验证.md》，真集成待单 dex 样本验证后单版本推进，本版不冒充已集成。
+- 真机未验：Agent 流式拼装、diff 预览时序、method_hook 参数/返回值、架构拆分后全流程。注入链本身已于 v3.9.2 真机验证。
+
+## v3.9.3（versionCode 58：评审五项修复）
+- 真机注入链已验证（v3.9.2，2026-12-21 用户实测）：LSPosed 启用工坊+勾作用域后，日志 INJECTED→BRIDGE_OK，目标开屏已显示「注入成功」Toast。本版在此基础上修评审问题，不加新功能；MainActivity 拆分风险大，本版不全拆。
+- dex 索引：dexIndex/dexXref/methodDetail 改按文件内容 SHA-256 哈希缓存（流式算哈希不整份读入，单条目缓存、换内容先清旧索引防双份占内存，加载核对字节哈希防中途改文件）；callAsyncMode 与 dex 三方法捕获 Throwable（含 OutOfMemoryError），OOM 明示回调错误，不再被 FutureTask 吞掉等超时。
+- 插件门控与去重：Hook 撤不掉靠回调门控——applyConfig 更新当前生效清单，method_log/toast/onResume 回调先查身份是否仍在清单，关掉/删除/配置缺失的旧 Hook 不再打日志/弹 Toast；旧 seq 晚到忽略、同 seq 不同内容仍更新（同步失败 file_only 时远端旧配置先装 Hook、Provider 新配置关掉的不复活）。去重键改身份键（id+类型+目标+类+方法+toast 文字），改类/方法重新 Hook、改文字重新弹。
+- 注入命令判定引号感知：Java InjectGuard 与前端 injectShellBlockReason 同口径按引号分段/分词/掩码，logcat -d | grep -E 'error|mount|reboot' 不再误拦；引号外真命令、双引号内命令替换仍拦，单引号内 $(...) 不执行不误拦。
+- loop.js 瘦身：近千行未接线引擎删除，只留 agent.js 实际调用的 loopSystemPrompt 提示词（31 行）；staging_v34 与对比/自查等一次性报告移出仓库与源码包（.gitignore 防回流）。
+- 验证：见本版测试记录（JS 全套+Java 全套+run_all+真编译验签）。真机未验本版五项修复的实机表现（关插件后旧 Hook 门控、改类/文字重 Hook、大 APK 索引缓存/OOM 回调、引号命令放行），注入链本身已于 v3.9.2 真机验证。
+
 ## v3.9.2（versionCode 57：注入 Toast 不弹修复）
 - 根因判断：v3.9.1 同步已确认（RemotePreferences 已写入）但目标不弹「注入成功」，可疑点在目标进程侧——配置只在 Application.attach 回调里读，attach 时机可能已过/被加固壳影响，错过则配置永不生效；且 Toast 在 Activity.onCreate 时弹，窗口未显示易被吞。
 - 修：HookEntry.onPackageReady 立刻读 RemotePreferences 并 applyConfig（不需要 Context）；attach 回调保留作 Provider 兜底（Provider seq 更新时补应用），seq+pkg 已应用守卫防重复 hook 方法/重复加 toast 插件，单插件 hook 失败撤守卫供 attach 重试、已成功插件级去重。Toast 改 Activity.onResume 后延迟 600ms 用 applicationContext 弹，每进程每插件只弹一次，失败 HOOK_FAIL 并撤已弹标记可下次重试；INJECTED/BRIDGE_OK 各阶段日志保留（新增 source=remote-immediate / already applied / Activity onResume）。
@@ -228,7 +244,7 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 （`TOOLS` / `JAVA_HOME` / `BT` / `ANDROID_JAR`），或把工具链放工程内
 `toolchain/`（jdk + android-sdk 布局）；都没设时借用别工程
 `~/workspace/kaiadan_apk/tools` 并大字警告。
-版本在 build.sh 顶部（当前 3.9.0 / versionCode 55），界面
+版本在 build.sh 顶部（当前 3.9.3 / versionCode 58），界面
 `app/web/core.js` 的 `APP_VERSION` 必须同步，不一致拒绝构建。
 `VERSION_NAME`/`VERSION_CODE` 可用环境变量覆盖但会校验格式（防路径穿越）；
 同版产物已存在时拒绝覆盖，重打同版显式 `ALLOW_OVERWRITE=1 bash build.sh`。
