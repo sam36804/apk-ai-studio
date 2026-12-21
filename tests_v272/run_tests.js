@@ -1837,6 +1837,77 @@ test('v410','method_hook 配置往返与校验',async()=>{
  assert(sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'foo',return_value:'bad:1'}).error,'坏返回值未拒');
 });
 
+test('v411','流式空/错误/纯文本/只有思考不假完成，429详情保留',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ async function one(events){
+   let id='';sb.B.httpPostStream=(u,h,b,i)=>{id=i};
+   sb.B.httpCancel=()=>{};
+   const pr=sb.httpStreamTracked('https://x.test','{}','{}',{onId:i=>{id=i}});
+   events.forEach(e=>sb.__aiStream(id,e[0],e[1],e[2]));
+   return pr;
+ }
+ let r=await one([['done',200,'']]);
+ assert(!r.ok&&/空响应/.test(r.body),'空SSE假完成 '+JSON.stringify(r));
+ r=await one([['chunk',200,'data: {"error":{"message":"quota boom"}}'],['done',200,'']]);
+ assert(!r.ok&&/quota boom/.test(r.body),'错误JSON假完成 '+JSON.stringify(r));
+ r=await one([['done',200,'plain text answer']]);
+ assert(!r.ok&&r.body==='plain text answer','纯文本被合成空choices '+JSON.stringify(r));
+ r=await one([['chunk',200,'data: {"choices":[{"delta":{"reasoning_content":"想"}}]}'],['done',200,'']]);
+ assert(!r.ok&&/只有思考/.test(r.body),'只有思考假完成 '+JSON.stringify(r));
+ r=await one([['done',429,'{"error":{"message":"rate limited detail"}}']]);
+ assert(!r.ok&&r.status===429&&/rate limited detail/.test(r.body),'429详情丢失 '+JSON.stringify(r));
+ r=await one([['chunk',200,'data: {"choices":[{"delta":{"content":"好"}}]}'],['done',200,'']]);
+ assert(r.ok&&JSON.parse(r.body).choices[0].message.content==='好','正常流式被误杀 '+JSON.stringify(r));
+});
+test('v411','流式无数据超时：长回答不掐、超时等确认才settle',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ let id='';sb.B.httpPostStream=(u,h,b,i)=>{id=i};sb.B.httpCancel=()=>{};
+ let pr=sb.httpStreamTracked('https://x.test','{}','{}',{idleTimeoutSec:0.06,onId:i=>{id=i}});
+ await sleep(35);sb.__aiStream(id,'chunk',200,'data: {"choices":[{"delta":{"content":"a"}}]}');
+ await sleep(35);sb.__aiStream(id,'chunk',200,'data: {"choices":[{"delta":{"content":"b"}}]}');
+ await sleep(35);sb.__aiStream(id,'done',200,'');
+ let r=await pr;
+ assert(r.ok&&JSON.parse(r.body).choices[0].message.content==='ab','长回答被总时长掐断 '+JSON.stringify(r));
+ let settled=false;sb.B.httpPostStream=(u,h,b,i)=>{id=i};
+ pr=sb.httpStreamTracked('https://x.test','{}','{}',{idleTimeoutSec:0.04,onId:i=>{id=i}});
+ pr.then(()=>{settled=true});
+ await sleep(90);
+ assert(!settled,'超时未等Java确认就假settle');
+ sb.__aiStream(id,'cancelled',0,'');
+ r=await pr;
+ assert(settled&&!r.ok&&r.timedOut,'超时确认后结果错 '+JSON.stringify(r));
+});
+test('v411','插件字段保真：显示清洗不写回、超限不静默截断、返回值验值',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const raw='x\t1\tcom.a\tmethod_hook\t 名 \tcom.a.Main\tfoo\t  hi \\\\u0041 \tstring:  x  \t1\n';
+ const list=sb.lpParse(raw);
+ assert(list[0].name===' 名 '&&list[0].text==='  hi \\u0041 '&&list[0].returnSpec==='string:  x  ',
+   'lpParse清洗写回 '+JSON.stringify(list[0]));
+ const back=sb.lpParse(sb.lpSerialize(list))[0];
+ assert(back.text===list[0].text&&back.returnSpec===list[0].returnSpec,'保真往返错 '+JSON.stringify(back));
+ assert(sb.validateReturnSpec('boolean:yes'),'boolean坏值未拒');
+ assert(sb.validateReturnSpec('int:9999999999'),'int越界未拒');
+ assert(sb.validateReturnSpec('double:NaN'),'double NaN未拒');
+ assert(!sb.validateReturnSpec('string:  x  '),'string空格误拒');
+ assert(sb.validatePluginCfg({action:'create',type:'toast',text:'x'.repeat(101)}).error,'text超限静默截断');
+ const cfg=sb.validatePluginCfg({action:'create',type:'toast',text:'  hi  '}).cfg;
+ assert(cfg&&cfg.text==='  hi  ','AI text被trim '+JSON.stringify(cfg));
+});
+test('v411','diff审批：预览后拒绝不落盘、接受只一份diff',async()=>{
+ let writes=0;
+ const ctx=load({storage:Object.assign({},AI_STORAGE,{apkstudio_confirm_exec:'1'}),
+   bridgeHandler:m=>{if(m==='readFile')return 'old\nline';if(m==='writeFile'){writes++;return 'OK'}return 'bridge-ok:'+m}});
+ const sb=ctx.sandbox;
+ sb.confirm=()=>false;
+ let r=await settle(sb.runToolAsync('write_file',{path:'a.txt',content:'new\nline'},null));
+ assert(r.ok&&/用户拒绝/.test(r.v)&&writes===0,'拒绝后仍落盘 writes='+writes+' r='+JSON.stringify(r));
+ assert(/已拒绝|未落盘/.test(ctx.els.chatLog.innerHTML),'拒绝标签不真实');
+ ctx.els.chatLog.innerHTML='';sb.confirm=()=>true;
+ r=await settle(sb.runToolAsync('write_file',{path:'a.txt',content:'new\nline'},null));
+ assert(r.ok&&r.v==='OK'&&writes===1,'接受后未写入 '+JSON.stringify(r));
+ assert((ctx.els.chatLog.innerHTML.match(/class="diff"/g)||[]).length===1,'write双份diff');
+});
+
 (async () => {
   console.log('目标: ' + htmlPath);
   let pass = 0, fail = 0; const byGroup = {};
