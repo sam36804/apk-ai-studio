@@ -14,7 +14,7 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-    <application android:label="APK AI 工坊" android:icon="@mipmap/ic_launcher"
+    <application android:label="APK AI 工坊" android:description="@string/xposed_description" android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true" android:requestLegacyExternalStorage="true">
         <activity android:name=".MainActivity" android:exported="true"
@@ -68,11 +68,10 @@
             </intent-filter>
         </activity>
         <service android:name=".KeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>
-        <!-- LSPosed 模块合一：工坊本身即模块，启用后勾目标应用作用域注入 -->
-        <meta-data android:name="xposedmodule" android:value="true"/>
-        <meta-data android:name="xposeddescription" android:value="APK AI 工坊：分析/改包 + LSPosed 探针插件（BRIDGE_OK 日志确认注入）"/>
-        <meta-data android:name="xposedminversion" android:value="93"/>
-        <meta-data android:name="xposedscope" android:resource="@array/xposed_scope"/>
+        <!-- 现代 LSPosed 模块：META-INF/xposed/module.prop + java_init.list + scope.list -->
+        <provider android:name="io.github.libxposed.service.XposedProvider"
+            android:authorities="com.lvmancang.apkaistudio.XposedService"
+            android:exported="true"/>
         <!-- 插件配置只读导出，供被注入的目标进程读取（不含密钥） -->
         <provider android:name=".PluginConfigProvider"
             android:authorities="com.lvmancang.apkaistudio.plugins"
