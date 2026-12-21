@@ -308,14 +308,16 @@
   <div class="card"><div class="label">🪝 工坊本身就是 LSPosed 模块（合一）</div>
     <div class="small">不用再装 LSPilot。用法：① 打开 LSPosed → 模块 → 启用「APK AI 工坊」；② 点进工坊的作用域，勾选目标应用（如 tech.pingx.watchface，已预推荐）；③ 回到这里启用探针插件；④ 强停并重启目标应用；⑤ 在终端/logcat 里搜 BRIDGE_OK，看到 plugin loaded 与 Activity onCreate 且 PID 是目标进程，即注入成功。改插件后要重启目标应用才生效。真机注入效果以日志为准。</div>
     <div class="row" style="margin-top:8px"><button onclick="lsposedList()">刷新插件列表</button>
+    <button class="ghost" onclick="lsposedSyncRetry()">重试同步</button>
     <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button>
     <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
     <div class="small" style="margin-top:6px">作用域只能在 LSPosed 界面手动勾（模块→APK AI 工坊→作用域→勾目标应用），工坊内改不了。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
   <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
-    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志（同名重载全覆盖）。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
+    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志（同名重载全覆盖）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
     <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
     <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
-    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="method_log">方法调用日志</option></select></div>
+    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option></select></div>
+    <input type="text" id="lpText" placeholder="提示文字（屏幕提示用，留空=注入成功）">
     <input type="text" id="lpCls" placeholder="类名（方法日志用）"><input type="text" id="lpMethod" placeholder="方法名（方法日志用）">
     <input type="hidden" id="lpEditId">
     <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
