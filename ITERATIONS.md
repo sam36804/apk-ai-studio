@@ -1,3 +1,10 @@
+## v2.6
+主题：Agent 不卡死 + 改包能力补齐 + 打包安装闭环。
+- P0：异步桥 callAsync/cancelCall，Agent 停止、工具耗时显示、超时可调回传部分输出；Axml 结构化编辑（任意长度 versionName/label、权限增删、exported）、Arsc 字符串、DexTools 等长替换修校验、图标替换；install/launch/force_stop + 打包卡片按钮 + 失败崩溃段；Snapshot 增量快照/变更/回滚。
+- P1：Agent 历史上下文/截断注明/read_file 分段；Dex 边界/MUTF-8/类上下文/字符串引用扫描；split 清单/分目录/合并；报告 SHA-256/组件/权限分级/导出 MD；产物唯一命名/失败阶段/自定义 keystore；MCP tools/list + Agent 调用。
+- P2：hex/图片预览/排序/修改标记/正则搜索；终端多行历史/logcat 实时 PID 过滤；会话自动保存/工作区管理/模型测试；版本号单一来源、build.sh 工具链参数化。
+- 未做/限制：arsc 修改仅等长；dex 替换仅编码等长；split 合并未自动清 Manifest split 属性、资源 id 冲突以 base 为准；shell 命令直接改的文件若未被工具捕获，快照回滚会明确报无法恢复；大 dex 仍整份读入（解析有边界检查）。
+
 ## v2.5
 图标按用户提供的图形式更换：裁内层圆角方块生成五档 mipmap（48/72/96/144/192）、圆形 ic_launcher_round、自适应图标（anydpi-v26，前景 80% 缩放保 APK 字样不被遮罩裁掉）；Manifest 加 icon/roundIcon。
 

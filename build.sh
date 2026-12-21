@@ -2,19 +2,23 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
-TOOLS="$HOME/workspace/kaiadan_apk/tools"
-export JAVA_HOME="$TOOLS/jdk"
+# 版本单一来源（界面 APP_VERSION 需同步）
+VERSION_NAME="${VERSION_NAME:-2.6}"
+VERSION_CODE="${VERSION_CODE:-29}"
+# 工具链可参数化：TOOLS / JAVA_HOME / BT / ANDROID_JAR 环境变量覆盖
+TOOLS="${TOOLS:-$HOME/workspace/kaiadan_apk/tools}"
+export JAVA_HOME="${JAVA_HOME:-$TOOLS/jdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
-BT="$TOOLS/android-sdk/build-tools/34.0.0"
-ANDROID_JAR="$TOOLS/android-sdk/platforms/android-34/android.jar"
+BT="${BT:-$TOOLS/android-sdk/build-tools/34.0.0}"
+ANDROID_JAR="${ANDROID_JAR:-$TOOLS/android-sdk/platforms/android-34/android.jar}"
 APP="$PWD/app"; BUILD="$PWD/build"
-OUT="$PWD/output/APK_AI工坊_v2.5.apk"
+OUT="$PWD/output/APK_AI工坊_v${VERSION_NAME}.apk"
 rm -rf "$BUILD"; mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$PWD/output"
 "$BT/aapt2" compile --dir "$APP/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
   --java "$BUILD/gen" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 28 --version-name 2.5 "$BUILD/res.zip"
+  --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$BUILD/res.zip"
 find "$APP/src" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"
 javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar" \
   -d "$BUILD/classes" @"$BUILD/sources.txt"
