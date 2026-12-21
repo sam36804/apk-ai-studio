@@ -41,6 +41,19 @@ import java.io.InputStreamReader;
 
 public class MainActivity extends Activity {
     private WebView webView;
+    private boolean pageReady = false;
+    private final java.util.List<String> pendingJs =
+            new java.util.ArrayList<String>();
+
+    // 页面未加载完时先排队，onPageFinished 后统一发，避免分享回调丢失
+    private void queueJs(final String js) {
+        runOnUiThread(new Runnable() {
+            public void run() {
+                if (pageReady) webView.evaluateJavascript(js, null);
+                else synchronized (pendingJs) { pendingJs.add(js); }
+            }
+        });
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -50,11 +63,157 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                pageReady = true;
+                java.util.List<String> todo;
+                synchronized (pendingJs) {
+                    todo = new java.util.ArrayList<String>(pendingJs);
+                    pendingJs.clear();
+                }
+                for (String js : todo) view.evaluateJavascript(js, null);
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient());
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
+        handleShareIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    // 分享/打开 APK：复制导入、校验、回调页面设为分析目标
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (!Intent.ACTION_SEND.equals(action)
+                && !Intent.ACTION_SEND_MULTIPLE.equals(action)
+                && !Intent.ACTION_VIEW.equals(action)) return;
+        final java.util.List<Uri> uris = new java.util.ArrayList<Uri>();
+        if (Intent.ACTION_VIEW.equals(action)) {
+            if (intent.getData() != null) uris.add(intent.getData());
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            java.util.ArrayList<Uri> list =
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
+        } else {
+            Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (u != null) uris.add(u);
+        }
+        if (uris.isEmpty() && intent.getClipData() != null) {
+            for (int i = 0; i < intent.getClipData().getItemCount(); i++) {
+                Uri u = intent.getClipData().getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        }
+        if (uris.isEmpty()) {
+            queueJs("window.__shareCallback && window.__shareCallback("
+                    + JSONObject.quote("ERROR: 分享里没有文件") + ")");
+            return;
+        }
+        queueJs("window.__sharePending && window.__sharePending()");
+        new Thread(new Runnable() {
+            public void run() {
+                String first = null;
+                int ok = 0;
+                String lastErr = "";
+                for (Uri uri : uris) {
+                    String r = importApkUri(uri);
+                    if (r.startsWith("ERROR")) lastErr = r;
+                    else { ok++; if (first == null) first = r; }
+                }
+                String result = first != null
+                        ? first + "\n" + ok
+                        : (lastErr.isEmpty() ? "ERROR: 导入失败" : lastErr);
+                queueJs("window.__shareCallback && window.__shareCallback("
+                        + JSONObject.quote(result) + ")");
+            }
+        }).start();
+    }
+
+    private String sanitizeName(String name) {
+        if (name == null) name = "";
+        name = name.replace('\\', '/');
+        int slash = name.lastIndexOf('/');
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("[\\x00-\\x1f<>:\"|?*]", "_").trim();
+        if (name.isEmpty() || name.equals(".") || name.equals(".."))
+            name = "shared.apk";
+        if (!name.toLowerCase().endsWith(".apk")) name = name + ".apk";
+        if (name.length() > 120)
+            name = name.substring(0, 116) + ".apk";
+        return name;
+    }
+
+    // 流式复制 content/file Uri 到 import 目录并校验确为 APK
+    // 返回 路径\\n包名\\n文件名 或 ERROR: ...
+    private String importApkUri(Uri uri) {
+        File out = null;
+        try {
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {}
+            String name = "shared.apk";
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(uri, null, null, null, null);
+                if (c != null && c.moveToFirst()) {
+                    int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (idx >= 0 && c.getString(idx) != null)
+                        name = c.getString(idx);
+                }
+            } catch (Exception ignored) {
+            } finally { if (c != null) c.close(); }
+            if ("shared.apk".equals(name) && uri.getLastPathSegment() != null)
+                name = uri.getLastPathSegment();
+            name = sanitizeName(name);
+            File dir = new File(storageRoot(), "import");
+            dir.mkdirs();
+            out = new File(dir, name);
+            if (out.exists()) {
+                String base = name.substring(0, name.length() - 4);
+                out = new File(dir, base + "_"
+                        + System.currentTimeMillis() + ".apk");
+            }
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) return "ERROR: 打不开分享的文件";
+            FileOutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[65536];
+            int n;
+            long total = 0;
+            while ((n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                total += n;
+            }
+            fos.close(); in.close();
+            if (total == 0) { out.delete(); return "ERROR: 分享的文件是空的"; }
+            boolean isApk = false;
+            try {
+                ZipFile zip = new ZipFile(out);
+                isApk = zip.getEntry("AndroidManifest.xml") != null;
+                zip.close();
+            } catch (Exception ignored) {}
+            if (!isApk) {
+                out.delete();
+                return "ERROR: 分享的不是 APK 文件（" + name + "）";
+            }
+            String pkg = name.replaceAll("(?i)\\.apk$", "");
+            PackageInfo pi = getPackageManager()
+                    .getPackageArchiveInfo(out.getAbsolutePath(), 0);
+            if (pi != null) pkg = pi.packageName;
+            return out.getAbsolutePath() + "\n" + pkg + "\n" + name;
+        } catch (Exception e) {
+            if (out != null) out.delete();
+            return "ERROR: 导入失败：" + e.getMessage();
+        }
     }
 
     @Override
@@ -79,37 +238,9 @@ public class MainActivity extends Activity {
         final Uri uri = data.getData();
         new Thread(new Runnable() {
             public void run() {
-                String result = "ERROR: 复制失败";
-                try {
-                    String name = "picked.apk";
-                    Cursor c = getContentResolver().query(uri, null, null, null, null);
-                    if (c != null && c.moveToFirst()) {
-                        int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                        if (idx >= 0) name = c.getString(idx);
-                        c.close();
-                    }
-                    File dir = new File(storageRoot(), "import");
-                    dir.mkdirs();
-                    File out = new File(dir, name);
-                    InputStream in = getContentResolver().openInputStream(uri);
-                    FileOutputStream fos = new FileOutputStream(out);
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                    fos.close(); in.close();
-                    String pkg = name.replaceAll("(?i)\\.apk$", "");
-                    android.content.pm.PackageInfo pi = getPackageManager()
-                            .getPackageArchiveInfo(out.getAbsolutePath(), 0);
-                    if (pi != null) pkg = pi.packageName;
-                    result = out.getAbsolutePath() + "\n" + pkg + "\n" + name;
-                } catch (Exception e) {
-                    result = "ERROR: " + e.getMessage();
-                }
-                final String js = "window.__pickCallback && window.__pickCallback("
-                        + org.json.JSONObject.quote(result) + ")";
-                runOnUiThread(new Runnable() {
-                    public void run() { webView.evaluateJavascript(js, null); }
-                });
+                String result = importApkUri(uri);
+                queueJs("window.__pickCallback && window.__pickCallback("
+                        + JSONObject.quote(result) + ")");
             }
         }).start();
     }
