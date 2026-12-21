@@ -252,7 +252,7 @@ applyAccent(parseInt(localStorage.getItem('apkstudio_accent')||'0',10)||0);
 if(B){try{$('storageInfo2').textContent='工作区位置：'+B.storageInfo()}catch(e){}}
 // MCP 配置
 function mcpServers(){try{var v=JSON.parse(localStorage.getItem('apkstudio_mcp')||'[]');
-  return Array.isArray(v)?v:[]}catch(e){return[]}}
+  return Array.isArray(v)?v.filter(function(m){return m&&typeof m==='object'}):[]}catch(e){return[]}}
 function renderMcp(){
   $('mcpList').innerHTML=mcpServers().map(function(m,i){
     return '<div class="menurow"><div class="grow"><b>'+esc(m.name)+'</b><br><span class="small">'+esc(m.url)+'</span></div>'+
@@ -546,14 +546,12 @@ function openWorkspace(apkPath,pkg,name,curObj){
         bridgeCall('reopenMerge',[apkPath,pkg],'unpack').then(function(r2){
           if(gen!==wsGen){doneUnpack();return}
           if(r2.indexOf('ERROR')===0){restorePrev(r2);doneUnpack();return}
-          var p2=r2.split('\n');finishOpen(p2[0],apkPath,name,gen);toast(p2[1]||'已合并');
-          doneUnpack();
+          var p2=r2.split('\n');try{finishOpen(p2[0],apkPath,name,gen);toast(p2[1]||'已合并')}finally{doneUnpack()}
         });return;
       }
       r=parts[1];
     }
-    finishOpen(r,apkPath,name,gen);
-    doneUnpack();
+    try{finishOpen(r,apkPath,name,gen)}finally{doneUnpack()}
   });
 }
 function finishOpen(r,apkPath,name,gen){
@@ -799,7 +797,7 @@ function saveFile(){
   var mySave=++saveSeq;activeSaveSeq=mySave;
   editSaving=true;setEditMode(editMode);
   bridgeCall('writeFile',[path,snapshot]).then(function(r){
-    if(activeSaveSeq===mySave){activeSaveSeq=0;editSaving=false}
+    activeSaveSeq=0;editSaving=false;
     // 代次已过期（期间切了文件/工作区）：只报结果，不碰新编辑器状态
     if(mySave!==saveSeq){toast(r==='OK'?'已保存到工作区（原文件）':r);setEditMode(editMode);return}
     if(r==='OK'){

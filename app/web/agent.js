@@ -207,7 +207,7 @@ function sendAgent(text,s){
           }
         }
         if(!id)id='call_invalid_'+run.step+'_'+i;
-        if(seenIds[id])id=id+'_'+i;
+        for(var k=1,base=id;seenIds[id];k++)id=base+'_'+k;
         seenIds[id]=true;
         return {id:id,name:name||'invalid_tool_call',args:args,error:err,
           call:{id:id,type:'function',
