@@ -14,7 +14,9 @@ import sys
 import zipfile
 
 REQUIRED = ["classes.dex", "AndroidManifest.xml", "resources.arsc",
-            "assets/index.html", "assets/xposed_init"]
+            "assets/index.html", "META-INF/xposed/module.prop",
+            "META-INF/xposed/java_init.list",
+            "META-INF/xposed/scope.list"]
 
 
 def check_jar(path):
@@ -64,25 +66,39 @@ def check_apk(path):
                 if marker not in index:
                     problems.append(
                         f"assets/index.html 缺功能标记 {marker}（前端源码/产物分叉？）")
-        # LSPosed 合一完整性：模块坏了不能 BUILD_OK 假绿
+        # 现代 LSPosed 完整性：模块坏了不能 BUILD_OK 假绿
         if "assets/xposed_init" in name_set:
-            init = z.read("assets/xposed_init").decode("utf-8", "replace").strip()
+            problems.append("残留 legacy assets/xposed_init（会显示 legacy）")
+        if "META-INF/xposed/java_init.list" in name_set:
+            init = z.read("META-INF/xposed/java_init.list").decode(
+                "utf-8", "replace").strip()
             if init != "com.lvmancang.apkaistudio.HookEntry":
-                problems.append(f"xposed_init 入口不对: {init!r}")
+                problems.append(f"java_init.list 入口不对: {init!r}")
+        if "META-INF/xposed/module.prop" in name_set:
+            prop = z.read("META-INF/xposed/module.prop").decode(
+                "utf-8", "replace")
+            for kv in ("minApiVersion=101", "targetApiVersion=102",
+                       "staticScope=false"):
+                if kv not in prop:
+                    problems.append(f"module.prop 缺 {kv}")
         if "AndroidManifest.xml" in name_set:
             man = z.read("AndroidManifest.xml")
-            for key in ("xposedmodule", "xposedminversion", "xposedscope",
+            for key in ("XposedProvider", "XposedService",
                         "PluginConfigProvider"):
                 if key.encode("utf-16le") not in man and key.encode() not in man:
-                    problems.append(f"AndroidManifest 缺 LSPosed 声明 {key}")
+                    problems.append(f"AndroidManifest 缺声明 {key}")
+            for key in ("xposedmodule", "xposedminversion", "xposedscope"):
+                if key.encode("utf-16le") in man or key.encode() in man:
+                    problems.append(f"AndroidManifest 残留 legacy 声明 {key}")
         if "classes.dex" in name_set:
             dex = z.read("classes.dex")
-            for key in (b"HookEntry", b"PluginConfigProvider", b"INJECTED"):
+            for key in (b"HookEntry", b"PluginConfigProvider", b"INJECTED",
+                        b"io/github/libxposed/api/XposedModule",
+                        b"io/github/libxposed/service/XposedProvider"):
                 if key not in dex:
-                    problems.append(f"classes.dex 缺 LSPosed 类/标记 {key.decode()}")
-            # Xposed API 桩不得打进 dex（运行时由框架提供）
-            if b"de/robv/android/xposed/IXposedHookLoadPackage" in dex and b"HookEntry" not in dex:
-                problems.append("classes.dex 疑似只含 Xposed 桩无入口")
+                    problems.append(f"classes.dex 缺类/标记 {key.decode()}")
+            if b"de/robv/android/xposed" in dex:
+                problems.append("classes.dex 残留 legacy de.robv API 引用")
         dex_entries = [n for n in names
                        if re.fullmatch(r"classes\d*\.dex", n)]
         info = (f"{path}: {len(names)} entries, dex={dex_entries}, "
