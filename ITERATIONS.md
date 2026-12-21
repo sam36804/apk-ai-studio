@@ -1,3 +1,6 @@
+## v2.8.1（versionCode 35）
+- 小修复：中断标志清理、split 未合并提示、快照登记失败报错、tool_call id 去重、MCP 坏配置过滤、解包/保存状态 finally 清理。
+
 ## v2.8.0（versionCode 34）
 - write_file diff 显示、断网重试；界面小调；前端拆 app/web/ 构建拼 index.html（改 web/ 勿改 index）；长聊天虚拟渲染；前台服务闪退修复；GitHub Actions 自动编译。
 - 未做：流式输出、MainActivity 拆分、提速、界面重做。
