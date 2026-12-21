@@ -189,6 +189,7 @@ public class Packer {
             String rel = root.toURI().relativize(f.toURI()).getPath();
             if (f.isDirectory()) { zipDir(root, f, zos, cos); continue; }
             if (rel.equals(".opened")) continue;
+            if (rel.equals("out") || rel.startsWith("out/")) continue; // 打包产物不打进包
             String up = rel.toUpperCase();
             if (up.startsWith("META-INF/") && (up.endsWith(".SF")
                     || up.endsWith(".RSA") || up.endsWith(".DSA")

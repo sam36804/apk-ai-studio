@@ -823,6 +823,48 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Agent 打包工具：工作区重打包+测试签名到 ws/out/，回报路径大小
+        @JavascriptInterface
+        public String packApk(String wsPath, String outputName,
+                              String newName, int newCode) {
+            try {
+                File ws = new File(wsPath == null ? "" : wsPath);
+                if (!ws.isDirectory()) return "ERROR: 工作区不存在，先选择分析应用";
+                if (!new File(ws, "AndroidManifest.xml").exists())
+                    return "ERROR: 工作区缺 AndroidManifest.xml，不能打包";
+                boolean hasDex = false;
+                File[] top = ws.listFiles();
+                if (top != null) for (File t : top)
+                    if (t.getName().endsWith(".dex")) hasDex = true;
+                if (!hasDex) return "ERROR: 工作区没有 dex 文件，不能打包";
+                if (newName != null && !newName.trim().isEmpty()) {
+                    if (!newName.matches("[0-9A-Za-z._-]+"))
+                        return "ERROR: 版本号只能用数字字母和 ._-";
+                    String r = Packer.patchVersion(
+                            new File(ws, "AndroidManifest.xml"),
+                            "", newName.trim(), newCode);
+                    if (!"OK".equals(r)) return r;
+                }
+                String name = outputName == null ? "" : outputName.trim();
+                name = name.replaceAll("[/\\\\]", "_");
+                if (name.isEmpty()) name = ws.getName() + "_mod.apk";
+                if (!name.toLowerCase().endsWith(".apk")) name += ".apk";
+                File outDir = new File(ws, "out");
+                outDir.mkdirs();
+                File unsigned = new File(outDir, ".unsigned.apk");
+                Packer.zipWorkspace(ws, unsigned);
+                File signed = new File(outDir, name);
+                Packer.sign(MainActivity.this, unsigned, signed);
+                long size = signed.length();
+                unsigned.delete();
+                return "OK 打包完成\n产物路径: " + signed.getAbsolutePath()
+                        + "\n大小: " + size + " 字节"
+                        + "\n测试签名与原版不同，安装前先卸载原版。";
+            } catch (Exception e) {
+                return "ERROR: 打包失败: " + e.getMessage();
+            }
+        }
+
         @JavascriptInterface
         public String logcat(String pkg, int lines) {
             if (pkg == null) pkg = "";
@@ -1000,11 +1042,33 @@ public class MainActivity extends Activity {
                     return f.createNewFile()?"OK":"ERROR: 已存在或创建失败";}
                 if("mkdir".equals(op))return f.mkdirs()?"OK":"ERROR: 创建失败";
                 if("delete".equals(op))return deleteRec(f)?"OK":"ERROR: 删除失败";
+                if("copy".equals(op)||"move".equals(op)){
+                    if(arg==null||arg.trim().isEmpty())return "ERROR: 目标路径为空";
+                    if(!f.exists())return "ERROR: 源不存在: "+path;
+                    File dst=new File(arg);
+                    if(dst.getParentFile()!=null)dst.getParentFile().mkdirs();
+                    if("move".equals(op)&&f.renameTo(dst))return "OK 已移动到 "+dst.getAbsolutePath();
+                    copyRec(f,dst);
+                    if("move".equals(op))deleteRec(f);
+                    return "OK 已"+("move".equals(op)?"移动":"复制")+"到 "+dst.getAbsolutePath();}
                 if("rename".equals(op)){
                     if(arg==null||arg.contains("/")||arg.contains(".."))return "ERROR: 新名不合法";
                     return f.renameTo(new File(f.getParentFile(),arg))?"OK":"ERROR: 重命名失败";}
                 return "ERROR: 未知操作";
             }catch(Exception e){return "ERROR: "+e.getMessage();}
+        }
+        private void copyRec(File src,File dst)throws Exception{
+            if(src.isDirectory()){
+                dst.mkdirs();
+                File[] c=src.listFiles();
+                if(c!=null)for(File x:c)copyRec(x,new File(dst,x.getName()));
+            }else{
+                FileInputStream in=new FileInputStream(src);
+                FileOutputStream out=new FileOutputStream(dst);
+                byte[] buf=new byte[65536];int n;
+                while((n=in.read(buf))>0)out.write(buf,0,n);
+                in.close();out.close();
+            }
         }
         private boolean deleteRec(File f){
             if(f.isDirectory()){File[] c=f.listFiles();if(c!=null)for(File x:c)deleteRec(x);}
