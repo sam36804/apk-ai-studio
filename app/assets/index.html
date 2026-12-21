@@ -420,7 +420,7 @@ input,textarea,select{border-radius:12px}
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='2.8.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='2.8.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
@@ -1053,7 +1053,7 @@ applyAccent(parseInt(localStorage.getItem('apkstudio_accent')||'0',10)||0);
 if(B){try{$('storageInfo2').textContent='工作区位置：'+B.storageInfo()}catch(e){}}
 // MCP 配置
 function mcpServers(){try{var v=JSON.parse(localStorage.getItem('apkstudio_mcp')||'[]');
-  return Array.isArray(v)?v:[]}catch(e){return[]}}
+  return Array.isArray(v)?v.filter(function(m){return m&&typeof m==='object'}):[]}catch(e){return[]}}
 function renderMcp(){
   $('mcpList').innerHTML=mcpServers().map(function(m,i){
     return '<div class="menurow"><div class="grow"><b>'+esc(m.name)+'</b><br><span class="small">'+esc(m.url)+'</span></div>'+
@@ -1347,14 +1347,12 @@ function openWorkspace(apkPath,pkg,name,curObj){
         bridgeCall('reopenMerge',[apkPath,pkg],'unpack').then(function(r2){
           if(gen!==wsGen){doneUnpack();return}
           if(r2.indexOf('ERROR')===0){restorePrev(r2);doneUnpack();return}
-          var p2=r2.split('\n');finishOpen(p2[0],apkPath,name,gen);toast(p2[1]||'已合并');
-          doneUnpack();
+          var p2=r2.split('\n');try{finishOpen(p2[0],apkPath,name,gen);toast(p2[1]||'已合并')}finally{doneUnpack()}
         });return;
       }
       r=parts[1];
     }
-    finishOpen(r,apkPath,name,gen);
-    doneUnpack();
+    try{finishOpen(r,apkPath,name,gen)}finally{doneUnpack()}
   });
 }
 function finishOpen(r,apkPath,name,gen){
@@ -1600,7 +1598,7 @@ function saveFile(){
   var mySave=++saveSeq;activeSaveSeq=mySave;
   editSaving=true;setEditMode(editMode);
   bridgeCall('writeFile',[path,snapshot]).then(function(r){
-    if(activeSaveSeq===mySave){activeSaveSeq=0;editSaving=false}
+    activeSaveSeq=0;editSaving=false;
     // 代次已过期（期间切了文件/工作区）：只报结果，不碰新编辑器状态
     if(mySave!==saveSeq){toast(r==='OK'?'已保存到工作区（原文件）':r);setEditMode(editMode);return}
     if(r==='OK'){
@@ -2908,7 +2906,7 @@ function sendAgent(text,s){
           }
         }
         if(!id)id='call_invalid_'+run.step+'_'+i;
-        if(seenIds[id])id=id+'_'+i;
+        for(var k=1,base=id;seenIds[id];k++)id=base+'_'+k;
         seenIds[id]=true;
         return {id:id,name:name||'invalid_tool_call',args:args,error:err,
           call:{id:id,type:'function',
