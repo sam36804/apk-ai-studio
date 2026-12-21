@@ -4,18 +4,44 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
-## v3.3.0（versionCode 48：合并另一 AI 的项目记忆+精确补丁，保留任务引擎）
-- 合并来源：另一 AI 基于 v3.1.3 的 v3.2.0（项目记忆+持久计划）与 v3.3.0（replace_text）；与我们 v3.2.0 任务引擎三方合并，备份 backup_v320_baseline。版本号暂定 3.3.0/code48，后续还会升。
-- 项目长期记忆：按工作区路径隔离存本机 localStorage（单项目 8000 字），对话页可编辑，系统提示自动注入；AI 工具 project_memory_read/write（write 支持 mode=append 合并写防覆盖丢旧事实，疑似密钥/口令硬拒绝）。仅存本机、清数据可能丢失，工作区改名后按路径失联（已知限制）。
-- 持久化任务计划：todo_write 同时驱动任务引擎结构化计划与按工作区持久化的可勾选计划（同名保留完成状态，结构化 {title,...} 取 title）。
-- replace_text 精确补丁：expected_old 命中次数须与 expected_count（默认1）一致才写；Java 桥同工作区锁内读/匹配/快照捕获/原子写，拒符号链接/二进制，文件≤4MB、旧文本≤1MB、替换≤4MB、结果≤8M 字符，成功回 [状态: verified]+SHA-256，失败不写。纳入执行确认与桥互斥（BRIDGE_MUTATING）。文本级补丁，不是 AST/JADX/Apktool，Smali/Java 可视化编辑仍未落地，不宣称。
-- 未验证真机：记忆 UI/注入、计划勾选、replace_text 真机落盘与编辑器过期提示，须真机确认。
+## v3.8.1（versionCode 53：合并 loop 闭环 + 插件中心显示修复）
+- 以 v3.8.0 为基线合入 loop.js 自主闭环（改包模式系统提示）、HookEntry/PluginConfig 配置序号取新（双通道比 seq，关掉的插件不靠旧 prefs 复活；首次打开插件中心默认探针落盘）、.github workflow 保留。
+- 插件中心显示修复：分组标明「目标应用」，每行序号+插件名+管理目标+类型，类/方法分行，字面 unicode 解码、替换符/控制符清洗，空名兜底带目标；AI 列表同步标明管理目标。
+- 真机未验：插件中心显示、开关重启生效、BRIDGE_OK。
 
-## v3.2.0（versionCode 47：任务引擎第一轮）
-- 审计+设计+逐文件清单见 V32_审计与设计.md（基线实际 v3.1.3）。
-- 新增 app/web/task.js 任务引擎：结构化计划（默认快照→规划→执行→验证→报告，todo_write 可传 {title,dependsOn,tool,risk,verify}）、任务状态持久化（current+最近20条历史）、任务卡进度条与步骤状态、暂停（模型/工具边界生效）/继续/取消（走既有停止确认闸门）、任务前快照记录、工具结果统一格式 {success,operation,status,message,validation,durationMs}、失败/取消保留现场进历史、重启中断标 interrupted 不自动重跑、完成报告卡。
-- 未集成 JADX/Apktool/Smali 编辑（v3.3 评估，不虚构）；项目记忆 .ai/、多 Agent 未做。
-- 未验证真机：任务卡观感、暂停/继续真机时序、重启恢复提示，须真机确认。
+## v3.8.0（versionCode 52：v3.5 线与 v3.7 线合并版）
+- **分叉史厘清**：此前有两条平行线——Muse v3.5.0 线（code 50，任务中心/DexIndex/xref/.ai 项目记忆/更新状态机/assemble --check 闸门）与另一条 v3.3 分叉线（自有 v3.5 loop → v3.6 双模式 → v3.7.0 插件中心，code 51）。v3.7.0 不是 Muse v3.5.0 的后代，覆盖升级会静默丢整批功能。v3.8.0 以 Muse v3.5.0 为基线，合入 v3.7 线的插件中心+双工作模式+AI 双向同步，版本号/code 均高于两线（3.8.0/52），两线用户都可覆盖升级到合并版（正式签名时）。
+- 插件中心：按目标包分组、开关即时写、整组开关（搜索下作用于全组）、重启目标（强停/启动两段真实结果判定）、搜索/统计/编辑/删除/日志（probe_log 带时间标注，旧日志明示）；AI 三工具 lsposed_plugin_list/save/probe_log 与中心双向同步，save 五 action+校验+同名歧义拒绝。
+- 双工作模式：改包/插件注入为任务级开关（持久化、启动快照、运行中切换只影响下一任务），与自动/协作/专家三模式正交。注入模式前端工具表过滤+执行前拦截，Java 桥层第二道拦截（callAsyncMode 透传任务模式，InjectGuard 拒改包类桥方法与 shell 写命令，比前端启发式更严）；shell 判定是启发式而非沙箱，手动 UI 操作不受注入拦截。
+- 假状态修复：replace_text 桥 dispatch 接线（此前恒回未知方法）+回读校验才 verified；默认探针 saved 真值（lsposedPluginListEx，未落盘明示、不被动落盘）；prefs 同步失败回 PARTIAL 前缀明示旧配置复活风险；appAction forceStop 查 exit code；任务进度只计 done；信封 partial/unverified 不算 success；记忆空写/超限/疑似密钥拒绝；HookEntry 保留 Provider 文件优先双写新鲜度（未被 v3.7 线覆盖）。
+- 未合入 v3.7 线的 loop.js（未接线死代码，含自死锁等 bug）；更新链路保持 v3.5 版（排除 CI-temp 包、下载不自动装、冷启动恢复），未回退 v3.7 线的更新回归。
+- **未实现（明示）**：多 Agent、JADX/Apktool/baksmali 集成、Java 反编译、smali 编辑回编（dex/arsc 仍等长替换）、编辑器语法高亮。插件类型仍只有探针与方法日志，不能任意改返回值/逻辑。
+- 验证：见 MERGE_NOTES.md 第二阶段记录（JS 全套+Java 测试+run_all+真编译验签）；插件中心/注入全流程真机未验。
+
+## v3.5.0（versionCode 50：任务书六大系统一步到位）
+- A Agent 引擎：task.js 任务引擎（Planner 依赖校验/拓扑、Scheduler 状态机与串行写/并行只读判定、重启恢复 interrupted 标记、Error Recovery 分类与修复轮数上限默认 5 可配置、Result Validator 逐项 verified/unverified/failed、工具注册表与统一信封 partial/unverified 不算 success、LCS 真 Diff、.ai 记忆模型）；任务中心页（自动/协作/专家三模式、计划/步骤/暂停继续取消）；Agent 新工具 task_plan/task_step，依赖未完成拒绝标 done，进度只计 done。
+- B 深度编辑：DexIndex 多 dex 类/方法/字段/字符串索引（定义与引用分开）、xref 指令扫描（覆盖范围明示）、方法详情与 smali 风格反汇编子集（未覆盖指令标注）；resource_lookup。未集成 JADX/Apktool/baksmali（评估见完成说明），Java 反编译不冒充。
+- C 修改系统：工具注册表统一声明类别/schema/超时/只读；编辑器行号栏；既有 replace_text/快照回滚/Diff 保留。
+- D 构建测试：validate_changes 静态校验逐项、screenshot（root screencap）、test_script 逐步执行报告、crash_analyze、打包自动记构建历史 .ai/build_history.json。
+- E 项目管理：compare_apk（条目/dex/ABI/签名/体积）、workspace_stats、build_history、.ai/ 七文件记忆重建（真实分析生成，带时间来源）。
+- F 工具统一：Root/Android/APK/MCP/Hook/Network/Shell 按类别注册，Agent 按注册表选工具。
+- 旧账合回：assemble --check 一致性闸门+功能标记断言（build.sh/run_all.sh/verify_apk）、更新状态机（asset 排除 CI-temp、多包试下一个、下载不自动装、取消/重试/冷启动恢复、个人版拦截保留）、记忆改名迁移/删除清键/空写拒绝、LSPosed 双写新鲜度（Provider 文件优先）与 method_log 空配置 HOOK_FAIL、浅色/毛玻璃样式修复。
+- 验证：JS 104/104、task_engine 158 项、DexIndexTest 11/11、ProjectOpsTest 14/14、run_all 全套、build.sh 真编译 BUILD_OK。真机未验新功能（任务中心/截图/测试脚本/LSPosed 注入/更新全流程）。
+
+## v3.3.0（versionCode 48：精确代码补丁引擎）
+- Agent 新增 `replace_text` 工具：按旧文本精确匹配后局部替换，默认要求唯一命中；可显式指定 expected_count，实际匹配数不一致则拒绝修改，避免错误替换或静默改错位置。
+- Java 桥在同工作区锁内完成读取、匹配、快照捕获和原子写入；限制普通文件、拒绝符号链接、单文件 4MB、旧文本 1MB、替换文本 4MB。成功返回 `[状态: verified]` 与 SHA-256；失败明确返回 ERROR 且不写入。
+- Agent 工具描述引导优先局部补丁、整文件覆盖仅用于确有需要；补丁操作纳入执行确认设置。修改当前打开文件时标记编辑器过期并刷新文件列表。
+- 新增回归测试覆盖空匹配拒绝、有效补丁参数和 verified 结果。
+- 重要边界：这是文本级精确补丁，不是 Java AST 重构，也不代表已集成 JADX/Apktool。JADX/Apktool、多 Dex/Split 反编译、Smali/Java 可视化编辑仍未落地；不宣称具备这些能力。
+- 验证状态：本次执行前端 JS 回归测试与 assemble；Android Java 编译、APK 构建和真机测试需 JDK17/Android SDK 34 工具链及设备，未在当前环境完成。
+
+## v3.2.0（versionCode 47：自主开发基础能力升级）
+- 新增按工作区隔离的项目长期记忆：本机保存项目架构、重要文件、构建命令、已确认决策和未解决问题；AI 可通过 `project_memory_read` / `project_memory_write` 读取和更新，单项目最多 8000 字。
+- 新增持久化任务计划：Agent 的 `todo_write` 不再只是临时显示，计划按工作区保存在本机；用户可手动勾选完成项，AI 更新计划时保留同名任务的完成状态。
+- Agent 工作规范升级：多步任务先制定计划，执行中维护计划；开始时读取项目记忆，结束时写回新确认的项目事实；不确定信息标为待确认，不保存密钥/口令。
+- 项目记忆和任务计划仅存当前设备 WebView 本地存储，不随工作区文件打包，也不自动同步到云端；清除应用数据可能导致其丢失。
+- 验证：前端 JS 回归 100 项通过（含新增项目记忆隔离、任务计划持久化和 Agent 记忆工具集成测试）；完整 `run_all.sh` 仍需固定夹具 APK 和 Android 工具链才能完成构建/结构校验；未做真机验证。
 
 ## v3.1.3（versionCode 46：评审 1-6 修复）
 - LSPosed 配置主通道改 XSharedPreferences：工坊保存插件时文件+SharedPreferences（MODE_WORLD_READABLE）双写，目标进程经 XSharedPreferences 读，不受 Android 11 包可见性限制（targetSdk>=30 应用查 ContentProvider 返回 null 导致插件不生效）；Provider 只读导出保留作兜底，两路读不到仍 fail-closed。xposedminversion 82→93。旧文件配置打开插件页时自动同步到 prefs（不把默认探针落盘）。
@@ -180,7 +206,7 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 （`TOOLS` / `JAVA_HOME` / `BT` / `ANDROID_JAR`），或把工具链放工程内
 `toolchain/`（jdk + android-sdk 布局）；都没设时借用别工程
 `~/workspace/kaiadan_apk/tools` 并大字警告。
-版本在 build.sh 顶部（当前 3.1.3 / versionCode 46），界面
+版本在 build.sh 顶部（当前 3.8.0 / versionCode 52），界面
 `app/web/core.js` 的 `APP_VERSION` 必须同步，不一致拒绝构建。
 `VERSION_NAME`/`VERSION_CODE` 可用环境变量覆盖但会校验格式（防路径穿越）；
 同版产物已存在时拒绝覆盖，重打同版显式 `ALLOW_OVERWRITE=1 bash build.sh`。
@@ -225,6 +251,3 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 9. 新增 v300 回归测试（JS 87 项）。
 10. 版本 v3.0.0/code42，文档与发布收口。
 未验证真机：LSPosed 注入、su 杀树、保活旋转、MCP/模型重试真机时序。
-
-## v3.5.0
-合并对方 v3.3.0（项目记忆+replace_text）与本方任务引擎；新增自主闭环/多角色串行分工/APK对比/测试脚本/性能诚实标注（app/web/loop.js，模式A提示词闭环）。JADX/Apktool/smali 未真集成，明示替代；UI自动化与目标性能无桥未做。

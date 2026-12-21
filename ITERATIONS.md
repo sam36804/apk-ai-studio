@@ -1,15 +1,28 @@
-## v3.3.0（versionCode 48：合并另一 AI 的项目记忆+精确补丁，保留任务引擎）
-- 合并来源：另一 AI 基于 v3.1.3 的 v3.2.0（项目记忆+持久计划）与 v3.3.0（replace_text）；与我们 v3.2.0 任务引擎三方合并，备份 backup_v320_baseline。版本号暂定 3.3.0/code48，后续还会升。
-- 项目长期记忆：按工作区路径隔离存本机 localStorage（单项目 8000 字），对话页可编辑，系统提示自动注入；AI 工具 project_memory_read/write（write 支持 mode=append 合并写防覆盖丢旧事实，疑似密钥/口令硬拒绝）。仅存本机、清数据可能丢失，工作区改名后按路径失联（已知限制）。
-- 持久化任务计划：todo_write 同时驱动任务引擎结构化计划与按工作区持久化的可勾选计划（同名保留完成状态，结构化 {title,...} 取 title）。
-- replace_text 精确补丁：expected_old 命中次数须与 expected_count（默认1）一致才写；Java 桥同工作区锁内读/匹配/快照捕获/原子写，拒符号链接/二进制，文件≤4MB、旧文本≤1MB、替换≤4MB、结果≤8M 字符，成功回 [状态: verified]+SHA-256，失败不写。纳入执行确认与桥互斥（BRIDGE_MUTATING）。文本级补丁，不是 AST/JADX/Apktool，Smali/Java 可视化编辑仍未落地，不宣称。
-- 未验证真机：记忆 UI/注入、计划勾选、replace_text 真机落盘与编辑器过期提示，须真机确认。
+## v3.8.1 / versionCode 53
+- 合并 loop 闭环、配置序号取新、workflow；插件中心显示清晰化/乱码清洗。
 
-## v3.2.0（versionCode 47：任务引擎第一轮）
-- 审计+设计+逐文件清单见 V32_审计与设计.md（基线实际 v3.1.3）。
-- 新增 app/web/task.js 任务引擎：结构化计划（默认快照→规划→执行→验证→报告，todo_write 可传 {title,dependsOn,tool,risk,verify}）、任务状态持久化（current+最近20条历史）、任务卡进度条与步骤状态、暂停（模型/工具边界生效）/继续/取消（走既有停止确认闸门）、任务前快照记录、工具结果统一格式 {success,operation,status,message,validation,durationMs}、失败/取消保留现场进历史、重启中断标 interrupted 不自动重跑、完成报告卡。
-- 未集成 JADX/Apktool/Smali 编辑（v3.3 评估，不虚构）；项目记忆 .ai/、多 Agent 未做。
-- 未验证真机：任务卡观感、暂停/继续真机时序、重启恢复提示，须真机确认。
+## v3.8.0（versionCode 52：双线合并）
+- 基线 Muse v3.5.0（code 50）；合入平行线 v3.7.0（code 51，v3.3 分叉：v3.5 loop/v3.6 双模式/v3.7 插件中心）的插件中心+双工作模式+AI 双向同步。两线同名版本撞车在此终结：v3.8.0/code52 高于两线，功能取并集，冲突处取 v3.5 版（更新链路、HookEntry Provider 文件优先、assemble --check、任务中心/DexIndex/.ai 记忆），loop.js 死代码不合入。
+- 第一阶段前端（见 MERGE_NOTES.md）：插件中心 UI、双模式任务级锁定、注入前端拦截、P1 假状态修复（进度只计 done/信封/记忆空写/prefs partial 明示/默认探针明示/重启判定/probe_log 时间/整组开关全组/工作区记忆键）。
+- 第二阶段 Java：replaceText dispatch 接线+直接读字节+回读 verified；lsposedPluginListEx saved 真值；prefs 同步失败 PARTIAL 前缀；appAction forceStop 查 exit code；InjectGuard Java 侧注入拦截（callAsyncMode 透传任务模式，改包桥方法全拦、run_command 启发式判定比前端更严，非沙箱）；版本 3.8.0/52 同步 build.sh/APP_VERSION/README/ITERATIONS（Manifest 版本由 aapt2 注入，无硬编码）。
+- 未实现：多 Agent、JADX/Apktool/baksmali、Java 反编译、smali 回编、语法高亮。真机未验：插件中心/注入全流程、BRIDGE_OK 新日志、LSPosed 作用域注入。
+
+## v3.5.0（versionCode 50：任务书六大系统一步到位）
+- A Agent 引擎：task.js 任务引擎（Planner 依赖校验/拓扑、Scheduler 状态机与串行写/并行只读判定、重启恢复 interrupted 标记、Error Recovery 分类与修复轮数上限默认 5 可配置、Result Validator 逐项 verified/unverified/failed、工具注册表与统一信封 partial/unverified 不算 success、LCS 真 Diff、.ai 记忆模型）；任务中心页（自动/协作/专家三模式、计划/步骤/暂停继续取消）；Agent 新工具 task_plan/task_step，依赖未完成拒绝标 done，进度只计 done。
+- B 深度编辑：DexIndex 多 dex 类/方法/字段/字符串索引（定义与引用分开）、xref 指令扫描（覆盖范围明示）、方法详情与 smali 风格反汇编子集（未覆盖指令标注）；resource_lookup。未集成 JADX/Apktool/baksmali（评估见完成说明），Java 反编译不冒充。
+- C 修改系统：工具注册表统一声明类别/schema/超时/只读；编辑器行号栏；既有 replace_text/快照回滚/Diff 保留。
+- D 构建测试：validate_changes 静态校验逐项、screenshot（root screencap）、test_script 逐步执行报告、crash_analyze、打包自动记构建历史 .ai/build_history.json。
+- E 项目管理：compare_apk（条目/dex/ABI/签名/体积）、workspace_stats、build_history、.ai/ 七文件记忆重建（真实分析生成，带时间来源）。
+- F 工具统一：Root/Android/APK/MCP/Hook/Network/Shell 按类别注册，Agent 按注册表选工具。
+- 旧账合回：assemble --check 一致性闸门+功能标记断言（build.sh/run_all.sh/verify_apk）、更新状态机（asset 排除 CI-temp、多包试下一个、下载不自动装、取消/重试/冷启动恢复、个人版拦截保留）、记忆改名迁移/删除清键/空写拒绝、LSPosed 双写新鲜度（Provider 文件优先）与 method_log 空配置 HOOK_FAIL、浅色/毛玻璃样式修复。
+- 验证：JS 104/104、task_engine 158 项、DexIndexTest 11/11、ProjectOpsTest 14/14、run_all 全套、build.sh 真编译 BUILD_OK。真机未验新功能（任务中心/截图/测试脚本/LSPosed 注入/更新全流程）。
+
+## v3.3.0（versionCode 48：精确代码补丁引擎）
+- Agent 新增 replace_text：精确旧文本匹配、expected_count 校验；匹配次数不符拒绝修改。
+- Java 桥在工作区锁内完成读取/匹配/快照捕获/原子写入；普通文件限制、拒绝符号链接，4MB 文件与替换大小边界；成功回传 verified + SHA-256。
+- Agent 工具默认优先局部补丁，避免整文件覆盖；修改当前打开文件时提示刷新。
+- 新增 JS 回归测试。JADX/Apktool 尚未集成；不把文本补丁包装成 AST/Smali 编辑能力。
+- 未验证：当前环境缺少固定 JDK17/Android SDK34 工具链，Java 编译、APK 构建、设备真机验证未完成。
 
 ## v3.1.3（versionCode 46：评审 1-6 修复）
 - LSPosed 配置主通道改 XSharedPreferences：工坊保存插件时文件+SharedPreferences（MODE_WORLD_READABLE）双写，目标进程经 XSharedPreferences 读，不受 Android 11 包可见性限制（targetSdk>=30 应用查 ContentProvider 返回 null 导致插件不生效）；Provider 只读导出保留作兜底，两路读不到仍 fail-closed。xposedminversion 82→93。旧文件配置打开插件页时自动同步到 prefs（不把默认探针落盘）。
@@ -171,8 +184,3 @@ LSPosed 注入/界面检查/BSH 运行时/Ubuntu 沙箱/性能悬浮窗为架构
 9. 新增 v300 回归测试（JS 87 项）。
 10. 版本 v3.0.0/code42，文档与发布收口。
 未验证真机：LSPosed 注入、su 杀树、保活旋转、MCP/模型重试真机时序。
-
-## v3.5.0
-- 合并 v3.3.0 项目记忆/replace_text + 任务引擎；修记忆append/密钥拒绝、replaceText互斥。
-- v3.4自主闭环（5轮上限/保留现场）+v3.5多角色串行/APK对比/测试脚本/性能标注接入系统提示。
-- 未做：JADX/Apktool真集成、UI自动化、目标性能、loop持久化、modify接模型代码强制。

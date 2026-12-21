@@ -6,8 +6,8 @@ die(){ echo "ERROR: $*" >&2; exit 1; }
 warn(){ echo "WARNING: $*" >&2; }
 
 # ---- 版本（单一来源；界面 APP_VERSION 在 app/web/core.js，必须同步）----
-VERSION_NAME="${VERSION_NAME:-3.5.0}"
-VERSION_CODE="${VERSION_CODE:-49}"
+VERSION_NAME="${VERSION_NAME:-3.8.1}"
+VERSION_CODE="${VERSION_CODE:-53}"
 # 环境变量覆盖必须校验：防路径穿越（../、/）与畸形版本写进产物名/Manifest
 if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'; then
   die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y.z 或 x.y.z-后缀，不许 / 与 ..）"
@@ -157,6 +157,8 @@ if [ -e "$OUT" ] && [ "${ALLOW_OVERWRITE:-}" != "1" ]; then
 fi
 echo "SIGN_MODE=$SIGN_MODE VERSION_NAME=$VERSION_NAME VERSION_CODE=$VERSION_CODE"
 
+python3 tools/assemble.py --check \
+  || die "app/web 源码与 app/assets/index.html 分叉，先回灌/重新 assemble 再构建"
 python3 tools/assemble.py
 rm -rf "$BUILD"; mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$PWD/output"
 "$BT/aapt2" compile --dir "$APP/res" -o "$BUILD/res.zip"
