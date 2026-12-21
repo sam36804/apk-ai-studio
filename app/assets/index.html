@@ -91,7 +91,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <div id="scrim" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
   <h2>🔧 APK AI 工坊</h2>
-  <div class="small">v2.5 · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
+  <div class="small"><span class="appVer"></span> · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
   <div class="sect" style="margin-left:0">导航</div>
   <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
   <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
@@ -181,6 +181,8 @@ nav button.on{color:var(--accent);font-weight:700}
     <div class="tool" onclick="switchPage('test')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
     <div class="tool" onclick="switchPage('test')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
     <div class="tool" onclick="switchPage('plugin')"><span class="ico">🪝</span><b>插件模板</b><span>Hook 脚本骨架</span></div>
+    <div class="tool" onclick="switchPage('analysis')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
+    <div class="tool" onclick="switchPage('files')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
   </div>
   <div class="sect">扩展</div>
   <div class="grid">
@@ -199,6 +201,9 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label" id="wsTitle">工作区</div>
     <div class="crumb" id="crumb"></div>
     <div class="row"><input type="search" id="wsKw" placeholder="工作区全文搜索" style="margin:0"><button class="ghost" onclick="wsSearch()">搜索</button><button class="ghost" onclick="newFile()">新建</button></div>
+    <div class="row" style="margin-top:8px"><select id="fileSort" style="flex:1;margin:0" onchange="renderFiles()"><option value="name">按名称</option><option value="size">按大小</option><option value="mtime">按时间</option></select>
+    <label class="small"><input type="checkbox" id="wsRegex" style="width:auto"> 正则</label>
+    <input type="text" id="wsExts" placeholder="类型过滤 如 xml,json" style="flex:1;margin:0"></div>
     <pre id="wsOut" style="display:none"></pre>
     <div id="fileList" class="small">先选一个应用</div></div>
   <div class="card" id="editorCard" style="display:none">
@@ -208,7 +213,14 @@ nav button.on{color:var(--accent);font-weight:700}
       <button class="ghost" onclick="findInFile()">查找</button><button class="ghost" onclick="toggleWrap()">换行</button>
       <button class="ghost" onclick="fontStep(1)">A+</button><button class="ghost" onclick="fontStep(-1)">A-</button></div>
     <textarea id="editor" spellcheck="false" wrap="off"></textarea>
+    <div id="imgPreview"></div>
+    <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button></div>
     <div class="small" id="editorHint"></div></div>
+  <div class="card"><div class="label">↩️ 快照与回滚</div>
+    <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。任务后可看变更、逐文件或整任务回滚。</div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="snapList()">快照列表</button>
+    <button class="ghost" onclick="snapClean()">清理保留5个</button></div>
+    <div id="snapOut" class="small" style="margin-top:8px"></div></div>
 </section>
 
 <!-- 分析 + Dex（辅助） -->
@@ -220,7 +232,34 @@ nav button.on{color:var(--accent);font-weight:700}
     <input type="search" id="dexKw" placeholder="关键词，如 admob / onCreate / http">
     <div class="row"><select id="dexMode" style="flex:1;padding:12px;border-radius:11px"><option value="strings">字符串</option><option value="classes">类名</option><option value="methods">方法</option></select>
     <button onclick="dexSearch()">搜索</button><button class="ghost" onclick="dexToAi()">发给 AI</button></div>
-    <pre id="dexOut" style="display:none"></pre></div>
+    <pre id="dexOut" style="display:none"></pre>
+    <div class="label" style="margin-top:14px">Dex 字符串替换（等长）</div>
+    <input type="text" id="dexOld" placeholder="原字符串，如 https://old.example.com">
+    <input type="text" id="dexNew" placeholder="新字符串（编码须等长）">
+    <button onclick="dexReplaceUi()">替换并修复校验</button>
+    <div class="label" style="margin-top:14px">类上下文</div>
+    <div class="row"><input type="text" id="dexCls" placeholder="Lcom/example/Main;" style="margin:0"><button class="ghost" onclick="dexContextUi()">看方法</button></div>
+  </div>
+  <div class="card"><div class="label">📄 Manifest 结构化编辑</div>
+    <div id="mfInfo" class="small">先打开工作区</div>
+    <input type="text" id="mfVersionName" placeholder="versionName（任意长度）">
+    <input type="number" id="mfVersionCode" placeholder="versionCode">
+    <input type="text" id="mfLabel" placeholder="应用名 label">
+    <input type="text" id="mfAddPerm" placeholder="加权限，如 android.permission.CAMERA">
+    <input type="text" id="mfRemovePerm" placeholder="删权限">
+    <div class="row"><input type="text" id="mfComp" placeholder="组件名改 exported" style="margin:0">
+    <select id="mfExported" style="width:auto;margin:0"><option value="true">exported=true</option><option value="false">exported=false</option></select></div>
+    <div class="row"><button onclick="manifestLoad()">读取</button><button onclick="manifestSave()">保存修改</button>
+    <button class="ghost" onclick="exportReport()">导出报告 MD</button></div>
+    <div class="small" id="mfResult"></div></div>
+  <div class="card"><div class="label">🗂️ resources.arsc 字符串</div>
+    <div class="row"><input type="search" id="arscKw" placeholder="关键词" style="margin:0"><button onclick="arscSearch()">浏览/搜索</button></div>
+    <pre id="arscOut" style="display:none"></pre>
+    <input type="text" id="arscOld" placeholder="原字符串（等长替换）"><input type="text" id="arscNew" placeholder="新字符串">
+    <button class="ghost" onclick="arscReplaceUi()">替换 arsc 字符串</button></div>
+  <div class="card"><div class="label">🖼️ 图标替换</div>
+    <button onclick="pickIcon()">选图片换图标（各密度）</button>
+    <div class="small" id="iconResult"></div></div>
 </section>
 
 <!-- 日志 + 打包（辅助） -->
@@ -231,13 +270,23 @@ nav button.on{color:var(--accent);font-weight:700}
     <div class="row" style="margin-top:10px"><button onclick="grabLog()">抓日志</button>
       <button class="ghost" onclick="logToAi()">发给 AI</button><button class="ghost" onclick="copyLog()">复制</button></div>
     <div class="row" style="margin-top:8px"><input type="search" id="logFilter" placeholder="过滤关键词（留空看全部）" style="margin:0" oninput="renderLog()">
-      <button class="ghost" onclick="setLogLevel('E')">只看错误</button><button class="ghost" onclick="setLogLevel()">全部</button></div>
+      <button class="ghost" onclick="setLogLevel('E')">只看错误</button><button class="ghost" onclick="setLogLevel()">全部</button>
+      <button class="ghost" id="tailBtn" onclick="toggleTail()">实时滚动</button></div>
     <pre id="logOut" style="display:none"></pre></div>
   <div class="card"><div class="label">📦 修改版本号并打包</div>
     <div class="small">改当前工作区版本号，重打包并用工坊测试签名（与原版不同，安装前需卸载原版）。</div>
-    <input type="text" id="newVersion" placeholder="新版本号，如 9.9.9（与原版同长度）">
+    <input type="text" id="newVersion" placeholder="新版本号（任意长度）">
     <button onclick="packVersion()">修改并打包</button>
-    <div class="small" id="packResult"></div></div>
+    <div class="label" style="margin-top:14px">自定义签名（可选）</div>
+    <input type="text" id="ksPath" placeholder="keystore 路径 .jks/.p12">
+    <input type="password" id="ksPass" placeholder="keystore 密码（只存本机）">
+    <div class="row"><input type="text" id="ksAlias" placeholder="别名" style="margin:0">
+    <input type="password" id="ksKeyPass" placeholder="key 密码" style="margin:0"></div>
+    <div class="small" id="packResult"></div>
+    <div class="row" id="packActions" style="display:none;margin-top:8px">
+      <button onclick="packInstall(false)">安装</button>
+      <button onclick="packInstall(true)">安装并启动</button>
+      <button class="ghost" onclick="packShare()">分享产物</button></div></div>
 </section>
 
 <!-- 终端 -->
@@ -245,8 +294,9 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label">💻 终端</div>
     <div class="small">普通 shell 或 root 执行，60 秒超时。危险命令先想清楚再跑。</div>
     <div class="row" style="margin:8px 0;flex-wrap:wrap"><button class="ghost" onclick="quickCmd('id')">id</button><button class="ghost" onclick="quickCmd('getprop ro.build.version.release')">安卓版本</button><button class="ghost" onclick="quickCmd('df -h /sdcard')">存储</button><button class="ghost" onclick="quickCmd('pm list packages -3 | head -20')">第三方包</button></div>
-    <input type="text" id="termCmd" placeholder="输入命令，如 ls /sdcard">
-    <div class="row"><label class="small grow"><input type="checkbox" id="termRoot" style="width:auto"> root 执行</label><button onclick="runTerm()">执行</button></div>
+    <textarea id="termCmd" rows="3" placeholder="输入命令（可多行粘贴脚本），↑↓ 翻历史"></textarea>
+    <div class="row"><label class="small grow"><input type="checkbox" id="termRoot" style="width:auto"> root 执行</label>
+    <button class="ghost" onclick="saveTermOut()">保存输出</button><button onclick="runTerm()">执行</button></div>
     <pre id="termOut" style="display:none"></pre>
     <div class="small" id="termHist"></div></div>
   <div class="card"><div class="label">📱 当前应用操作</div>
@@ -267,7 +317,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <section class="page" id="page-mcp">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>MCP 服务器</b></div>
   <div class="card"><div class="label">🔌 添加 MCP 服务器</div>
-    <div class="small">填 HTTP 型 MCP 服务器地址，可测试 initialize 握手并列工具。配置只存本机；Agent 自动调用 MCP 工具为后续版本，当前先配置与连通性测试。</div>
+    <div class="small">填 HTTP 型 MCP 服务器地址，可测试 initialize 握手并列工具。配置只存本机；测试会拉取 tools/list，Agent 会自动合并已连接 MCP 工具并可调用。</div>
     <input type="text" id="mcpName" placeholder="名称，如 本地工具">
     <input type="text" id="mcpUrl" placeholder="地址，如 http://127.0.0.1:8080/mcp">
     <input type="text" id="mcpToken" placeholder="令牌（可选，只存本机）">
@@ -310,7 +360,7 @@ nav button.on{color:var(--accent);font-weight:700}
     <input type="text" id="aiBaseUrl" placeholder="接口地址，如 https://api.example.com/v1">
     <input type="text" id="aiModel" placeholder="模型名">
     <input type="password" id="aiKey" placeholder="API Key（只存本机）">
-    <button onclick="saveAi()">保存设置</button>
+    <div class="row"><button onclick="saveAi()">保存设置</button><button class="ghost" onclick="testAi()">测试连接</button></div>
     <div class="row" style="margin-top:8px"><input type="text" id="profileName" placeholder="配置名（多模型切换）" style="margin:0"><button class="ghost" onclick="saveProfile()">存为配置</button></div>
     <div id="profileList" class="small"></div>
     <div class="small" id="aiStatus"></div></div>
@@ -320,15 +370,16 @@ nav button.on{color:var(--accent);font-weight:700}
     <button class="ghost" onclick="toast('提示词已生效（对话时读取）')">确认</button></div>
   <div class="card"><div class="label">⚡ Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
-    <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label></div>
+    <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
+    <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
   <div class="card"><div class="label">💾 存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
-  <div class="card small"><b>APK AI 工坊 v2.5</b><br>
-    界面大改：对话 Agent 为首页核心，应用/工具箱/终端/我的四区，工作区/分析/Dex/日志/打包作为工具融入；新增抽屉会话、附件上下文、语音输入入口、MCP 配置与连通测试、性能页、浏览器入口、主题色。<br>
+  <div class="card small"><b>APK AI 工坊 <span class="appVer"></span></b><br>
+    v2.6：Agent 工具后台执行可停止、Manifest/arsc/Dex 字符串改包、图标替换、打包安装启动闭环、快照回滚、MCP 工具调用、split 清单与合并。<br>
     边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
 </section>
@@ -1116,7 +1167,7 @@ function testMcp(i){
   var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
   if(m.token)headers['Authorization']='Bearer '+m.token;
   B.httpPost(m.url,JSON.stringify(headers),JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',
-    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.5'}}}),id);
+    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:APP_VERSION}}}),id);
 }
 renderMcp();
 // 性能
@@ -1137,6 +1188,692 @@ function openWeb(){
   var u=$('webUrl').value.trim();if(!u)return;
   if(!/^https?:\/\//.test(u))u='https://'+u;
   if(B&&B.openBrowser)B.openBrowser(u);else window.open(u);
+}
+
+// ---- v2.6 ----
+var APP_VERSION='2.6';
+document.querySelectorAll('.appVer').forEach(function(e){e.textContent='v'+APP_VERSION});
+window.__toast=function(t){toast(t)};
+function trunc(s,n){s=String(s==null?'':s);return s.length>n?s.slice(0,n)+'\n…(已截断，共 '+s.length+' 字，用 read_file 分段读剩余)':s}
+function toolTimeoutSec(){var n=parseInt(localStorage.getItem('apkstudio_tool_timeout')||'60',10);return isNaN(n)?60:Math.max(5,Math.min(3600,n))}
+function setToolTimeout(v){localStorage.setItem('apkstudio_tool_timeout',String(Math.max(5,Math.min(3600,parseInt(v,10)||60))));toast('单工具超时 '+toolTimeoutSec()+' 秒')}
+setTimeout(function(){var t=$('toolTimeout');if(t)t.value=toolTimeoutSec();
+  ['ksPath','ksPass','ksAlias','ksKeyPass'].forEach(function(id){var e=$(id);if(e){e.value=localStorage.getItem('apkstudio_'+id)||'';e.onchange=function(){localStorage.setItem('apkstudio_'+id,e.value)}}});
+},0);
+// 异步桥
+var bridgeCallbacks={};
+window.__bridgeCallback=function(id,result){var cb=bridgeCallbacks[id];delete bridgeCallbacks[id];if(cb)cb(result)};
+function bridgeCall(method,args){
+  return new Promise(function(resolve){
+    if(!B||!B.callAsync){resolve('ERROR: 无异步桥');return}
+    var id='bc'+(++seq)+'_'+Date.now();
+    bridgeCallbacks[id]=resolve;
+    if(agentRun)agentRun.currentCallId=id;
+    B.callAsync(id,method,JSON.stringify(args||[]));
+  });
+}
+// 会话自动保存/恢复
+function autosave(){
+  try{localStorage.setItem('apkstudio_autosave',JSON.stringify({
+    history:chatHistory.slice(-20),
+    current:current,wsPath:wsPath,report:report}))}catch(e){}
+}
+(function restore(){
+  try{
+    var s=JSON.parse(localStorage.getItem('apkstudio_autosave')||'null');
+    if(!s)return;
+    if(s.history&&s.history.length){chatHistory=s.history;
+      $('chatLog').innerHTML=chatHistory.map(function(m){return '<div class="'+(m.role==='user'?'chat-me':'chat-ai')+'">'+esc(m.content)+'</div>'}).join('');}
+    if(s.wsPath&&B){
+      wsPath=s.wsPath;curDir=s.wsPath;current=s.current;report=s.report;
+      $('wsTitle').textContent='📂 '+((current&&current.name)||'')+' 工作区';
+      renderReport();renderFiles();updateTargetBar();
+    }
+  }catch(e){}
+})();
+var _finishReq=finishReq;
+finishReq=function(r,how,err){_finishReq(r,how,err);autosave()};
+// 目标切换重置提示
+var _clearTarget=clearTarget;
+clearTarget=function(){_clearTarget();chatHistory=[];autosave();toast('已清除目标，对话上下文已重置')};
+
+// 打开工作区走异步 + split + 合并选项
+function openWorkspace(apkPath,pkg,name){
+  if(!B)return;
+  toast('正在打开工作区，解包中…');
+  var splits=(current&&current.splits)||[];
+  bridgeCall(splits.length?'openWorkspaceSplits':'openWorkspace',
+    splits.length?[apkPath,pkg,JSON.stringify(splits),false]:[apkPath,pkg]).then(function(r){
+    if(r.indexOf('ERROR')===0){toast(r);return}
+    if(r.indexOf('STALE')===0){
+      var parts=r.split('\n');
+      var choice=confirm(parts[2]+'。\n确定=保留修改并更新未改文件（合并）；取消=用旧工作区继续。\n如需完全重解包，删工作区后重开。');
+      if(choice){
+        bridgeCall('reopenMerge',[apkPath,pkg]).then(function(r2){
+          if(r2.indexOf('ERROR')===0){toast(r2);return}
+          var p2=r2.split('\n');finishOpen(p2[0],apkPath,name);toast(p2[1]||'已合并');
+        });return;
+      }
+      r=parts[1];
+    }
+    finishOpen(r,apkPath,name);
+  });
+}
+function finishOpen(r,apkPath,name){
+  wsPath=r;curDir=r;
+  $('wsTitle').textContent='📂 '+name+' 工作区';
+  bridgeCall('analyzeApk',[apkPath]).then(function(rep){
+    try{report=JSON.parse(rep)}catch(e){report=null}
+    renderReport();manifestLoad(true);autosave();
+  });
+  renderFiles();renderProjects();updateTargetBar();
+  if(returnToChat){returnToChat=false;switchPage('chat');toast('已设为分析目标：'+name)}
+  else{switchPage('files');toast('工作区已打开')}
+}
+function openProject(path,name){
+  wsPath=path;curDir=path;
+  current={name:name,pkg:name,path:''};
+  $('wsTitle').textContent='📂 '+name+' 工作区';
+  renderFiles();updateTargetBar();manifestLoad(true);autosave();
+  if(returnToChat){returnToChat=false;switchPage('chat');toast('已设为分析目标：'+name)}
+  else switchPage('files');
+}
+// 项目列表带大小/快照/重命名/删除
+function renderProjects(){
+  if(!B)return;
+  var ps=[];try{ps=JSON.parse(B.listProjects()||'[]')}catch(e){}
+  $('projectList').innerHTML=ps.length?ps.map(function(p){
+    return '<div class="app-row"><div class="app-ico" onclick="openProject(\''+esc(p.path)+'\',\''+esc(p.name)+'\')">📂</div>'+
+      '<div class="grow" onclick="openProject(\''+esc(p.path)+'\',\''+esc(p.name)+'\')"><b>'+esc(p.name)+'</b><br>'+
+      '<span class="pkg">'+esc(p.path)+' · '+fmtSize(p.size||0)+' · 快照 '+(p.snapshots||0)+'</span></div>'+
+      '<button class="ghost" onclick="renameProject(\''+esc(p.path)+'\')">改名</button>'+
+      '<button class="ghost" onclick="deleteProject(\''+esc(p.path)+'\')">删</button></div>';
+  }).join(''):'暂无项目，从下面选一个应用开始';
+}
+function renameProject(path){var n=prompt('新工作区名');if(!n)return;toast(B.renameProject(path,n));renderProjects()}
+function deleteProject(path){if(!confirm('删除工作区 '+path+'？'))return;toast(B.deleteProject(path));renderProjects()}
+// 文件列表排序+修改标记
+function renderFiles(){
+  if(!B||!curDir)return;
+  var rel=curDir===wsPath?'':curDir.slice(wsPath.length);
+  $('crumb').innerHTML='<span onclick="goDir(\''+esc(wsPath)+'\')">工作区</span>'+esc(rel)+
+    (curDir!==wsPath?'　<span onclick="goUp()">⬆ 上一级</span>':'');
+  var files=[];try{files=JSON.parse(B.listDir(curDir)||'[]')}catch(e){}
+  var sort=($('fileSort')||{}).value||'name';
+  files.sort(function(a,b){
+    if(a.dir!==b.dir)return a.dir?-1:1;
+    if(sort==='size')return (b.size||0)-(a.size||0);
+    if(sort==='mtime')return (b.mtime||0)-(a.mtime||0);
+    return a.name.toLowerCase()<b.name.toLowerCase()?-1:1});
+  $('fileList').innerHTML=(files.length>500?'<div class="small">共 '+files.length+' 项，只显示前 500</div>':'')+files.slice(0,500).map(function(f){
+    return '<div class="file-row" onclick="openFile(\''+esc(f.path)+'\','+f.dir+')">'+
+      '<div class="file-ico">'+fileIcon(f)+'</div>'+
+      '<div class="nm">'+esc(f.name)+(f.modified?' <span class="badge warn">已改</span>':'')+'</div>'+
+      '<div class="sz">'+(f.dir?'':fmtSize(f.size))+'</div>'+
+      '<span onclick="event.stopPropagation();fileMenu(\''+esc(f.path)+'\')" style="padding:4px 8px">⋯</span></div>';
+  }).join('')||'空目录';
+}
+// 打开文件：图片预览/二进制 hex/分段文本
+var editNext=0,editTotal=0;
+function openFile(path,isDir){
+  if(isDir){goDir(path);return}
+  if(editorDirty&&path!==editPath&&!confirm('当前文件未保存，切换将丢失修改，确定？'))return;
+  var ln=path.toLowerCase();
+  editPath=path;$('editorCard').style.display='block';
+  $('editorTitle').textContent=path.split('/').pop();
+  $('imgPreview').innerHTML='';$('loadMoreBtn').style.display='none';
+  editorDirty=false;$('editor').oninput=markDirty;
+  if(/\.(png|jpe?g|webp|gif)$/.test(ln)){
+    var url=B.imageDataUrl(path);
+    if(url.indexOf('data:')===0)$('imgPreview').innerHTML='<img src="'+url+'" style="max-width:100%;border-radius:12px">';
+    $('editor').value='（图片预览）';$('editorHint').textContent=path;
+    return;
+  }
+  if(ln.endsWith('androidmanifest.xml')){
+    $('editor').value='（二进制 AXML，不能直接文本编辑。用下方「Manifest 结构化编辑」，或工具箱→Manifest 编辑）';
+    $('editorHint').textContent=path;switchPage('analysis');manifestLoad();return;
+  }
+  bridgeCall('readFileRange',[path,0,200000]).then(function(r){
+    if(r.indexOf('ERROR')===0){
+      bridgeCall('readHex',[path,0,8192]).then(function(h){
+        $('editor').value=h;$('editorHint').textContent=path+' · 十六进制查看（只读）';
+      });return;
+    }
+    var d=JSON.parse(r);
+    $('editor').value=d.content;editNext=d.next;editTotal=d.total;
+    $('loadMoreBtn').style.display=d.truncated?'':'none';
+    $('editorHint').textContent=path+' · 共 '+fmtSize(d.total)+(d.truncated?' · 已加载前 '+fmtSize(d.next)+'，可加载下一段':'');
+    $('editorCard').scrollIntoView({behavior:'smooth'});
+  });
+}
+function loadMoreFile(){
+  bridgeCall('readFileRange',[editPath,editNext,200000]).then(function(r){
+    if(r.indexOf('ERROR')===0){toast(r);return}
+    var d=JSON.parse(r);$('editor').value+=d.content;editNext=d.next;
+    $('loadMoreBtn').style.display=d.truncated?'':'none';
+    $('editorHint').textContent=editPath+' · 已加载 '+fmtSize(editNext)+' / '+fmtSize(editTotal);
+  });
+}
+function saveFile(){
+  if(!editPath)return;
+  bridgeCall('writeFile',[editPath,$('editor').value]).then(function(r){
+    if(r==='OK'){editorDirty=false;$('editorTitle').textContent=editPath.split('/').pop();renderFiles()}
+    toast(r==='OK'?'已保存到工作区':r);
+  });
+}
+function wsSearch(){
+  if(!wsPath){toast('先打开工作区');return}
+  var kw=$('wsKw').value.trim();if(!kw)return;
+  $('wsOut').style.display='block';$('wsOut').textContent='搜索中…';
+  bridgeCall('searchWorkspaceEx',[wsPath,kw,$('wsRegex').checked,$('wsExts').value.trim()]).then(function(r){
+    if(r.indexOf('ERROR')===0){$('wsOut').textContent=r;return}
+    var d=JSON.parse(r);
+    $('wsOut').innerHTML='';
+    if(!d.hits.length){$('wsOut').textContent='无结果';return}
+    d.hits.forEach(function(h){
+      var m=h.match(/^(.*):(\d+)  (.*)$/);
+      var div=document.createElement('div');
+      div.style.cursor='pointer';div.textContent=h;
+      if(m)div.onclick=(function(path,line){return function(){
+        openFile(path,false);
+        setTimeout(function(){var ed=$('editor');var lines=ed.value.split('\n');
+          var pos=lines.slice(0,line-1).join('\n').length+1;
+          ed.focus();ed.setSelectionRange(pos,pos+(lines[line-1]||'').length);
+          toast('第 '+line+' 行')},400);
+      }})(m[1],parseInt(m[2],10));
+      $('wsOut').appendChild(div);
+    });
+  });
+}
+// 报告增强
+function renderReport(){
+  if(!report){$('report').textContent='暂无报告，先打开工作区';return}
+  if(report.error){$('report').textContent='分析失败：'+report.error;return}
+  var r=report;
+  var levels=r.permissionLevels||{};
+  var permHtml=(r.permissions||[]).map(function(p){
+    var lv=levels[p]||'unknown';
+    var tag=lv==='dangerous'?'⚠️危险':lv==='signature'?'签名级':lv==='normal'?'普通':lv;
+    return esc(p)+' <span class="badge'+(lv==='dangerous'?' warn':'')+'">'+tag+'</span>'}).join('<br>');
+  $('report').innerHTML=
+    '<div style="margin-bottom:8px"><span class="badge">'+esc(r.framework)+'</span>'+
+    '<span class="badge">'+esc(r.versionName||'')+'</span>'+
+    '<span class="badge warn">'+(r.permissions||[]).length+' 个权限</span>'+
+    (r.packer?'<span class="badge warn">🛡️ '+esc(r.packer)+'</span>':'')+
+    ((r.splits||[]).length?'<span class="badge warn">split ×'+r.splits.length+'</span>':'')+'</div>'+
+    (r.packer?'<div class="small">加固依据：'+esc((r.packerEvidence||[]).join(', ')||'特征文件')+'。dex 多为壳层，静态搜索受限。</div>':'')+
+    kv('包名',r.pkg)+kv('应用名',r.label||'')+kv('版本',(r.versionName||'')+' ('+r.versionCode+')')+
+    kv('证书 SHA-256',(r.certSha256||[]).join(' ')||'无')+
+    kv('入口 Activity',r.entryActivity||'未知')+kv('Application 类',r.applicationClass||'默认')+
+    kv('debuggable / allowBackup',String(!!r.debuggable)+' / '+String(!!r.allowBackup))+
+    kv('文件大小',fmtSize(r.fileSize||0))+kv('解包后',fmtSize(r.uncompressedSize||0))+
+    kv('native ABI',(r.abiList||[]).join(', ')||'无')+
+    kv('minSdk / targetSdk',(r.minSdk||'?')+' / '+(r.targetSdk||'?'))+
+    kv('dex / native',r.dexCount+' / '+r.soCount)+
+    kv('组件 A/S/R/P',r.activities+'/'+r.services+'/'+r.receivers+'/'+r.providers)+
+    ((r.splits||[]).length?'<div class="label" style="margin-top:12px">Split 清单</div><div class="small">'+r.splits.map(esc).join('<br>')+
+      '<br><button class="ghost" onclick="mergeSplitsUi()">合并 split 到工作区</button></div>':'')+
+    '<div class="label" style="margin-top:12px">权限（分级）</div><div class="small">'+permHtml+'</div>'+
+    '<div class="label" style="margin-top:12px">最大文件 Top10</div><div class="small">'+
+      (r.largestFiles||[]).map(function(d){return esc(d.name)+' · '+fmtSize(d.size)}).join('<br>')+'</div>'+
+    '<div class="label" style="margin-top:12px">Activity</div><div class="small">'+(r.activityNames||[]).map(esc).join('<br>')+'</div>'+
+    '<div class="label" style="margin-top:12px">Service</div><div class="small">'+(r.serviceNames||[]).map(esc).join('<br>')+'</div>'+
+    '<div class="label" style="margin-top:12px">Receiver</div><div class="small">'+(r.receiverNames||[]).map(esc).join('<br>')+'</div>'+
+    '<div class="label" style="margin-top:12px">Provider</div><div class="small">'+(r.providerNames||[]).map(esc).join('<br>')+'</div>'+
+    '<div class="label" style="margin-top:12px">dex / native 库</div><div class="small">'+
+      (r.dexList||[]).map(function(d){return esc(d.name)+' · '+fmtSize(d.size)}).join('<br>')+'<br>'+
+      (r.soList||[]).map(esc).join('<br>')+'</div>';
+}
+function mergeSplitsUi(){bridgeCall('mergeSplits',[wsPath]).then(function(r){toast(r.slice(0,120));alert(r);renderFiles()})}
+function exportReport(){
+  if(!report||!wsPath){toast('先打开工作区');return}
+  var r=report;
+  var md='# APK 分析报告\n\n- 包名: '+r.pkg+'\n- 应用名: '+(r.label||'')+'\n- 版本: '+r.versionName+' ('+r.versionCode+')\n'+
+    '- 证书 SHA-256: '+(r.certSha256||[]).join(' ')+'\n- 框架: '+r.framework+'\n- 加固: '+(r.packer||'无')+
+    '（依据 '+(r.packerEvidence||[]).join(', ')+'）\n- 入口: '+(r.entryActivity||'')+'\n- Application: '+(r.applicationClass||'')+
+    '\n- debuggable/allowBackup: '+!!r.debuggable+'/'+!!r.allowBackup+'\n- split: '+((r.splits||[]).join(', ')||'无')+
+    '\n\n## 权限\n'+(r.permissions||[]).map(function(p){return '- '+p+' ('+((r.permissionLevels||{})[p]||'')+')'}).join('\n')+
+    '\n\n## 组件\n### Activity\n'+(r.activityNames||[]).map(function(x){return '- '+x}).join('\n')+
+    '\n### Service\n'+(r.serviceNames||[]).map(function(x){return '- '+x}).join('\n')+
+    '\n### Receiver\n'+(r.receiverNames||[]).map(function(x){return '- '+x}).join('\n')+
+    '\n### Provider\n'+(r.providerNames||[]).map(function(x){return '- '+x}).join('\n')+'\n';
+  bridgeCall('writeFile',[wsPath+'/report.md',md]).then(function(x){toast(x==='OK'?'已导出 report.md 到工作区':x)});
+}
+// Manifest / arsc / dex / icon UI
+function manifestLoad(silent){
+  if(!wsPath||!B)return;
+  bridgeCall('manifestInfo',[wsPath]).then(function(r){
+    if(r.indexOf('ERROR')===0){if(!silent)$('mfInfo').textContent=r;return}
+    var d=JSON.parse(r);
+    $('mfInfo').innerHTML=kv('包名',d.pkg)+kv('versionName',d.versionName)+kv('versionCode',d.versionCode)+
+      kv('label',(d.label||'')+(d.labelIsRef?'（资源引用，改名将转为字符串）':''))+
+      kv('入口',d.entryActivity||'')+kv('Application',d.applicationClass||'默认')+
+      '<div class="small">权限：'+(d.permissions||[]).map(esc).join('<br>')+'</div>'+
+      '<div class="small">组件：'+(d.components||[]).map(function(c){return esc(c.type)+' '+esc(c.name)+' exported='+c.exported}).join('<br>')+'</div>';
+    $('mfVersionName').value=d.versionName||'';$('mfVersionCode').value=d.versionCode||'';
+    if(!d.labelIsRef)$('mfLabel').value=d.label||'';
+  });
+}
+function manifestSave(){
+  if(!wsPath){toast('先打开工作区');return}
+  var ed={};
+  if($('mfVersionName').value.trim())ed.versionName=$('mfVersionName').value.trim();
+  if($('mfVersionCode').value)ed.versionCode=parseInt($('mfVersionCode').value,10);
+  if($('mfLabel').value.trim())ed.label=$('mfLabel').value.trim();
+  if($('mfAddPerm').value.trim())ed.addPerms=[$('mfAddPerm').value.trim()];
+  if($('mfRemovePerm').value.trim())ed.removePerms=[$('mfRemovePerm').value.trim()];
+  if($('mfComp').value.trim()){ed.exported={};ed.exported[$('mfComp').value.trim()]=$('mfExported').value==='true'}
+  bridgeCall('manifestEdit',[wsPath,JSON.stringify(ed)]).then(function(r){
+    $('mfResult').textContent=r.slice(0,800);toast(r.indexOf('OK')===0?'Manifest 已修改':r.slice(0,100));
+    manifestLoad(true);renderFiles();
+  });
+}
+function arscSearch(){
+  if(!wsPath){toast('先打开工作区');return}
+  $('arscOut').style.display='block';$('arscOut').textContent='搜索中…';
+  bridgeCall('arscStrings',[wsPath,$('arscKw').value.trim(),300]).then(function(r){
+    if(r.indexOf('ERROR')===0){$('arscOut').textContent=r;return}
+    var d=JSON.parse(r);$('arscOut').textContent=d.hits.join('\n')||'无命中';
+  });
+}
+function arscReplaceUi(){
+  bridgeCall('arscReplace',[wsPath,$('arscOld').value,$('arscNew').value]).then(function(r){toast(r.slice(0,120));alert(r)});
+}
+function dexReplaceUi(){
+  bridgeCall('dexReplace',[wsPath,$('dexOld').value,$('dexNew').value]).then(function(r){toast(r.slice(0,120));alert(r);renderFiles()});
+}
+function dexContextUi(){
+  $('dexOut').style.display='block';$('dexOut').textContent='查询中…';
+  bridgeCall('dexContext',[wsPath,$('dexCls').value.trim()]).then(function(r){$('dexOut').textContent=r});
+}
+function pickIcon(){if(B&&B.pickImage)B.pickImage();else toast('无选图桥')}
+window.__imageCallback=function(path){
+  if(!path||path.indexOf('ERROR')===0){toast(path||'没选图');return}
+  if(!wsPath){toast('先打开工作区');return}
+  bridgeCall('replaceIcon',[wsPath,path]).then(function(r){
+    $('iconResult').textContent=r;toast(r.slice(0,100));renderFiles()});
+};
+// Dex 搜索异步
+function dexSearch(){
+  if(!current||(!current.path&&!wsPath)){toast('先打开应用工作区');return}
+  var kw=$('dexKw').value.trim();if(!kw)return;
+  $('dexOut').style.display='block';$('dexOut').textContent='搜索中…（后台执行，可切换页面）';
+  bridgeCall('dexSearch',[wsPath||current.path,kw,$('dexMode').value]).then(function(r){
+    if(r.indexOf('ERROR')===0){$('dexOut').textContent=r;return}
+    var d=JSON.parse(r);lastDex=d.hits.join('\n');
+    $('dexOut').textContent='共 '+d.total+' 条（显示前 '+d.hits.length+'）\n'+lastDex;
+  });
+}
+// 日志异步+实时+崩溃段
+function grabLog(){
+  if(!B)return;
+  $('logOut').style.display='block';$('logOut').textContent='抓取中…';
+  bridgeCall('logcat',[current?current.pkg:'',2000]).then(function(r){rawLog=r||'（无日志）';renderLog()});
+}
+var tailOn=false;
+function toggleTail(){
+  tailOn=!tailOn;$('tailBtn').textContent=tailOn?'停止实时':'实时滚动';
+  if(tailOn){rawLog='';$('logOut').style.display='block';B.startLogTail(current?current.pkg:'')}
+  else B.stopLogTail();
+}
+window.__logLine=function(t){
+  rawLog+=t;
+  if(rawLog.length>200000)rawLog=rawLog.slice(-200000);
+  renderLog();
+  var el=$('logOut');el.scrollTop=el.scrollHeight;
+};
+function crashExtract(log){
+  var lines=String(log).split('\n');var start=-1;
+  for(var i=lines.length-1;i>=0;i--)if(lines[i].indexOf('FATAL EXCEPTION')>=0){start=i;break}
+  if(start<0)return String(log).slice(-6000);
+  return lines.slice(Math.max(0,start-5),start+80).join('\n');
+}
+function logToAi(){
+  if(!rawLog){toast('先抓日志');return}
+  switchPage('chat');
+  sendChat('分析这段日志，崩溃原因是什么？\n'+crashExtract(rawLog));
+}
+// 打包闭环
+var lastPackPath='';
+function packVersion(v){
+  var nv=v||$('newVersion').value.trim();
+  if(!wsPath){toast('先打开工作区');return '先打开工作区'}
+  $('packResult').textContent='打包中…（后台执行）';
+  var code=nv?parseInt(nv.replace(/\./g,''),10)||0:0;
+  bridgeCall('packApkEx',[wsPath,'',nv,code,$('ksPath').value.trim(),$('ksPass').value,$('ksAlias').value.trim(),$('ksKeyPass').value])
+  .then(function(r){
+    $('packResult').textContent=r;
+    var m=r.match(/产物路径: (.+)/);
+    if(m){lastPackPath=m[1].trim();$('packActions').style.display='flex';toast('打包完成')}
+    else toast(r.slice(0,100));
+  });
+  return '打包中…';
+}
+function packInstall(launch){
+  if(!lastPackPath){toast('先打包');return}
+  toast('安装中…');
+  bridgeCall('installApk',[lastPackPath,current?current.pkg:'',false]).then(function(r){
+    $('packResult').textContent=r;
+    if(r.indexOf('OK')===0&&launch)
+      bridgeCall('launchApp',[current?current.pkg:'']).then(function(r2){$('packResult').textContent=r+'\n'+r2});
+    else if(r.indexOf('签名冲突')>=0&&confirm('签名冲突。卸载原版再装？（会清应用数据）'))
+      bridgeCall('installApk',[lastPackPath,current?current.pkg:'',true]).then(function(r2){
+        $('packResult').textContent=r2;
+        if(r2.indexOf('OK')===0&&launch)bridgeCall('launchApp',[current?current.pkg:''])
+          .then(function(r3){$('packResult').textContent=r2+'\n'+r3});
+      });
+  });
+}
+function packShare(){if(lastPackPath&&B.shareFile)B.shareFile(lastPackPath)}
+// 终端异步+历史
+var termHistIdx=-1;
+function runTerm(){
+  var cmd=$('termCmd').value.trim();if(!cmd||!B)return;
+  var root=$('termRoot').checked;
+  $('termOut').style.display='block';$('termOut').textContent='执行中…（后台，可切换页面）';
+  termHistory.unshift(cmd);termHistory=termHistory.slice(0,30);termHistIdx=-1;
+  $('termHist').innerHTML='历史：'+termHistory.map(function(h){return '<span class="badge">'+esc(h.slice(0,30))+'</span>'}).join('');
+  bridgeCall('runShellTimeout',[cmd,root,toolTimeoutSec()]).then(function(r){$('termOut').textContent=r});
+}
+document.addEventListener('keydown',function(e){
+  if(document.activeElement!==$('termCmd'))return;
+  if(e.key==='ArrowUp'&&termHistory.length){e.preventDefault();
+    termHistIdx=Math.min(termHistIdx+1,termHistory.length-1);
+    $('termCmd').value=termHistory[termHistIdx]}
+  if(e.key==='ArrowDown'){e.preventDefault();
+    termHistIdx=Math.max(termHistIdx-1,-1);
+    $('termCmd').value=termHistIdx<0?'':termHistory[termHistIdx]}
+});
+function saveTermOut(){
+  if(!wsPath){toast('先打开工作区');return}
+  bridgeCall('writeFile',[wsPath+'/terminal-output.txt',$('termOut').textContent])
+    .then(function(r){toast(r==='OK'?'已保存 terminal-output.txt':r)});
+}
+// 快照 UI
+var lastSnapId='';
+function snapList(){
+  if(!wsPath){toast('先打开工作区');return}
+  bridgeCall('snapshotList',[wsPath]).then(function(r){$('snapOut').textContent=r});
+}
+function snapClean(){
+  bridgeCall('snapshotClean',[wsPath,5]).then(function(r){toast(r);snapList();renderProjects()});
+}
+function snapChanges(id){
+  bridgeCall('snapshotChanges',[wsPath,id]).then(function(r){
+    var lines=r.split('\n').filter(Boolean);
+    $('snapOut').innerHTML='<b>变更（快照 '+esc(id)+'）</b><br>'+lines.map(function(l){
+      var parts=l.split('\t');var rel=parts[1]||'';
+      return esc(l)+' <button class="ghost" onclick="snapRollback(\''+esc(id)+'\',\''+esc(rel)+'\')">回滚此文件</button>';
+    }).join('<br>')+'<br><button onclick="snapRollback(\''+esc(id)+'\',\'\')">整任务回滚</button>';
+  });
+}
+function snapRollback(id,rel){
+  if(!confirm(rel?'回滚文件 '+rel+'？':'整任务回滚到快照 '+id+'？'))return;
+  bridgeCall('snapshotRollback',[wsPath,id,rel]).then(function(r){
+    alert(r);renderFiles();manifestLoad(true)});
+}
+// 模型测试连接
+function testAi(){
+  var base=$('aiBaseUrl').value.trim(),model=$('aiModel').value.trim(),key=$('aiKey').value.trim();
+  if(!base||!model||!key){toast('先填地址/模型/Key');return}
+  $('aiStatus').textContent='测试中…';
+  var id='cb'+(++seq);
+  aiCallbacks[id]=function(ok,status,body){
+    $('aiStatus').textContent=ok?'✅ 连接正常（HTTP '+status+'）'
+      :'❌ 失败 HTTP '+status+'：'+String(body).slice(0,300);
+  };
+  B.httpPost(base.replace(/\/$/,'')+'/chat/completions',
+    JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+key}),
+    JSON.stringify({model:model,messages:[{role:'user',content:'ping'}],max_tokens:1}),id);
+}
+// MCP tools/list + 调用
+var mcpTools={}; // name -> {server, tool}
+function mcpRpc(m,method,params,sessionId){
+  return new Promise(function(resolve){
+    var id='cb'+(++seq);
+    aiCallbacks[id]=function(ok,status,body,headers){
+      var sid='';
+      try{sid=JSON.parse(headers||'{}')['mcp-session-id']||''}catch(e){}
+      var data=null;
+      var text=String(body||'');
+      // SSE 格式取 data: 行
+      var lines=text.split('\n').filter(function(l){return l.indexOf('data:')===0});
+      try{data=JSON.parse(lines.length?lines[lines.length-1].slice(5):text)}catch(e){}
+      resolve({ok:ok,status:status,data:data,body:text,sessionId:sid||sessionId||''});
+    };
+    var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
+    if(m.token)headers['Authorization']='Bearer '+m.token;
+    if(sessionId)headers['Mcp-Session-Id']=sessionId;
+    B.httpPost(m.url,JSON.stringify(headers),
+      JSON.stringify({jsonrpc:'2.0',id:Date.now()%100000,method:method,params:params||{}}),id);
+  });
+}
+function testMcp(i){
+  var m=mcpServers()[i];if(!m||!B)return;
+  $('mcpOut').style.display='block';$('mcpOut').textContent='连接 '+m.url+' …';
+  mcpRpc(m,'initialize',{protocolVersion:'2024-11-05',capabilities:{},
+    clientInfo:{name:'apk-ai-studio',version:APP_VERSION}}).then(function(r){
+    if(!r.ok){$('mcpOut').textContent='initialize 失败 HTTP '+r.status+'\n'+r.body.slice(0,2000);return}
+    var sid=r.sessionId;
+    // notifications/initialized（无 id 的通知，尽力而为）
+    var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
+    if(m.token)headers['Authorization']='Bearer '+m.token;
+    if(sid)headers['Mcp-Session-Id']=sid;
+    B.httpPost(m.url,JSON.stringify(headers),
+      JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'}),'cb'+(++seq));
+    return mcpRpc(m,'tools/list',{},sid).then(function(r2){
+      var tools=(r2.data&&r2.data.result&&r2.data.result.tools)||[];
+      var ss=mcpServers();ss[i].tools=tools;ss[i].sessionId=sid;
+      localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));
+      refreshMcpTools();
+      $('mcpOut').textContent='✅ 已连接，工具 '+tools.length+' 个（Agent 可直接调用）：\n'+
+        tools.map(function(t){return '- '+t.name+'：'+(t.description||'')+
+          '\n  参数 '+JSON.stringify(t.inputSchema||{}).slice(0,300)}).join('\n');
+    });
+  });
+}
+function refreshMcpTools(){
+  mcpTools={};
+  mcpServers().forEach(function(m,si){
+    (m.tools||[]).forEach(function(t){
+      mcpTools['mcp__'+si+'__'+t.name]={server:m,tool:t};
+    });
+  });
+}
+refreshMcpTools();
+function callMcpTool(fullName,args){
+  var entry=mcpTools[fullName];
+  if(!entry)return Promise.resolve('ERROR: MCP 工具不存在，先到 MCP 页测试连接拉取工具');
+  return mcpRpc(entry.server,'tools/call',
+    {name:entry.tool.name,arguments:args||{}},entry.server.sessionId)
+    .then(function(r){
+      if(r.data&&r.data.result){
+        var content=r.data.result.content||[];
+        return content.map(function(c){return c.text||JSON.stringify(c)}).join('\n')
+          ||JSON.stringify(r.data.result).slice(0,6000);
+      }
+      return 'ERROR: MCP 调用失败 HTTP '+r.status+' '+r.body.slice(0,1000);
+    });
+}
+// Agent 工具集 v2.6（异步执行、可停止）
+var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
+ {type:'function',function:{name:'manifest_info',description:'读 Manifest 结构化信息（版本/权限/组件/exported）',parameters:{type:'object',properties:{}}}},
+ {type:'function',function:{name:'manifest_edit',description:'改 Manifest：versionName任意长度/versionCode/label/加删权限/组件exported',parameters:{type:'object',properties:{versionName:{type:'string'},versionCode:{type:'integer'},label:{type:'string'},addPerms:{type:'array',items:{type:'string'}},removePerms:{type:'array',items:{type:'string'}},exported:{type:'object'}},required:[]}}},
+ {type:'function',function:{name:'dex_replace_string',description:'Dex 字符串等长替换并修复 checksum/SHA-1（广告域名/接口地址）',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
+ {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串',parameters:{type:'object',properties:{keyword:{type:'string'}}}}},
+ {type:'function',function:{name:'install_apk',description:'root 安装 APK（签名冲突可 uninstall_first 卸载重装，会清数据）',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'}},required:['path']}}},
+ {type:'function',function:{name:'launch_app',description:'启动应用并检查进程/崩溃日志',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
+ {type:'function',function:{name:'force_stop',description:'强制停止应用',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
+ {type:'function',function:{name:'merge_splits',description:'合并 split 文件到工作区',parameters:{type:'object',properties:{}}}}
+]);
+// 修正旧工具描述：read_file 分段、pack 任意长度
+AGENT_TOOLS_V26.forEach(function(t){
+  if(t.function.name==='read_file'){
+    t.function.description='读工作区文本文件（分段，offset/length 字节）';
+    t.function.parameters.properties.offset={type:'integer'};
+    t.function.parameters.properties.length={type:'integer'};
+  }
+  if(t.function.name==='pack_apk')
+    t.function.description='把当前工作区重打包签名到 out/（不覆盖旧产物），回报路径大小。versionName 任意长度。修改完必须调用真正打包，不要只给脚本';
+  if(t.function.name==='run_command'){
+    t.function.parameters.properties.timeout_sec={type:'integer',description:'超时秒，默认设置值'};
+  }
+});
+var agentRun=null;
+function agentToolsAll(){
+  var tools=AGENT_TOOLS_V26.slice();
+  Object.keys(mcpTools).forEach(function(name){
+    var t=mcpTools[name].tool;
+    tools.push({type:'function',function:{name:name,
+      description:'[MCP] '+(t.description||t.name),
+      parameters:t.inputSchema||{type:'object',properties:{}}}});
+  });
+  return tools;
+}
+function runToolAsync(name,args){
+  return new Promise(function(resolve){
+    try{
+      if(name.indexOf('mcp__')===0){callMcpTool(name,args).then(resolve);return}
+      if(name==='todo_write'){$('todoList').innerHTML=(args.items||[]).map(function(x){return '<div class="queue-item">☐ '+esc(x)+'</div>'}).join('');resolve('清单已更新');return}
+      if(name==='analyze'){resolve(trunc(JSON.stringify(report||{}),6000));return}
+      if(confirmExecOn()&&['write_file','run_command','delete_file','pack_apk','manifest_edit','dex_replace_string','install_apk'].indexOf(name)>=0){
+        if(!confirm('AI 要执行 '+name+'：'+JSON.stringify(args).slice(0,500)+'\n确定执行？')){resolve('用户拒绝');return}
+      }
+      var call=null;
+      if(name==='list_dir')call=bridgeCall('listDir',[args.path||wsPath]);
+      else if(name==='read_file')call=bridgeCall('readFileRange',[args.path,args.offset||0,args.length||200000])
+        .then(function(r){if(r.indexOf('ERROR')===0)return r;var d=JSON.parse(r);
+          return d.content+(d.truncated?'\n…(已截断，共 '+d.total+' 字节，下一段 offset='+d.next+')':'')});
+      else if(name==='search_workspace')call=bridgeCall('searchWorkspaceEx',[wsPath,args.keyword,!!args.regex,args.exts||'']);
+      else if(name==='dex_search')call=bridgeCall('dexSearch',[wsPath||(current&&current.path),args.keyword,args.mode||'strings']);
+      else if(name==='write_file')call=bridgeCall('writeFile',[args.path,args.content]);
+      else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,!!args.root,args.timeout_sec||toolTimeoutSec()]);
+      else if(name==='grab_logcat')call=bridgeCall('logcat',[current?current.pkg:'',2000])
+        .then(function(r){return crashExtract(r)});
+      else if(name==='pack_apk'){
+        if(!wsPath){resolve('ERROR: 未选择分析应用/工作区');return}
+        call=bridgeCall('packApkEx',[wsPath,args.output_name||'',args.new_version_name||'',
+          args.new_version_code||0,$('ksPath').value.trim(),$('ksPass').value,
+          $('ksAlias').value.trim(),$('ksKeyPass').value])
+          .then(function(r){
+            var m=String(r).match(/产物路径: (.+)/);
+            if(m){lastPackPath=m[1].trim();
+              $('packResult').textContent=r;$('packActions').style.display='flex';
+              r+='\n（打包卡片上有 安装/安装并启动/分享 按钮）';}
+            return r;});
+      }
+      else if(name==='copy_file')call=bridgeCall('fileOp',['copy',args.from,args.to]);
+      else if(name==='move_file')call=bridgeCall('fileOp',['move',args.from,args.to]);
+      else if(name==='delete_file')call=bridgeCall('fileOp',['delete',args.path,'']);
+      else if(name==='manifest_info')call=bridgeCall('manifestInfo',[wsPath]);
+      else if(name==='manifest_edit')call=bridgeCall('manifestEdit',[wsPath,JSON.stringify(args)]);
+      else if(name==='dex_replace_string')call=bridgeCall('dexReplace',[wsPath,args.old,args.new]);
+      else if(name==='arsc_strings')call=bridgeCall('arscStrings',[wsPath,args.keyword||'',300]);
+      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||(current?current.pkg:''),!!args.uninstall_first]);
+      else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg]);
+      else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,'']);
+      else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath]);
+      else{resolve('未知工具 '+name);return}
+      call.then(function(r){resolve(trunc(r,6000))});
+    }catch(e){resolve('工具错误：'+e.message)}
+  });
+}
+function stopAgent(){
+  if(!agentRun)return;
+  agentRun.stopped=true;
+  if(agentRun.httpId&&B.httpCancel)B.httpCancel(agentRun.httpId);
+  if(agentRun.currentCallId&&B.cancelCall)B.cancelCall(agentRun.currentCallId);
+  toast('正在停止 Agent…');
+}
+var _stopChat=stopChat;
+stopChat=function(silent){
+  if(agentRun){stopAgent();if(!silent)toast('已停止 Agent（保留已完成步骤与已改文件）');return}
+  _stopChat(silent);
+};
+function sendAgent(text,s){
+  $('chatLog').innerHTML+='<div class="chat-me">'+esc(text)+'</div>';
+  var ctx=report?'当前 APK 报告：'+trunc(JSON.stringify(report),6000):'';
+  var skill=SKILLS[$('skillSel').value]||'';
+  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex、改 Manifest（versionName 任意长度/权限/exported）、dex 字符串等长替换、打包、安装、启动、抓崩溃日志。禁止声称不能写入/只能给脚本。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk→launch_app→看结果，失败读崩溃段继续修。任务开始已自动快照，改坏可回滚。多步先 todo_write。边界：脱壳改 isVIP 解锁会员类不做。';
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+skill+'\n当前分析目标：'+(current?((current.name||'')+' ('+(current.pkg||'')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+    .concat(chatHistory.slice(-10))
+    .concat([{role:'user',content:text}]);
+  agentRun={stopped:false,httpId:'',currentCallId:'',step:0};
+  setChatBusy(true);
+  var statusEl=document.createElement('div');statusEl.className='queue-item';
+  statusEl.textContent='🤖 Agent 执行中…（可切换页面，点停止可中断）';
+  $('chatLog').appendChild(statusEl);
+  var snapPromise=wsPath?bridgeCall('snapshotBegin',[wsPath,text.slice(0,60)]):Promise.resolve('');
+  snapPromise.then(function(snapId){
+    if(snapId&&snapId.indexOf('ERROR')!==0)lastSnapId=snapId;
+    loop();
+  });
+  function finishAgent(finalText){
+    statusEl.textContent=agentRun.stopped?'⏹ Agent 已停止（已完成步骤与已改文件保留）':'✅ Agent 完成';
+    setChatBusy(false);
+    chatHistory.push({role:'user',content:text});
+    chatHistory.push({role:'assistant',content:finalText||'(Agent 任务结束)'});
+    if(chatHistory.length>20)chatHistory=chatHistory.slice(-20);
+    autosave();
+    var run=agentRun;agentRun=null;
+    if(wsPath&&lastSnapId){
+      var card=document.createElement('div');card.className='chat-ai';
+      card.innerHTML='↩️ 本任务快照 '+esc(lastSnapId)+' <button class="ghost">看变更/回滚</button>';
+      card.querySelector('button').onclick=function(){switchPage('files');snapChanges(lastSnapId)};
+      $('chatLog').appendChild(card);
+    }
+    pumpQueue();
+  }
+  function loop(){
+    if(agentRun.stopped){finishAgent('(被用户停止)');return}
+    if(agentRun.step++>=agentMaxSteps()){
+      var cid='cont'+(++seq);
+      $('chatLog').innerHTML+='<div class="chat-ai">已达 '+agentMaxSteps()+' 步上限。<button class="ghost" id="'+cid+'">▶ 继续执行</button></div>';
+      setChatBusy(false);
+      $(cid).onclick=function(){this.disabled=true;agentRun.step=0;setChatBusy(true);loop()};
+      return;
+    }
+    var id='cb'+(++seq);agentRun.httpId=id;
+    statusEl.textContent='🤖 Agent 第 '+agentRun.step+' 步：等待模型…';
+    aiCallbacks[id]=function(ok,status,body){
+      if(agentRun.stopped){finishAgent('(被用户停止)');return}
+      if(!ok){
+        $('chatLog').innerHTML+='<div class="chat-ai">Agent 请求失败（HTTP '+status+'）：'+esc(String(body).slice(0,400))+'\n接口可能不支持 tool calling，可取消 Agent 模式用普通聊天，或点发送重试。</div>';
+        finishAgent('(请求失败)');return;
+      }
+      var d;try{d=JSON.parse(body)}catch(e){
+        $('chatLog').innerHTML+='<div class="chat-ai">'+esc(String(body).slice(0,2000))+'</div>';
+        finishAgent(String(body).slice(0,500));return}
+      var msg=((d.choices||[])[0]||{}).message||{};
+      if(msg.content)$('chatLog').innerHTML+='<div class="chat-ai">'+esc(msg.content)+'</div>';
+      var calls=msg.tool_calls||[];
+      if(!calls.length){finishAgent(msg.content||'');return}
+      msgs.push(msg);
+      var chain=Promise.resolve();
+      calls.forEach(function(c){
+        chain=chain.then(function(){
+          if(agentRun.stopped)return;
+          var args={};try{args=JSON.parse(c.function.arguments||'{}')}catch(e){}
+          var card=document.createElement('div');card.className='queue-item';
+          var t0=Date.now();
+          card.textContent='🔧 '+c.function.name+' '+JSON.stringify(args).slice(0,120)+' · 执行中 0s';
+          $('chatLog').appendChild(card);
+          var timer=setInterval(function(){
+            card.textContent='🔧 '+c.function.name+' · 执行中 '+Math.round((Date.now()-t0)/1000)+'s（可点停止）';
+          },500);
+          return runToolAsync(c.function.name,args).then(function(result){
+            clearInterval(timer);
+            card.textContent='🔧 '+c.function.name+' · '+Math.round((Date.now()-t0)/1000)+'s · '+String(result).slice(0,160);
+            msgs.push({role:'tool',tool_call_id:c.id,content:String(result).slice(0,6000)});
+          });
+        });
+      });
+      chain.then(function(){loop()});
+    };
+    B.httpPost(s.baseUrl.replace(/\/$/,'')+'/chat/completions',
+      JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+s.key}),
+      JSON.stringify({model:s.model,temperature:0,messages:msgs,tools:agentToolsAll(),tool_choice:'auto'}),id);
+  }
 }
 
 </script>
