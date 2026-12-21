@@ -1,12 +1,22 @@
+function updatePendingInjects(run){
+  var pt=pendingTask();
+  if(pt&&pt.kind==='agent'&&pt.text===run.text){
+    pt.injects=(run.pendingInject||[]).slice();persistPendingTask(pt)}
+}
 function sendAgent(text,s){
-  if(agentRun){chatQueue.push(text);renderQueue();toast('Agent 已在跑/停止确认中，已排队');return}
-  if(stopGateBlocked){chatQueue.push(text);renderQueue();toast('未确认停止：进程树可能仍在运行，已排队，确认终止后自动开始');return}
-  if(unpackInFlight>0){chatQueue.push(text);renderQueue();toast('解包中，已排队，解包落盘完自动开始（快照不抢跑）');return}
+  var queueReason=agentRun?'Agent 已在跑/停止确认中':
+    stopGateBlocked?'未确认停止：进程树可能仍在运行':
+    unpackInFlight>0?'解包中':
+    manualBusy>0?'手工修改进行中':
+    termBusyNow()?'终端命令运行中':
+    (typeof editSaving!=='undefined'&&editSaving)?'编辑器保存中':'';
+  if(queueReason){chatQueue.push(text);renderQueue();
+    toast(queueReason+'，已排队，完成后自动开始（快照不抢跑）');return}
   chatSink.html='<div class="chat-me">'+esc(text)+'</div>';
-  var ctx=(report&&reportForWs===wsPath)?'当前 APK 报告：'+trunc(JSON.stringify(report),6000):'';
+  var ctx=(report&&reportForWs===wsPath)?(reportRestored?'当前 APK 报告（恢复的旧报告，可能已过期）：':'当前 APK 报告：')+trunc(JSON.stringify(report),6000):'';
   var skill=SKILLS[$('skillSel').value]||'';
-  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[状态: verified/unverified/partial/failed]是档位：只有 verified 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步先 todo_write。边界：脱壳改 isVIP 解锁会员类不做。';
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+skill+'\n当前分析目标：'+(current?((current.name||'')+' ('+(current.pkg||'')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[状态: verified/unverified/partial/failed]是档位：只有 verified 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步先 todo_write。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+skill+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
@@ -14,8 +24,11 @@ function sendAgent(text,s){
   var run={stopped:false,stopping:false,httpId:'',httpCancelFn:null,httpPending:false,toolPending:0,
     currentCallId:'',mcpHttpId:'',step:0,phase:'snapshot',paused:false,discard:false,
     finished:false,toolLog:[],finish:null,snapId:'',snapWs:'',snapOwner:'r'+(++seq)+'_'+Date.now(),
-    unconfirmedStop:false,pendingBridge:{},statusEl:null,stopTimer:null};
+    unconfirmedStop:false,pendingBridge:{},statusEl:null,stopTimer:null,
+    text:text,pendingInject:[],resume:null};
   agentRun=run;
+  persistPendingTask({kind:'agent',text:text,wsPath:wsPath,pkg:knownPkg(),
+    startedAt:Date.now(),agent:true,snapId:'',injects:[]});
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
   statusEl.textContent='🤖 Agent 执行中…（快照中，可点停止）';
@@ -31,6 +44,16 @@ function sendAgent(text,s){
       :(run.aborted?'⛔ Agent 已中止（快照创建失败，未执行任何修改，无快照不可回滚）'
       :(run.stopped?'⏹ Agent 已停止（已完成步骤与已改文件保留）':(run.truncated?'⚠️ Agent 回复被截断':'✅ Agent 完成')));
     var discard=run.discard,toolLog=run.toolLog.slice(),mySnap=run.snapId;
+    var pt=pendingTask();
+    if(pt&&pt.kind==='agent'&&pt.text===text)persistPendingTask(null);
+    if(!discard&&(run.stopped||run.aborted||run.unconfirmedStop)&&
+       run.pendingInject&&run.pendingInject.length){
+      // 插入要求还没带入就停止：转到队首，不丢失
+      var injects=run.pendingInject.splice(0).map(function(x){
+        return '【中途插入要求，请结合原任务继续】'+x});
+      chatQueue.splice.apply(chatQueue,[insertHeadCount,0].concat(injects));
+      insertHeadCount+=injects.length;renderQueue();
+    }
     agentRun=null;setChatBusy(false);
     if(mySnap&&B){try{
       if(B.clearActiveSnapshotIf)B.clearActiveSnapshotIf(run.snapWs,mySnap,run.snapOwner);
@@ -49,10 +72,14 @@ function sendAgent(text,s){
       if(chatHistory.length>20)chatHistory=chatHistory.slice(-20);
     }
     autosave();
-    if(!discard&&wsPath&&mySnap){
+    if(!discard&&mySnap){
+      var snapWsAtFinish=run.snapWs;
       var card=document.createElement('div');card.className='chat-ai';
-      card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+' <button class="ghost">看变更/回滚</button>';
-      card.querySelector('button').onclick=function(){switchPage('files');snapChanges(mySnap)};
+      card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+'（'+esc(snapWsAtFinish)+'） <button class="ghost">看变更/回滚</button>';
+      card.querySelector('button').onclick=function(){
+        if(wsPath!==snapWsAtFinish){
+          toast('快照在工作区 '+snapWsAtFinish+'，先切回该工作区再回滚（防回滚错区）');return}
+        switchPage('files');snapChanges(mySnap,snapWsAtFinish)};
       $('chatLog').appendChild(card);
     }
     try{pumpQueue()}catch(e){toast('下一条排队消息启动失败：'+((e&&e.message)||e))}
@@ -63,7 +90,7 @@ function sendAgent(text,s){
   function snapAbort(reason){
     // 第4步：快照 begin 失败中止任务（不警告后照常改），禁止宣称
     // 可回滚却没快照。未调模型、未执行任何修改。
-    run.aborted=true;lastSnapId='';
+    run.aborted=true;if(lastSnapWs===snapWs)lastSnapId='';
     var msg='快照创建失败，已中止本任务，未执行任何修改（无快照不可回滚，不冒充可回滚）：'+reason;
     toast(msg.slice(0,120));
     var el=document.createElement('div');el.className='chat-ai';
@@ -92,7 +119,10 @@ function sendAgent(text,s){
       loop();return;
     }
     if(!snapOk){snapAbort(snapParsed.message||'快照创建返回空');return}
-    run.snapId=snapId;lastSnapId=snapId;
+    run.snapId=snapId;lastSnapId=snapId;lastSnapWs=snapWs;
+    var pt2=pendingTask();
+    if(pt2&&pt2.kind==='agent'&&pt2.text===text){pt2.snapId=snapId;pt2.wsPath=snapWs;
+      persistPendingTask(pt2)}
     msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。';
     loop();
   }).catch(function(e){
@@ -114,6 +144,15 @@ function sendAgent(text,s){
     if(agentRun!==run||run.finished)return;
     if(run.unconfirmedStop){finishAgent('(未确认停止：进程树终止未确认，确认前不开始下一任务)');return}
     if(run.stopped){finishAgent('(被用户停止)');return}
+    if(run.pendingInject&&run.pendingInject.length){
+      var injects=run.pendingInject.splice(0);
+      injects.forEach(function(x){
+        msgs.push({role:'user',content:'【中途插入要求，请结合已完成步骤继续，不要重做已完成修改】'+x});
+        if(run.toolLog.length<100)run.toolLog.push('- 中途插入：'+x.slice(0,120));
+      });
+      updatePendingInjects(run);
+      statusEl.textContent='🤖 已带入 '+injects.length+' 条中途插入要求，继续执行…';
+    }
     if(run.step++>=agentMaxSteps()){
       run.paused=true;run.phase='paused';
       var cid='cont'+(++seq);
@@ -121,9 +160,11 @@ function sendAgent(text,s){
       pauseEl.innerHTML='已达 '+agentMaxSteps()+' 步上限（Agent 暂停中，排队消息等它结束或点停止 Agent）。<button class="ghost">▶ 继续执行</button>';
       $('chatLog').appendChild(pauseEl);
       setChatBusy(true);
-      pauseEl.querySelector('button').onclick=function(){
-        if(agentRun!==run||run.finished||run.stopped)return;
-        this.disabled=true;run.paused=false;run.step=0;setChatBusy(true);loop()};
+      run.resume=function(){
+        if(agentRun!==run||run.finished||run.stopped||!run.paused)return;
+        var btn=pauseEl.querySelector('button');if(btn)btn.disabled=true;
+        run.paused=false;run.step=0;setChatBusy(true);loop()};
+      pauseEl.querySelector('button').onclick=function(){run.resume()};
       return;
     }
     run.phase='model';run.httpPending=true;
@@ -155,15 +196,20 @@ function sendAgent(text,s){
       }
       var d;try{d=JSON.parse(r.body)}catch(e){
         var rawEl=document.createElement('div');rawEl.className='chat-ai';
-        rawEl.textContent=String(r.body).slice(0,2000);
+        rawEl.textContent='Agent 响应不是 JSON（不报成功）：'+String(r.body).slice(0,2000);
         $('chatLog').appendChild(rawEl);
-        finishAgent(String(r.body).slice(0,500));return}
-      var msg=((d&&d.choices||[])[0]||{}).message||{};
-      if(!msg||typeof msg!=='object')msg={};
-      var contentText=typeof msg.content==='string'?msg.content:'';
+        finishAgent('(响应不是 JSON，任务未完成)');return}
+      var choice=aiChoiceOf(d);
+      if(choice.error){
+        var errEl2=document.createElement('div');errEl2.className='chat-ai';
+        errEl2.textContent='Agent 请求失败（HTTP 200 错误/空响应，不报成功）：'+choice.error.slice(0,500);
+        $('chatLog').appendChild(errEl2);
+        finishAgent('(请求失败：'+choice.error.slice(0,200)+')');return}
+      var msg=choice.msg||{};
+      var contentText=aiTextOf(msg.content);
       if(contentText){
-        var msgEl=document.createElement('div');msgEl.className='chat-ai';
-        msgEl.textContent=contentText;$('chatLog').appendChild(msgEl);
+        var msgEl=document.createElement('div');msgEl.className='chat-ai md';
+        msgEl.innerHTML=mdLite(contentText);$('chatLog').appendChild(msgEl);
       }
       if(msg.tool_calls!==undefined&&msg.tool_calls!==null&&!Array.isArray(msg.tool_calls)){
         // tool_calls 非数组：不执行、把结构错误回模型让它重发（步数上限兜底防死循环）
@@ -172,8 +218,11 @@ function sendAgent(text,s){
         loop();return;
       }
       var calls=msg.tool_calls||[];
+      if(!calls.length&&run.pendingInject&&run.pendingInject.length){
+        msgs.push({role:'assistant',content:contentText});
+        loop();return}
       if(!calls.length){
-        if(((d.choices||[])[0]||{}).finish_reason==='length'){
+        if(choice.finishReason==='length'){
           chatSink.html='<div class="queue-item">⚠️ 回复因长度上限被截断，任务可能未完成，可发送“继续”</div>';
           run.truncated=true;}
         finishAgent(contentText);return}

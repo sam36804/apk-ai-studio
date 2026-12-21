@@ -1,21 +1,61 @@
 
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='2.8.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
+var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
+function isObj(v){return!!v&&typeof v==='object'&&!Array.isArray(v)}
+function strOr(v,d){return typeof v==='string'?v:(d||'')}
+function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
+function lsSet(k,v){try{localStorage.setItem(k,String(v));return true}catch(e){return false}}
+function lsDel(k){try{localStorage.removeItem(k)}catch(e){}}
+function lsJson(k,fb){try{var v=JSON.parse(lsGet(k)||'null');return v===null||v===undefined?fb:v}catch(e){return fb}}
+function validHistory(v){if(!Array.isArray(v))return[];
+return v.filter(function(m){return isObj(m)&&(m.role==='user'||m.role==='assistant'||m.role==='system')&&typeof m.content==='string'})
+.map(function(m){return {role:m.role,content:m.content}}).slice(-20)}
+function utf8Len(t){try{return unescape(encodeURIComponent(String(t))).length}catch(e){return String(t).length}}
+function guardOnce(key,fn,label){
+if(inFlight[key]){toast((label||'操作')+'进行中，别重复点');return false}
+inFlight[key]=true;var r;
+try{r=fn()}catch(e){delete inFlight[key];throw e}
+if(r&&typeof r.then==='function'){
+var done=function(){delete inFlight[key]};
+r.then(done,done);return r}
+delete inFlight[key];return r}
+function agentBusyNow(){return typeof agentRun!=='undefined'&&!!agentRun}
+function termBusyNow(){return typeof termRunning!=='undefined'&&!!termRunning}
+function manualGateReason(action){
+if(agentBusyNow())return 'Agent 运行/停止确认中，已拦截'+action+'；先停止并等确认结束';
+if(unpackInFlight>0)return '解包中，已拦截'+action+'；等解包落盘完再操作';
+if(stopGateBlocked)return '未确认停止：进程树可能仍在运行，已拦截'+action;
+if(termBusyNow())return '终端命令运行中，已拦截'+action+'；先停止终端或等它结束';
+if(manualBusy>0)return '已有手工修改进行中，已拦截'+action+'；等它完成再操作';
+if(typeof editSaving!=='undefined'&&editSaving)return '编辑器保存中，已拦截'+action+'；等保存完成再操作（防保存校验后被并发改动覆盖）';
+return ''}
+function knownPkg(){return current&&current.pkgTrusted!==false?strOr(current.pkg):''}
+function aiConfig(){var s=lsJson('apkstudio_ai',{});
+if(!isObj(s))return {baseUrl:'',model:'',key:''};
+return {baseUrl:strOr(s.baseUrl).trim(),model:strOr(s.model).trim(),key:strOr(s.key).trim()}}
+function aiConfigOk(s){s=s||aiConfig();return!!(s.baseUrl&&s.model&&s.key)}
+function persistQueue(){lsSet('apkstudio_queue',JSON.stringify({queue:chatQueue.slice(0,50),insertHead:insertHeadCount}))}
+function persistPendingTask(t){
+if(t)lsSet('apkstudio_pending_task',JSON.stringify(t));else lsDel('apkstudio_pending_task')}
+function pendingTask(){var t=lsJson('apkstudio_pending_task',null);
+return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
 function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
   return /\/chat\/completions$/i.test(b)?b:b+'/chat/completions'}
 function updateTargetBar(){
   var has=!!(current&&(current.pkg||wsPath));
   $('targetName').textContent=has?('🎯 '+(current.name||current.pkg)):'未选择分析应用';
-  $('targetPkg').textContent=has?((current.pkg||'')+(wsPath?' · 工作区 '+wsPath:'')):'点「选择应用」选应用，或在文件管理器/微信里把 APK 分享到工坊直接打开';
+  $('targetPkg').textContent=has?(((knownPkg()||'包名待分析校正'))+(wsPath?' · 工作区 '+wsPath:'')):'点「选择应用」选应用，或在文件管理器/微信里把 APK 分享到工坊直接打开';
   $('targetIco').textContent=has?(current.name||current.pkg||'📱').slice(0,1):'📱';
   $('targetBtn').textContent=has?'切换应用':'选择应用';
   $('targetClear').style.display=has?'':'none';
 }
 function clearTarget(){
-  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，先停止并等确认结束再清除目标');return false}
+var gate=manualGateReason('清除目标');if(gate){toast(gate);return false}
+if(typeof stopLogTailUi==='function')stopLogTailUi();
   if(typeof confirmDiscardEditor==='function'&&!confirmDiscardEditor('清除目标'))return false;
   wsGen++;fileGen++;mfGen++;current=null;report=null;reportForWs='';wsPath='';curDir='';
   if(typeof resetEditorState==='function')resetEditorState();else editPath='';
@@ -25,18 +65,26 @@ function clearTarget(){
   var mfr=$('mfResult');if(mfr)mfr.textContent='';
   var rp=$('report');if(rp)rp.textContent='暂无报告，先打开工作区';
   var ec=$('editorCard');if(ec)ec.style.display='none';
-  updateTargetBar();toast('已清除分析目标');return true}
+  if(typeof lastSnapId!=='undefined'){lastSnapId='';if(typeof lastSnapWs!=='undefined')lastSnapWs=''}
+updateTargetBar();toast('已清除分析目标');return true}
+function sanitizeApps(v){if(!Array.isArray(v))return[];
+return v.filter(function(a){return isObj(a)&&typeof a.name==='string'&&typeof a.pkg==='string'&&a.pkg})
+.map(function(a){return {name:a.name,pkg:a.pkg,path:strOr(a.path),
+splits:Array.isArray(a.splits)?a.splits.filter(function(x){return typeof x==='string'}):[]}})}
+function sanitizeProjects(v){if(!Array.isArray(v))return[];
+return v.filter(function(x){return isObj(x)&&typeof x.name==='string'&&typeof x.path==='string'&&x.path})
+.map(function(x){return {name:x.name,path:x.path,size:+x.size||0,snapshots:+x.snapshots||0}})}
 function openPicker(){
-  if(B&&!apps.length){try{apps=JSON.parse(B.listApps()||'[]')}catch(e){}}
-  $('pickerScrim').style.display='block';$('picker').style.display='block';
-  renderPicker();
+$('pickerScrim').style.display='block';$('picker').style.display='block';
+renderPicker();
+if(typeof refreshProjectsAsync==='function')refreshProjectsAsync(function(){renderPicker()});
+if(B&&!apps.length&&typeof refreshAppsAsync==='function')refreshAppsAsync(function(){renderPicker()});
 }
 function closePicker(){$('pickerScrim').style.display='none';$('picker').style.display='none'}
 function renderPicker(){
   var q=($('pickerSearch').value||'').toLowerCase();
-  var ps=[];if(B){try{ps=JSON.parse(B.listProjects()||'[]')}catch(e){}}
-  ps=ps.filter(function(p){return !q||p.name.toLowerCase().indexOf(q)>=0});
-  var pp=$('pickerProjects');pp.innerHTML=ps.length?'':'暂无工作区';
+   var ps=projectsCache.filter(function(p){return!q||p.name.toLowerCase().indexOf(q)>=0});
+  var pp=$('pickerProjects');pp.innerHTML=ps.length?'':(B?'暂无工作区（或列表还在加载）':'浏览器预览模式无工作区');
   ps.forEach(function(p){var row=document.createElement('div');row.className='app-row';
     row.innerHTML='<div class="app-ico">📂</div><div><b></b><br><span class="pkg"></span></div>';
     row.querySelector('b').textContent=p.name;row.querySelector('.pkg').textContent=p.path;
@@ -44,38 +92,143 @@ function renderPicker(){
   var list=apps.filter(function(a){return !q||a.name.toLowerCase().indexOf(q)>=0||a.pkg.toLowerCase().indexOf(q)>=0});
   $('pickerApps').innerHTML=(list.length>100?'<div class="small">共 '+list.length+' 个，只显示前 100，输入关键词缩小范围</div>':'')+list.slice(0,100).map(function(a){
     return '<div class="app-row" onclick="pickerApp('+apps.indexOf(a)+')"><div class="app-ico">'+esc(a.name.slice(0,1))+'</div><div><b>'+esc(a.name)+'</b><br><span class="pkg">'+esc(a.pkg)+'</span></div></div>';
-  }).join('')||(B?'没有应用':'浏览器预览模式无应用列表');
+  }).join('')||(B?(appsState==='loading'?'应用列表加载中…':appsState==='error'?'应用列表读取失败（不是没有应用）':'没有匹配应用'):'浏览器预览模式无应用列表');
 }
 function pickerApp(i){closePicker();returnToChat=true;openApp(i)}
 function pickerProject(path,name){closePicker();returnToChat=true;openProject(path,name)}
 function pickerPickFile(){closePicker();returnToChat=true;pickFromSystem()}
 function pickerOpenPath(){var p=$('pickerPath').value.trim();if(!p){toast('先填 APK 路径');return}closePicker();returnToChat=true;$('apkPath').value=p;openByPath()}
 function $(id){return document.getElementById(id)}
-function toast(t){var el=$('toast');el.textContent=t;el.style.display='block';
-  setTimeout(function(){el.style.display='none'},2600)}
-var chatSink={set html(v){var e=$('chatLog');if(e.insertAdjacentHTML)e.insertAdjacentHTML('beforeend',v);else e.innerHTML+=v}};
+var toastTimer=null;
+function toast(t){var el=$('toast');if(!el)return;t=String(t==null?'':t);
+el.textContent=t.length>220?t.slice(0,220)+'…（共 '+t.length+' 字，已截断显示）':t;
+el.style.display='block';el.onclick=function(){el.style.display='none'};
+if(toastTimer)clearTimeout(toastTimer);
+toastTimer=setTimeout(function(){el.style.display='none'},Math.min(6000,2600+t.length*20))}
+function capChatDom(){
+  var e=$('chatLog');if(!e||!e.children||!e.removeChild)return;
+  // 上限清理不删在用元素：在途回答气泡、Agent 状态行、以及带按钮的
+  // 暂停/待恢复卡（Agent 运行中或有待恢复任务时），否则暂停按钮被删任务卡死。
+  function keep(el){
+    if(typeof activeReq!=='undefined'&&activeReq&&el===activeReq.el)return true;
+    var run=(typeof agentRun!=='undefined')?agentRun:null;
+    if(run&&el===run.statusEl)return true;
+    if((run||pendingTask())&&el.querySelector&&el.querySelector('button'))return true;
+    return false}
+  while(e.children.length>240){
+    var idx=-1;
+    for(var i=0;i<e.children.length;i++){if(!keep(e.children[i])){idx=i;break}}
+    if(idx<0)break; // 全是受保护元素就不删，宁可暂时超上限
+    e.removeChild(e.children[idx]);
+  }
+}
+var chatSink={set html(v){var e=$('chatLog');
+  if(e.insertAdjacentHTML)e.insertAdjacentHTML('beforeend',v);else e.innerHTML+=v;
+  capChatDom()}};
 function showDiff(path,a,b){
   var x=String(a).split('\n'),y=String(b).split('\n'),p=0,q=0;
   while(p<x.length&&p<y.length&&x[p]===y[p])p++;
   while(q<x.length-p&&q<y.length-p&&x[x.length-1-q]===y[y.length-1-q])q++;
-  function rows(l,c,m){return l.slice(p,l.length-q).slice(0,100).map(function(t){return '<div class="'+c+'">'+m+' '+esc(t)+'</div>'}).join('')}
-  chatSink.html='<details class="diff"><summary>📝 '+esc(path)+'（第 '+(p+1)+' 行起，-'+(x.length-p-q)+' +'+(y.length-p-q)+'）</summary>'+rows(x,'del','-')+rows(y,'add','+')+'</details>';
+  var xm=x.slice(p,x.length-q),ym=y.slice(p,y.length-q);
+  var ops=[],delN=0,addN=0;
+  if(xm.length*ym.length<=4000000){
+    // 中间段 LCS 真行级 diff（上限 2000x2000 防卡死）
+    var dp=[];for(var i=0;i<=xm.length;i++){dp.push(new Int32Array(ym.length+1))}
+    for(var i2=xm.length-1;i2>=0;i2--)for(var j=ym.length-1;j>=0;j--)
+      dp[i2][j]=xm[i2]===ym[j]?dp[i2+1][j+1]+1:Math.max(dp[i2+1][j],dp[i2][j+1]);
+    var a2=0,b2=0;
+    while(a2<xm.length&&b2<ym.length){
+      if(xm[a2]===ym[b2]){ops.push([' ',xm[a2]]);a2++;b2++}
+      else if(dp[a2+1][b2]>=dp[a2][b2+1]){ops.push(['-',xm[a2]]);delN++;a2++}
+      else{ops.push(['+',ym[b2]]);addN++;b2++}}
+    while(a2<xm.length){ops.push(['-',xm[a2++]]);delN++}
+    while(b2<ym.length){ops.push(['+',ym[b2++]]);addN++}
+  }else{
+    xm.forEach(function(s){ops.push(['-',s]);delN++});
+    ym.forEach(function(s){ops.push(['+',s]);addN++});
+  }
+  var changed=ops.filter(function(o){return o[0]!==' '});
+  var shown=changed.slice(0,200);
+  var rows=shown.map(function(o){
+    return '<div class="'+(o[0]==='-'?'del':'add')+'">'+o[0]+' '+esc(o[1])+'</div>'}).join('');
+  var trunc=changed.length>200?'<div class="small">…（只显示前 200 行变更，diff 已截断：删 '+delN+' 行、增 '+addN+' 行）</div>':'';
+  var big=xm.length*ym.length>4000000?'<div class="small">变更段过大，未做行级对齐，整段删/增显示</div>':'';
+  chatSink.html='<details class="diff"><summary>📝 '+esc(path)+'（事后记录，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+// 轻量 Markdown 渲染（AI 回复用）：先 esc 全转义再做标记变换，原文里的 HTML/脚本一律按文本显示。
+// 支持标题/粗体/斜体/行内代码/代码块/列表/引用/分隔线/表格/链接(http/https)。
+function mdInline(s){
+  var codes=[];
+  s=s.replace(/`([^`\n]+)`/g,function(m,c){codes.push(c);return '\u0001'+(codes.length-1)+'\u0002'});
+  s=s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s=s.replace(/\*\*([^*\n]+)\*\*/g,'<strong>$1</strong>');
+  s=s.replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<em>$2</em>');
+  s=s.replace(/\u0001(\d+)\u0002/g,function(m,i){return '<code>'+codes[+i]+'</code>'});
+  return s;
+}
+function mdLite(text){
+  var lines=esc(text).replace(/\r\n?/g,'\n').split('\n'),out=[],i=0;
+  function isTableSep(l){return /^\s*\|?[\s:|-]+\|?\s*$/.test(l)&&l.indexOf('-')>=0&&l.indexOf('|')>=0}
+  function cells(l){return l.trim().replace(/^\||\|$/g,'').split('|').map(function(c){return mdInline(c.trim())})}
+  while(i<lines.length){
+    var l=lines[i];
+    if(/^\s*```/.test(l)){ // 代码块（未闭合也收尾，流式中途不丢内容）
+      var buf=[];i++;
+      while(i<lines.length&&!/^\s*```/.test(lines[i]))buf.push(lines[i++]);
+      if(i<lines.length)i++;
+      out.push('<pre class="md-pre"><code>'+buf.join('\n')+'</code></pre>');continue;
+    }
+    if(!l.trim()){i++;continue}
+    var h=l.match(/^(#{1,6})\s+(.*)$/);
+    if(h){var lv=Math.min(h[1].length+2,6);out.push('<h'+lv+' class="md-h">'+mdInline(h[2])+'</h'+lv+'>');i++;continue}
+    if(/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(l)){out.push('<hr class="md-hr">');i++;continue}
+    if(l.indexOf('|')>=0&&i+1<lines.length&&isTableSep(lines[i+1])){
+      var head=cells(l);i+=2;var rows=[];
+      while(i<lines.length&&lines[i].indexOf('|')>=0&&lines[i].trim())rows.push(cells(lines[i++]));
+      out.push('<div class="md-tablewrap"><table class="md-table"><thead><tr>'+
+        head.map(function(c){return '<th>'+c+'</th>'}).join('')+'</tr></thead><tbody>'+
+        rows.map(function(r){return '<tr>'+head.map(function(_,k){return '<td>'+(r[k]||'')+'</td>'}).join('')+'</tr>'}).join('')+
+        '</tbody></table></div>');continue;
+    }
+    if(/^\s*[-*+]\s+/.test(l)){
+      var items=[];
+      while(i<lines.length&&/^\s*[-*+]\s+/.test(lines[i]))items.push(mdInline(lines[i++].replace(/^\s*[-*+]\s+/,'')));
+      out.push('<ul class="md-list">'+items.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul>');continue;
+    }
+    if(/^\s*\d+[.、)]\s+/.test(l)){
+      var oitems=[];
+      while(i<lines.length&&/^\s*\d+[.、)]\s+/.test(lines[i]))oitems.push(mdInline(lines[i++].replace(/^\s*\d+[.、)]\s+/,'')));
+      out.push('<ol class="md-list">'+oitems.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ol>');continue;
+    }
+    if(/^\s*&gt;\s?/.test(l)){
+      var qs=[];
+      while(i<lines.length&&/^\s*&gt;\s?/.test(lines[i]))qs.push(mdInline(lines[i++].replace(/^\s*&gt;\s?/,'')));
+      out.push('<blockquote class="md-quote">'+qs.join('<br>')+'</blockquote>');continue;
+    }
+    var para=[mdInline(l)];i++;
+    while(i<lines.length&&lines[i].trim()&&!/^(#{1,6})\s+/.test(lines[i])&&
+          !/^\s*([-*+]\s+|\d+[.、)]\s+|```|&gt;)/.test(lines[i])&&
+          !(lines[i].indexOf('|')>=0&&i+1<lines.length&&isTableSep(lines[i+1])))
+      para.push(mdInline(lines[i++]));
+    out.push('<p class="md-p">'+para.join('<br>')+'</p>');
+  }
+  return out.join('');
+}
 function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+' MB':n>1024?Math.round(n/1024)+' KB':n+' B'}
 document.querySelectorAll('nav button').forEach(function(b){
   b.onclick=function(){switchPage(b.dataset.page)};
 });
 function toggleTheme(){var light=document.body.classList.toggle('light');
-  localStorage.setItem('apkstudio_theme',light?'light':'dark');
+lsSet('apkstudio_theme',light?'light':'dark');
   $('themeBtn').textContent=light?'🌙':'☀️'}
-function confirmExecOn(){return localStorage.getItem('apkstudio_confirm_exec')==='1'}
-function setConfirmExec(on){localStorage.setItem('apkstudio_confirm_exec',on?'1':'0');toast(on?'已开启执行前确认':'已关闭确认，AI 直接执行')}
-function agentMaxSteps(){var n=parseInt(localStorage.getItem('apkstudio_agent_steps')||'50',10);return isNaN(n)||n<1?50:Math.min(n,500)}
-function setAgentMaxSteps(v){var n=parseInt(v,10);if(isNaN(n)||n<1)n=50;localStorage.setItem('apkstudio_agent_steps',String(Math.min(n,500)));toast('Agent 步数上限 '+agentMaxSteps())}
+function confirmExecOn(){return lsGet('apkstudio_confirm_exec')==='1'}
+function setConfirmExec(on){if(!lsSet('apkstudio_confirm_exec',on?'1':'0')){toast('设置保存失败（存储不可用）');return}toast(on?'已开启执行前确认':'已关闭确认，AI 直接执行')}
+function agentMaxSteps(){var n=parseInt(lsGet('apkstudio_agent_steps')||'50',10);return isNaN(n)||n<1?50:Math.min(n,500)}
+function setAgentMaxSteps(v){var n=parseInt(v,10);if(isNaN(n)||n<1)n=50;lsSet('apkstudio_agent_steps',String(Math.min(n,500)));toast('Agent 步数上限 '+agentMaxSteps())}
 setTimeout(function(){var c=$('confirmExec');if(c)c.checked=confirmExecOn();var m=$('agentMaxSteps');if(m)m.value=agentMaxSteps()},0);
-if(localStorage.getItem('apkstudio_theme')==='light'){document.body.classList.add('light');
+if(lsGet('apkstudio_theme')==='light'){document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
 var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件模板',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能'};
 var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools'};
@@ -89,11 +242,29 @@ function switchPage(p){
   window.scrollTo(0,0);
   if(p==='perf')refreshPerf();
 }
+function navTool(page,cardId){
+  switchPage(page);
+  setTimeout(function(){
+    var el=$(cardId);
+    if(el&&el.scrollIntoView)el.scrollIntoView({behavior:'smooth'});
+  },60);
+}
 if(B){
-  try{$('rootStatus').textContent='root: '+B.rootCheck();$('storageInfo').textContent='工作区位置：'+B.storageInfo()}catch(e){$('rootStatus').textContent='root 检测失败'}
-  try{apps=JSON.parse(B.listApps()||'[]')}catch(e){apps=[]}
-  renderProjects();
-}else{$('rootStatus').textContent='浏览器预览模式'}
+try{$('storageInfo').textContent='工作区位置：'+B.storageInfo()}catch(e){}
+$('rootStatus').textContent='root: 检测中…（异步，不卡界面）';
+setTimeout(function(){
+if(typeof bridgeCall==='function'){
+bridgeCall('rootCheck',[]).then(function(r){
+$('rootStatus').textContent=String(r).indexOf('ERROR')===0?'root 检测失败：'+r:'root: '+r});
+if(typeof refreshAppsAsync==='function')refreshAppsAsync();
+if(typeof renderProjects==='function')renderProjects();
+}else{
+try{$('rootStatus').textContent='root: '+B.rootCheck()}catch(e){$('rootStatus').textContent='root 检测失败'}
+try{apps=sanitizeApps(JSON.parse(B.listApps()||'[]'));appsState='ok'}catch(e){apps=[];appsState='error'}
+renderApps();renderProjects();
+}
+},0);
+}else{$('rootStatus').textContent='浏览器预览模式';appsState='error'}
 function renderApps(){
   var q=($('appSearch').value||'').toLowerCase();
   var list=apps.filter(function(a){return !q||a.name.toLowerCase().indexOf(q)>=0||a.pkg.indexOf(q)>=0});
@@ -101,7 +272,7 @@ function renderApps(){
     return '<div class="app-row" onclick="openApp('+apps.indexOf(a)+')">'+
       '<div class="app-ico">'+esc(a.name.slice(0,1))+'</div>'+
       '<div><b>'+esc(a.name)+'</b><br><span class="pkg">'+esc(a.pkg)+'</span></div></div>';
-  }).join('')||'没有应用';
+  }).join('')||(appsState==='loading'?'应用列表加载中…':appsState==='error'?'应用列表读取失败（不是没有应用，稍后重开应用页重试）':'没有匹配应用');
 }
 var searchTimer=null;$('appSearch').oninput=function(){clearTimeout(searchTimer);searchTimer=setTimeout(renderApps,150)};renderApps();
 var pickerTimer=null;$('pickerSearch').oninput=function(){clearTimeout(pickerTimer);pickerTimer=setTimeout(renderPicker,150)};
@@ -112,24 +283,29 @@ function pickFromSystem(){
   else toast('当前版本不支持，请更新');
 }
 window.__pickCallback=function(result){
-  if(result.indexOf('ERROR')===0){toast(result);return}
-  var parts=result.split('\n');
-  openWorkspace(parts[0],parts[1],parts[2],{name:parts[2],pkg:parts[1],path:parts[0],fromFile:true});
+result=String(result||'');
+if(result.indexOf('ERROR')===0){toast(result);return}
+var parts=result.split('\n');
+if(!parts[0]||!parts[1]){toast('选文件回调数据不完整，未打开');return}
+openWorkspace(parts[0],parts[1],parts[2]||parts[1],{name:parts[2]||parts[1],pkg:parts[1],path:parts[0],fromFile:true,pkgTrusted:true});
 };
 window.__sharePending=function(){switchPage('chat');toast('收到分享的 APK，正在导入…')};
 window.__shareCallback=function(result){
-  switchPage('chat');
-  if(result.indexOf('ERROR')===0){toast(result);return}
-  var parts=result.split('\n');
+switchPage('chat');result=String(result||'');
+if(result.indexOf('ERROR')===0){toast(result);return}
+var parts=result.split('\n');
+if(!parts[0]||!parts[1]){toast('分享回调数据不完整，未打开');return}
   var extra=parseInt(parts[3]||'1',10);
   returnToChat=true;
   toast('已收到分享，正在打开分析：'+parts[2]+(extra>1?'（共导入 '+extra+' 个，先打开第一个）':''));
-  openWorkspace(parts[0],parts[1],parts[2],{name:parts[2],pkg:parts[1],path:parts[0],fromFile:true});
+  openWorkspace(parts[0],parts[1],parts[2]||parts[1],{name:parts[2]||parts[1],pkg:parts[1],path:parts[0],fromFile:true,pkgTrusted:true});
 };
 function openByPath(){
   var p=$('apkPath').value.trim();if(!p)return;
-  var name=p.split('/').pop().replace(/\.apk$/i,'');
-  openWorkspace(p,name,name,{name:name,pkg:name,path:p,fromFile:true});
+   var name=p.split('/').pop().replace(/\.apk$/i,'')||'apk';
+// 文件名不是包名：仅作工作区目录名，分析报告回来后校正 current.pkg；
+// 校正前 knownPkg() 为空，启动/强停/清数据/日志不会对错包操作。
+openWorkspace(p,name,name,{name:name,pkg:name,path:p,fromFile:true,pkgTrusted:false});
 }
 function fileIcon(f){
   if(f.dir)return '📁';
@@ -144,14 +320,14 @@ function fileIcon(f){
 }
 function goDir(p){curDir=p;renderFiles()}
 function goUp(){curDir=curDir.split('/').slice(0,-1).join('/');renderFiles()}
-var editorDirty=false,editorFont=12.5;
+var editorDirty=false,editorFont=parseFloat(lsGet('apkstudio_editor_font'))||12.5,editBase=null,editStale=false;
 var editLoading=false,editSaving=false,editLoadSeq=0,hexOffset=0,hexTotal=0,hexEnd=0;var HEX_PAGE=8192;
 var editMode='none'; // none|loading|text-full|text-partial|image|hex|manifest|error
 function editFullyLoaded(){return editMode==='text-full'}
 function setEditMode(m){
   editMode=m;
   var ed=$('editor'),sb=$('saveBtn');
-  if(ed)ed.readOnly=(m!=='text-full'&&m!=='text-partial');
+  if(ed)ed.readOnly=(m!=='text-full'); // partial 只读：防分段拼接时把编辑混进不同版本
   if(sb){sb.disabled=!editFullyLoaded()||editSaving;
     sb.textContent=editSaving?'保存中…':(m==='text-partial'?'保存（未完整加载）':(editFullyLoaded()?'保存':'保存（只读预览）'))}
   var hp=$('hexPrevBtn'),hn=$('hexNextBtn');
@@ -162,14 +338,14 @@ function setEditMode(m){
   var lm=$('loadMoreBtn'),la=$('loadAllBtn');
   if(lm)lm.disabled=editLoading; if(la)la.disabled=editLoading;
 }
-function markDirty(){if(editMode!=='text-full'&&editMode!=='text-partial')return;
+function markDirty(){if(editMode!=='text-full')return;
   editorDirty=true;$('editorTitle').textContent=editPath.split('/').pop()+' ●未保存'}
 function findInFile(){var q=$('findText').value;if(!q)return;var ed=$('editor');
   var i=ed.value.indexOf(q,ed.selectionEnd||0);if(i<0)i=ed.value.indexOf(q);
   if(i<0){toast('没找到');return}ed.focus();ed.setSelectionRange(i,i+q.length);
   var line=ed.value.slice(0,i).split('\n').length;toast('第 '+line+' 行')}
 function toggleWrap(){var ed=$('editor');ed.wrap=ed.wrap==='off'?'soft':'off';toast(ed.wrap==='off'?'不换行':'自动换行')}
-function fontStep(d){editorFont=Math.max(10,Math.min(20,editorFont+d));$('editor').style.fontSize=editorFont+'px'}
+function fontStep(d){editorFont=Math.max(10,Math.min(20,editorFont+d));$('editor').style.fontSize=editorFont+'px';lsSet('apkstudio_editor_font',editorFont)}
 function closeEditor(){
   if(typeof confirmDiscardEditor==='function'){if(!confirmDiscardEditor('关闭编辑器'))return}
   else if(editorDirty&&!confirm('有未保存修改，确定关闭？'))return;
@@ -177,19 +353,22 @@ function closeEditor(){
   else{fileGen++;$('editorCard').style.display='none';editPath='';editorDirty=false;setEditMode('none')}}
 function kv(k,v){return '<div class="kv"><span>'+k+'</span><b>'+esc(v)+'</b></div>'}
 function saveAi(){
-  localStorage.setItem('apkstudio_ai',JSON.stringify({
-    baseUrl:$('aiBaseUrl').value.trim(),model:$('aiModel').value.trim(),key:$('aiKey').value.trim()}));
-  $('aiStatus').textContent='已保存';
+var ok=lsSet('apkstudio_ai',JSON.stringify({
+baseUrl:$('aiBaseUrl').value.trim(),model:$('aiModel').value.trim(),key:$('aiKey').value.trim()}));
+$('aiStatus').textContent=ok?'已保存':'保存失败：本地存储不可用/已满';
+if(ok&&typeof pumpQueue==='function')pumpQueue();
+return ok;
 }
-(function(){try{var s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}');
-  $('aiBaseUrl').value=s.baseUrl||'';$('aiModel').value=s.model||'';$('aiKey').value=s.key||'';
-}catch(e){}})();
+(function(){var s=aiConfig();
+$('aiBaseUrl').value=s.baseUrl;$('aiModel').value=s.model;$('aiKey').value=s.key;})();
 var aiCallbacks={},seq=0,chatHistory=[];
-var stopGateBlocked=false,stopGateTimer=null,stopGatePolling=false,unpackInFlight=0; // 未确认停止/解包中闸门：确认前不启动下一任务
+var stopGateBlocked=false,stopGateTimer=null,stopGatePolling=false,stopGateGen=0,stopGatePollGen=-1,unpackInFlight=0; // 未确认停止/解包中闸门：确认前不启动下一任务
 var activeReq=null,chatQueue=[],holdPump=false,insertHeadCount=0; // 队首插入项数，保多次插入顺序
 function clearChat(){
-  var wasBusy=chatBusy();
-  chatQueue=[];insertHeadCount=0;
+var wasBusy=chatBusy();
+chatQueue=[];insertHeadCount=0;queueHold=false;queueHoldReason='';persistQueue();
+if(agentBusyNow()&&agentRun.pendingInject)agentRun.pendingInject=[];
+lsDel('apkstudio_chat_draft');var ci=$('chatInput');if(ci)ci.value='';
   if(typeof agentRun!=='undefined'&&agentRun)agentRun.discard=true;
   if(activeReq)activeReq.discard=true;
   stopChat(true);renderQueue();chatHistory=[];$('chatLog').innerHTML='';$('chatCtxInfo').textContent='';
@@ -206,13 +385,22 @@ function setChatBusy(busy){try{if(B&&B.keepAlive)B.keepAlive(!!busy)}catch(e){}
   $('chatInput').placeholder=busy?'AI/Agent 执行中…可输入新要求，点「插入并继续」或「排队发送」（不会并发跑第二个）':'问 Agent，或下达任务…';
 }
 function renderQueue(){
-  $('queueList').innerHTML=chatQueue.map(function(q,i){
-    return '<div class="queue-item"><span class="grow">⏳ 排队 '+(i+1)+'：'+esc(q.slice(0,80))+'</span>'+
-      '<button class="ghost" style="padding:4px 10px" onclick="dropQueue('+i+')">✕</button></div>'}).join('');
+persistQueue();
+$('queueList').innerHTML=chatQueue.map(function(q,i){
+q=String(q);
+return '<div class="queue-item"><span class="grow">⏳ 排队 '+(i+1)+'：'+esc(q.slice(0,80))+
+(q.length>80?'…（共 '+q.length+' 字）':'')+'</span>'+
+'<button class="ghost" style="padding:4px 10px" onclick="dropQueue('+i+')">✕</button></div>'}).join('')+
+(queueHold&&chatQueue.length?'<div class="queue-item"><span class="grow">⏸ 队列已恢复但未自动发送'+
+(queueHoldReason?'（'+esc(queueHoldReason)+'）':'')+'</span>'+
+'<button class="ghost" onclick="resumeQueue()">继续发送队列</button></div>':'');
 }
-function dropQueue(i){if(i<insertHeadCount)insertHeadCount--;chatQueue.splice(i,1);renderQueue()}
+function resumeQueue(){queueHold=false;queueHoldReason='';renderQueue();pumpQueue()}
+function dropQueue(i){if(i<0||i>=chatQueue.length)return;
+if(i<insertHeadCount)insertHeadCount--;chatQueue.splice(i,1);renderQueue()}
 function queueChat(){
   var t=$('chatInput').value.trim();if(!t){toast('先输入要排队的要求');return}
+  if(chatQueue.length>=50){toast('队列已满（50 条），先等发送或删除排队项');return}
   chatQueue.push(t);$('chatInput').value='';renderQueue();toast('已排队，当前回复完自动发送');
 }
 function stopChat(silent){
@@ -236,23 +424,49 @@ function stopChat(silent){
   else if(!silent)toast('正在停止，等确认…');
 }
 function insertChat(){
-  var t=$('chatInput').value.trim();if(!t){toast('先输入要插入的要求');return}
-  $('chatInput').value='';
-  // 先插队首再停：暂停态 stop 会同步 finish 并 pump，若先停后插，
-  // 旧排队消息会抢在插入项前面跑。holdPump 挡住 finish 内的 pump。
-  chatQueue.splice(insertHeadCount,0,'【中途插入要求，请结合上面已答内容继续】'+t);
-  insertHeadCount++;
-  renderQueue();
-  holdPump=true;try{stopChat(true)}finally{holdPump=false}
-  pumpQueue();
-  if(chatBusy())toast('已插入队首，当前任务确认停止后立即发送');
+var t=$('chatInput').value.trim();if(!t){toast('先输入要插入的要求');return}
+$('chatInput').value='';lsDel('apkstudio_chat_draft');
+// Agent 在跑：真插入——不杀任务，下一步模型请求前带入（暂停态则插入并继续）。
+if(agentBusyNow()&&!agentRun.stopping&&!agentRun.unconfirmedStop){
+if(!agentRun.pendingInject)agentRun.pendingInject=[];
+agentRun.pendingInject.push(t);
+if(typeof updatePendingInjects==='function')updatePendingInjects(agentRun);
+chatSink.html='<div class="chat-me">➕ 中途插入：'+esc(t)+'</div>';
+if(agentRun.paused&&typeof agentRun.resume==='function'){
+toast('已插入并继续 Agent（不杀任务，保留上下文）');agentRun.resume();
+}else toast('已插入 Agent：将在下一步带入，不杀当前任务');
+return;
 }
+if(!chatBusy()&&!stopGateBlocked&&unpackInFlight===0&&!manualBusy&&!termBusyNow()){
+sendChat(t);return}
+// 普通流式/Agent 停止中：无法注入在途请求，停后以队首发送，并把原问题+已答部分
+// 明确带进上下文，不假装无缝继续。
+var ctx='';
+if(activeReq)ctx=''+activeReq.text+'\n'+(activeReq.answer||'（尚无回答）')+'\n';
+else if(agentBusyNow())ctx=''+(agentRun.text||'')+'\n'+
+((agentRun.toolLog||[]).slice(-10).join('\n')||'（无）')+'\n';
+chatQueue.splice(insertHeadCount,0,ctx+''+t);
+insertHeadCount++;
+renderQueue();
+holdPump=true;try{stopChat(true)}finally{holdPump=false}
+pumpQueue();
+if(chatBusy())toast('已插入队首，当前任务确认停止后立即发送（已带原上下文）');
+}
+var pumpConfigToastAt=0;
 function pumpQueue(){
-  if(holdPump)return; // insertChat 停止收尾期间不抢跑，插入项就位后统一 pump
-  if(chatBusy()||!chatQueue.length)return;
-  if(stopGateBlocked||unpackInFlight>0)return; // 未确认停止/解包未落盘完，不启动下一任务
-  if(insertHeadCount>0)insertHeadCount--;
-  var t=chatQueue.shift();renderQueue();sendChat(t);
+if(holdPump||queueHold)return;
+if(chatBusy()||!chatQueue.length)return;
+if(stopGateBlocked||unpackInFlight>0||manualBusy>0||termBusyNow())return;
+if(!aiConfigOk()){
+// 配置缺失不吞排队消息：留在队首，等用户补设置后继续（saveAi 会再 pump）
+if(Date.now()-pumpConfigToastAt>10000){pumpConfigToastAt=Date.now();
+toast('排队消息未发送：AI 设置不完整，先到「我的」补齐，消息保留在队列')}
+return}
+var t=chatQueue[0];
+if(sendChat(t,true)===false)return; // 未真正启动就不出队
+chatQueue.shift();
+if(insertHeadCount>0)insertHeadCount--;
+renderQueue();
 }
 function reqStatus(r){
   var sec=((Date.now()-r.start)/1000).toFixed(1);
@@ -270,12 +484,17 @@ function renderReq(r){
     think.querySelector('summary').textContent='💭 思考过程（'+r.reasoning.length+' 字，点开看）';
     think.querySelector('.think-body').textContent=r.reasoning;
   }else think.style.display='none';
-  r.el.querySelector('.chat-answer').textContent=r.answer||(r.done?'':'…');
+  var ansEl=r.el.querySelector('.chat-answer');
+  var ansText=r.answer||(r.done?'':'…');
+  if(r._mdShown!==ansText){r._mdShown=ansText;ansEl.innerHTML=mdLite(ansText)}
 }
 function finishReq(r,how,errText){
   if(!r||r.done)return;
-  r.done=true;r.end=Date.now();
-  clearInterval(r.timer);if(r.stopTimer)clearInterval(r.stopTimer);
+   r.done=true;r.end=Date.now();
+clearInterval(r.timer);if(r.stopTimer)clearInterval(r.stopTimer);
+if(r.watchdogTimer)clearInterval(r.watchdogTimer);
+var pt=pendingTask();
+if(pt&&pt.kind==='chat'&&pt.text===r.text)persistPendingTask(null);
   if(activeReq===r)activeReq=null;
   setChatBusy(false);
   if(how==='ok'){
@@ -283,11 +502,11 @@ function finishReq(r,how,errText){
     if(!r.discard){chatHistory.push({role:'user',content:r.text});
     chatHistory.push({role:'assistant',content:r.answer});}
   }else if(how==='stopped'){
-    r.doneLabel='⏹ 已停止（保留已答部分）';
-    if(r.answer&&!r.discard){
-      chatHistory.push({role:'user',content:r.text});
-      chatHistory.push({role:'assistant',content:r.answer+'\n（此回答被用户中途停止，未答完）'});
-    }
+r.doneLabel='⏹ 已停止（保留已答部分）';
+if(!r.discard){
+chatHistory.push({role:'user',content:r.text});
+chatHistory.push({role:'assistant',content:(r.answer||'（尚无回答）')+'\n（此回答被用户中途停止，未答完）'});
+}
   }else{
     r.doneLabel='❌ 失败';
     if(!r.answer)r.answer=errText||'请求失败';
@@ -312,53 +531,126 @@ function splitThink(r,delta){
   r.answer=ans;
   r.embeddedThink=think;r.reasoning=r.baseReasoning+think;
 }
+function aiTextOf(v){
+if(typeof v==='string')return v;
+if(Array.isArray(v))return v.map(function(x){
+if(typeof x==='string')return x;
+if(isObj(x))return strOr(x.text)||strOr(x.content);
+return ''}).join('');
+return ''}
+function aiErrorOf(d){
+if(!isObj(d))return '';
+if(d.error)return isObj(d.error)?(strOr(d.error.message)||JSON.stringify(d.error)):String(d.error);
+return ''}
+function aiChoiceOf(d){
+// HTTP200 也可能是错误 JSON / 空 choices：统一判定，绝不报成功
+if(!isObj(d))return {error:'响应不是 JSON 对象'};
+var err=aiErrorOf(d);if(err)return {error:err};
+if(!Array.isArray(d.choices)||!d.choices.length)return {error:'响应无 choices（空响应）'};
+var ch=isObj(d.choices[0])?d.choices[0]:{};
+var msg=isObj(ch.message)?ch.message:(isObj(ch.delta)?ch.delta:{});
+return {msg:msg,finishReason:strOr(ch.finish_reason)}}
 function applyDelta(r,msg){
   if(!msg)return;
-  var think=msg.reasoning_content||msg.reasoning||msg.thinking||'';
-  if(think){r.baseReasoning+=think;r.reasoning=r.baseReasoning+(r.embeddedThink||'');}
-  var content=msg.content||'';
+   if(!isObj(msg))return;
+var think=aiTextOf(msg.reasoning_content)||aiTextOf(msg.reasoning)||aiTextOf(msg.thinking);
+if(think){r.baseReasoning+=think;r.reasoning=r.baseReasoning+(r.embeddedThink||'');}
+var content=aiTextOf(msg.content);
   if(content)splitThink(r,content);
   renderReq(r);
 }
+function streamDispatch(r,payload){
+payload=String(payload||'').trim();
+if(!payload||payload==='[DONE]')return;
+var d;try{d=JSON.parse(payload)}catch(e){r.sseBad=(r.sseBad||0)+1;return}
+var err=aiErrorOf(d);
+if(err){r.streamError=err;return}
+if(Array.isArray(d.choices)&&d.choices.length){
+var ch=isObj(d.choices[0])?d.choices[0]:{};
+if(ch.finish_reason)r.finishReason=ch.finish_reason;
+applyDelta(r,isObj(ch.delta)?ch.delta:(isObj(ch.message)?ch.message:{}));
+}
+}
+function streamFeed(r,data,flush){
+// SSE：多行 data: 拼一份 JSON；一行被拆到多个 chunk 时缓冲到可解析/空行/结束。
+r.sseBuf=(r.sseBuf||'')+String(data||'');
+var lines=r.sseBuf.split('\n');
+r.sseBuf=flush?'':lines.pop();
+if(flush&&lines.length&&lines[lines.length-1]==='')lines.pop();
+lines.forEach(function(raw){
+var line=raw.replace(/\r$/,'');
+if(line===''){ // 事件结束
+if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData=[]}
+return}
+if(line.charAt(0)===':')return; // 注释
+if(line.indexOf('data:')===0){
+if(!r.sseData)r.sseData=[];
+r.sseData.push(line.slice(5).replace(/^ /,''));
+var joined=r.sseData.join('\n').trim();
+if(joined==='[DONE]'){r.sseData=[];return}
+try{JSON.parse(joined);streamDispatch(r,joined);r.sseData=[]}catch(e){/* 多行未拼完，等下一行/空行 */}
+return}
+if(/^(event|id|retry):/.test(line))return;
+if(r.sseData&&r.sseData.length){
+  // 上一行 data: JSON 被拆包：续行拼回再试解析
+  r.sseData[r.sseData.length-1]+=line;
+  var joined2=r.sseData.join('\n').trim();
+  try{JSON.parse(joined2);streamDispatch(r,joined2);r.sseData=[]}catch(e){}
+  return}
+// 非 SSE 裸 JSON 行
+streamDispatch(r,line);
+});
+if(flush){
+if(r.sseBuf){streamFeed(r,'\n',true)}
+if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData=[]}
+}
+}
 window.__aiStream=function(id,type,status,data){
-  var r=activeReq;
-  if(!r||r.id!==id||r.done)return;
-  if(r.stopping&&type==='chunk')return;
-  if(type==='chunk'){
-    r.gotChunk=true;
-    var line=String(data||'');
-    if(line.indexOf('data:')===0)line=line.slice(5).trim();
-    if(!line||line==='[DONE]'){renderReq(r);return}
-    try{
-      var d=JSON.parse(line);
-      var ch=(d.choices||[])[0]||{};
-      applyDelta(r,ch.delta||ch.message||{});
-    }catch(e){/* 非 JSON 行忽略 */}
-    return;
-  }
-  if(type==='cancelled'){finishReq(r,'stopped');return}
-  if(r.stopping&&(type==='done'||type==='error')){finishReq(r,'stopped');return}
-  if(type==='error'){
-    if(!r.gotChunk&&!r.answer&&!r.fellBack){fallbackNonStream(r,'流式连接失败，改非流式重试…');return}
-    finishReq(r,'error','请求失败：'+String(data||'').slice(0,500));return;
-  }
-  if(type==='done'){
-    if(status<200||status>=300){
-      if(!r.answer&&!r.fellBack&&(status===400||status===404||status===422)){
-        fallbackNonStream(r,'接口不支持流式（HTTP '+status+'），改非流式重试…');return;
-      }
-      var out=data;try{out=JSON.parse(data).error.message||out}catch(e){}
-      finishReq(r,'error','请求失败（HTTP '+status+'）：'+String(out).slice(0,500));return;
-    }
-    if(data){ // 非流式完整响应
-      try{
-        var d=JSON.parse(data);
-        var msg=((d.choices||[])[0]||{}).message||{};
-        applyDelta(r,msg);
-      }catch(e){if(!r.answer)splitThink(r,String(data))}
-    }
-    finishReq(r,'ok');
-  }
+var r=activeReq;
+if(!r||r.id!==id||r.done)return;
+r.lastChunkAt=Date.now();
+if(r.stopping&&type==='chunk')return;
+if(type==='chunk'){
+r.gotChunk=true;
+streamFeed(r,String(data||'')+'\n',false);
+if(r.streamError){finishReq(r,'error','请求失败：'+r.streamError.slice(0,500));return}
+renderReq(r);return;
+}
+if(type==='cancelled'){
+if(r.watchdogFired&&!r.gotChunk&&!r.fellBack){fallbackNonStream(r,'流式超时无响应，改非流式重试…');return}
+if(r.watchdogFired){finishReq(r,'error','流式响应超时（已确认终止，保留已答部分）');return}
+finishReq(r,'stopped');return}
+if(r.stopping&&(type==='done'||type==='error')){finishReq(r,'stopped');return}
+if(type==='error'){
+if(!r.gotChunk&&!r.answer&&!r.fellBack){fallbackNonStream(r,'流式连接失败，改非流式重试…');return}
+finishReq(r,'error','请求失败：'+String(data||'').slice(0,500));return;
+}
+if(type==='done'){
+streamFeed(r,'',true);
+if(status<200||status>=300){
+if(!r.answer&&!r.fellBack&&(status===400||status===404||status===422)){
+fallbackNonStream(r,'接口不支持流式（HTTP '+status+'），改非流式重试…');return;
+}
+var out=data;try{out=aiErrorOf(JSON.parse(data))||out}catch(e){}
+finishReq(r,'error','请求失败（HTTP '+status+'）：'+String(out).slice(0,500));return;
+}
+if(r.streamError){finishReq(r,'error','请求失败：'+r.streamError.slice(0,500));return}
+if(data){ // 非流式完整响应
+var d=null;try{d=JSON.parse(data)}catch(e){}
+if(d){
+var c=aiChoiceOf(d);
+if(c.error&&!r.answer){finishReq(r,'error','请求失败：'+c.error.slice(0,500));return}
+if(c.msg)applyDelta(r,c.msg);
+if(c.finishReason)r.finishReason=c.finishReason;
+}else if(!r.answer)splitThink(r,String(data));
+}
+if(!r.answer&&!r.reasoning){
+if(!r.fellBack&&!r.gotChunk){fallbackNonStream(r,'流式空响应，改非流式重试…');return}
+finishReq(r,'error','空响应：接口未返回任何内容（不报成功）');return}
+if(!r.answer&&r.reasoning)r.answer='（只有思考过程，无正文回答）';
+if(r.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
+finishReq(r,'ok');
+}
 };
 function fallbackNonStream(r,note){
   r.fellBack=true;
@@ -366,17 +658,29 @@ function fallbackNonStream(r,note){
   var payload=JSON.parse(JSON.stringify(r.payload));delete payload.stream;
   if(!B||!B.httpPost){finishReq(r,'error','无网络桥');return}
   if(typeof httpPostTracked==='function'){
+    var attemptFallback=function(){
     httpPostTracked(r.url,r.headers,JSON.stringify(payload),{
       onId:function(id){r.id=id},
       registerCancel:function(fn){r.httpCancelFn=fn}}).then(function(res){
       r.httpCancelFn=null;
       if(r.done)return;
       if(r.stopping||res.cancelled){finishReq(r,'stopped');return}
-      if(!res.ok){finishReq(r,'error','请求失败（HTTP '+res.status+'）：'+String(res.body).slice(0,500));return}
-      try{var d=JSON.parse(res.body);
-        applyDelta(r,((d.choices||[])[0]||{}).message||{});
-      }catch(e){splitThink(r,String(res.body))}
-      finishReq(r,'ok');
-    });
+       if(!res.ok&&(res.status===429||res.status>=500||(!res.status&&!res.timedOut))&&(r.fallbackRetries||0)<2){
+         r.fallbackRetries=(r.fallbackRetries||0)+1;
+         r.el.querySelector('.chat-status').textContent='HTTP '+res.status+'，第 '+r.fallbackRetries+' 次重试…';
+         setTimeout(function(){if(!r.done&&!r.stopping)attemptFallback()},2000*r.fallbackRetries);return}
+       if(!res.ok){finishReq(r,'error','请求失败（HTTP '+res.status+'）：'+String(res.body).slice(0,500));return}
+var d=null;try{d=JSON.parse(res.body)}catch(e){}
+if(d){
+var c=aiChoiceOf(d);
+if(c.error){finishReq(r,'error','请求失败：'+c.error.slice(0,500));return}
+applyDelta(r,c.msg);
+if(c.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
+}else splitThink(r,String(res.body));
+if(!r.answer&&!r.reasoning){finishReq(r,'error','空响应：接口未返回任何内容（不报成功）');return}
+if(!r.answer)r.answer='（只有思考过程，无正文回答）';
+finishReq(r,'ok');
+    });};
+    attemptFallback();
   }else finishReq(r,'error','无网络桥');
 }

@@ -74,6 +74,7 @@
       <span class="grow"></span>
       <button class="ghost" onclick="clearChat()">清空</button>
       <button class="danger" id="stopBtn" onclick="stopChat()" style="display:none">⏹ 停止</button>
+      <button class="danger killForceBtn" id="killForceBtn" onclick="forceKillConfirm()" style="display:none" title="进程树未确认终止时手工放行（未确认全灭）">⚠️ 手工放行停止闸门</button>
       <button id="sendBtn" onclick="sendChat()">发送 ➤</button>
     </div>
     <div class="row" id="insertRow" style="display:none;margin-top:8px"><button class="grow" onclick="insertChat()">➕ 插入并继续</button><button class="ghost" onclick="queueChat()">排队发送</button></div>
@@ -103,12 +104,12 @@
   <div class="grid">
     <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
     <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
-    <div class="tool" onclick="switchPage('analysis')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
-    <div class="tool" onclick="switchPage('test')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
-    <div class="tool" onclick="switchPage('test')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
+    <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
+    <div class="tool" onclick="navTool('test','logCard')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
+    <div class="tool" onclick="navTool('test','packCard')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
     <div class="tool" onclick="switchPage('plugin')"><span class="ico">🪝</span><b>插件模板</b><span>Hook 脚本骨架</span></div>
-    <div class="tool" onclick="switchPage('analysis')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
-    <div class="tool" onclick="switchPage('files')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
+    <div class="tool" onclick="navTool('analysis','mfCard')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
+    <div class="tool" onclick="navTool('files','snapCard')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
   </div>
   <div class="sect">扩展</div>
   <div class="grid">
@@ -142,9 +143,10 @@
     <div id="imgPreview"></div>
     <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
     <div class="small" id="editorHint"></div></div>
-  <div class="card"><div class="label">↩️ 快照与回滚</div>
+  <div class="card" id="snapCard"><div class="label">↩️ 快照与回滚</div>
     <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。任务后可看变更、逐文件或整任务回滚。</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="snapList()">快照列表</button>
+    <button class="ghost" onclick="snapLastChanges()">最近快照变更/回滚</button>
     <button class="ghost" onclick="snapClean()">清理保留5个</button></div>
     <div id="snapOut" class="small" style="margin-top:8px"></div></div>
 </section>
@@ -153,7 +155,7 @@
 <section class="page" id="page-analysis">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>分析 / Dex 搜索</b></div>
   <div class="card"><div class="label">🔍 分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
-  <div class="card"><div class="label">🧩 Dex 搜索</div>
+  <div class="card" id="dexCard"><div class="label">🧩 Dex 搜索</div>
     <div class="small">在当前 APK 的 dex 里搜字符串 / 类名 / 方法名（静态搜索，加固包可能无结果）。classes 列已定义类与仅被引用的外部类（type_ids），结果注明 defined/referenced。字符串替换为整串精确匹配（非子串）且仅等长：原字符串须与 dex 字符串池中整条完全一致，不合并 split 的 dex。</div>
     <input type="search" id="dexKw" placeholder="关键词，如 admob / onCreate / http">
     <div class="row"><select id="dexMode" style="flex:1;padding:12px;border-radius:11px"><option value="strings">字符串</option><option value="classes">类名</option><option value="methods">方法</option></select>
@@ -166,7 +168,7 @@
     <div class="label" style="margin-top:14px">类上下文</div>
     <div class="row"><input type="text" id="dexCls" placeholder="Lcom/example/Main;" style="margin:0"><button class="ghost" onclick="dexContextUi()">看方法</button></div>
   </div>
-  <div class="card"><div class="label">📄 Manifest 结构化编辑</div>
+  <div class="card" id="mfCard"><div class="label">📄 Manifest 结构化编辑</div>
     <div id="mfInfo" class="small">先打开工作区</div>
     <div class="small">只填要改的字段，留空不改；读取后输入框会清空，占位符显示当前值。</div>
     <input type="text" id="mfVersionName" placeholder="versionName（任意长度，留空不改）">
@@ -194,7 +196,7 @@
 <!-- 日志 + 打包（辅助） -->
 <section class="page" id="page-test">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>日志 / 打包</b></div>
-  <div class="card"><div class="label">🧪 日志</div>
+  <div class="card" id="logCard"><div class="label">🧪 日志</div>
     <div class="small">抓取当前应用的 logcat 崩溃日志，可发给 AI 分析</div>
     <div class="row" style="margin-top:10px"><button onclick="grabLog()">抓日志</button>
       <button class="ghost" onclick="logToAi()">发给 AI</button><button class="ghost" onclick="copyLog()">复制</button></div>
@@ -202,7 +204,7 @@
       <button class="ghost" onclick="setLogLevel('E')">只看错误</button><button class="ghost" onclick="setLogLevel()">全部</button>
       <button class="ghost" id="tailBtn" onclick="toggleTail()">实时滚动</button></div>
     <pre id="logOut" style="display:none"></pre></div>
-  <div class="card"><div class="label">📦 修改版本号并打包</div>
+  <div class="card" id="packCard"><div class="label">📦 修改版本号并打包</div>
     <div class="small">改当前工作区版本号，重打包并用工坊测试签名（与原版不同，安装前需卸载原版）。</div>
     <input type="text" id="newVersion" placeholder="新 versionName（任意长度，留空不改）">
     <input type="text" id="newVersionCode" placeholder="新 versionCode 纯整数（留空不改，不由 versionName 拼）">
@@ -215,8 +217,8 @@
     <input type="password" id="ksKeyPass" placeholder="key 密码" style="margin:0"></div>
     <div class="small" id="packResult"></div>
     <div class="row" id="packActions" style="display:none;margin-top:8px">
-      <button onclick="packInstall(false)">安装</button>
-      <button onclick="packInstall(true)">安装并启动</button>
+      <button onclick="packInstall(false)">安装（自动探活）</button>
+      <button onclick="packInstall(true)">安装并启动（旧桥补启动）</button>
       <button class="ghost" onclick="packShare()">分享产物</button></div></div>
 </section>
 
@@ -227,7 +229,7 @@
     <div class="row" style="margin:8px 0;flex-wrap:wrap"><button class="ghost" onclick="quickCmd('id')">id</button><button class="ghost" onclick="quickCmd('getprop ro.build.version.release')">安卓版本</button><button class="ghost" onclick="quickCmd('df -h /sdcard')">存储</button><button class="ghost" onclick="quickCmd('pm list packages -3 | head -20')">第三方包</button></div>
     <textarea id="termCmd" rows="3" placeholder="输入命令（可多行粘贴脚本），↑↓ 翻历史"></textarea>
     <div class="row"><label class="small grow"><input type="checkbox" id="termRoot" style="width:auto"> root 执行</label>
-    <button class="ghost" onclick="saveTermOut()">保存输出</button><button class="danger" id="termStopBtn" onclick="stopTerm()" style="display:none">⏹ 停止</button><button id="termRunBtn" onclick="runTerm()">执行</button></div>
+    <button class="ghost" onclick="saveTermOut()">保存输出</button><button class="danger killForceBtn" onclick="forceKillConfirm()" style="display:none" title="进程树未确认终止时手工放行（未确认全灭）">⚠️ 手工放行停止闸门</button><button class="danger" id="termStopBtn" onclick="stopTerm()" style="display:none">⏹ 停止</button><button id="termRunBtn" onclick="runTerm()">执行</button></div>
     <pre id="termOut" style="display:none"></pre>
     <div class="small" id="termHist"></div><button class="ghost" onclick="clearTermHistory()" style="margin-top:6px">清空终端历史</button></div>
   <div class="card"><div class="label">📱 当前应用操作</div>
@@ -236,8 +238,21 @@
 
 <!-- 插件模板 -->
 <section class="page" id="page-plugin">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>脚本插件模板</b></div>
-  <div class="card"><div class="label">🪝 生成插件模板</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>LSPosed 模块 / 插件</b></div>
+  <div class="card"><div class="label">🪝 工坊本身就是 LSPosed 模块（合一）</div>
+    <div class="small">不用再装 LSPilot。用法：① 打开 LSPosed → 模块 → 启用「APK AI 工坊」；② 点进工坊的作用域，勾选目标应用（如 tech.pingx.watchface，已预推荐）；③ 回到这里启用探针插件；④ 强停并重启目标应用；⑤ 在终端/logcat 里搜 BRIDGE_OK，看到 plugin loaded 与 Activity onCreate 且 PID 是目标进程，即注入成功。改插件后要重启目标应用才生效。真机注入效果以日志为准。</div>
+    <div class="row" style="margin-top:8px"><button onclick="lsposedList()">刷新插件列表</button>
+    <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button></div>
+    <div id="lsposedList" class="small" style="margin-top:8px">点刷新加载</div>
+    <pre id="lsposedLog" style="display:none"></pre></div>
+  <div class="card"><div class="label">新建插件</div>
+    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定无参方法打日志（有参方法暂不支持）。目标包名留空=所有已勾作用域。</div>
+    <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
+    <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
+    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="method_log">方法调用日志</option></select></div>
+    <input type="text" id="lpCls" placeholder="类名（方法日志用）"><input type="text" id="lpMethod" placeholder="无参方法名（方法日志用）">
+    <button onclick="lsposedAdd()">新建并启用</button><div class="small" id="lpResult"></div></div>
+  <div class="card"><div class="label">🪝 生成插件模板（旧）</div>
     <div class="small">生成插件骨架（info.prop + main.java Hook 模板），部署与 API 以你用的模块框架文档为准。</div>
     <input type="text" id="plName" placeholder="插件名"><input type="text" id="plPkg" placeholder="目标包名">
     <input type="text" id="plCls" placeholder="目标类名，如 com.example.MainActivity"><input type="text" id="plMethod" placeholder="目标方法名，如 onCreate">
@@ -278,7 +293,7 @@
 <section class="page" id="page-exp">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>实验功能</b></div>
   <div class="card small"><b>🧬 预留（架构级，当前未实现）</b><br><br>
-    • LSPosed 注入与界面检查：需把工坊做成 LSPosed 模块注入宿主进程，与现有 WebView 架构不同，界面先预留。<br>
+    • LSPosed 注入：工坊已合一为模块（工具箱→插件页），启用+勾作用域后探针打 BRIDGE_OK 日志；界面检查未做。<br>
     • BSH 运行时 Hook：同上，当前提供插件模板生成替代。<br>
     • Ubuntu 沙箱 / X11：需 proot/chroot 镜像与前台服务，体积大，当前用终端 shell/root 替代。<br>
     • 性能悬浮窗：需悬浮窗权限与前台服务，后续按需单加；当前性能页可看设备/内存/电量。<br><br>
@@ -297,14 +312,14 @@
     <div class="small" id="aiStatus"></div></div>
   <div class="card"><div class="label">🎓 技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
-    <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认）">
-    <button class="ghost" onclick="toast('提示词已生效（对话时读取）')">确认</button></div>
+    <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认，自动保存到本机）">
+    <button class="ghost" onclick="saveSysPrompt()">保存提示词</button></div>
   <div class="card"><div class="label">⚡ Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
-    <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="90" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
-    <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 读超时上限 90 秒，故设置封顶 90）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
+    <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
+    <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
@@ -312,7 +327,7 @@
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
   <div class="card small"><b>APK AI 工坊 <span class="appVer"></span></b><br>
-    <span class="appVer"></span>：小修：Agent 快照/停止等 Java 真实确认不假停止、编辑器分段加载防重复拼接、特殊文件名回滚反转义、arsc/dex 总数与整串精确匹配明示、Manifest warnings 显示、MCP session 轮换/400 自愈、hex 翻页；Agent 工具后台执行可停止、Manifest/arsc/Dex 字符串改包、图标替换（实验）、打包安装启动闭环、快照回滚、MCP 工具调用、split 清单与合并（实验，不合并 arsc/dex）。<br>
+    <span class="appVer"></span>：前端修复：改名状态同步、手工/Agent 互斥、编辑器版本校验、工具参数校验、队列/在途任务恢复、流式看门狗、快照列表回滚入口等。Agent 快照/停止等 Java 真实确认不假停止、编辑器分段加载防重复拼接、特殊文件名回滚反转义、arsc/dex 总数与整串精确匹配明示、Manifest warnings 显示、MCP session 轮换/400 自愈、hex 翻页；Agent 工具后台执行可停止、Manifest/arsc/Dex 字符串改包、图标替换（实验）、打包安装启动闭环、快照回滚、MCP 工具调用、split 清单与合并（实验，不合并 arsc/dex）。<br>
     边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v2.6 Agent 后台可停止/Manifest·arsc·Dex 改包/图标/split 合并；v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
 </section>

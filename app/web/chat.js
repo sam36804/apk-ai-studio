@@ -1,28 +1,35 @@
-function sendChat(prefill){
-  var s;try{s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}')}catch(e){s={}}
-  if(!s.baseUrl||!s.model||!s.key){alert('先填 AI 设置');return}
-  var text=prefill||$('chatInput').value.trim();if(!text)return;
-  if(chatBusy()){ // Agent 或普通聊天任一在跑，一律排队，绝不并发第二个 Agent
-    chatQueue.push(text);if(!prefill)$('chatInput').value='';renderQueue();
-    toast('已排队，当前任务完自动发送');return;
+function sendChat(prefill,fromPump){
+  var text=prefill||$('chatInput').value.trim();if(!text)return false;
+  var busyReason=chatBusy()?'当前任务':stopGateBlocked?'未确认停止':unpackInFlight>0?'解包中':
+    manualBusy>0?'手工修改进行中':termBusyNow()?'终端命令运行中':'';
+  if(busyReason){
+    if(fromPump)return false;
+    chatQueue.push(text);if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
+    renderQueue();toast('已排队（'+busyReason+'），完成后自动发送');return true;
   }
-  if(stopGateBlocked){ // 未确认停止期间不启动下一任务（含普通聊天，不插队）
-    chatQueue.push(text);if(!prefill)$('chatInput').value='';renderQueue();
-    toast('未确认停止：进程树可能仍在运行，已排队，确认终止后自动发送');return;
-  }
-  if($('agentMode').checked){$('chatInput').value='';sendAgent(text,s);return}
+  var s=aiConfig();
+  if(!aiConfigOk(s)){
+    if(fromPump)return false;
+    alert('先填 AI 设置（排队消息不会被吞，补齐后点继续发送队列）');return false}
+  if(queueHold&&chatQueue.length&&!fromPump){
+    chatQueue.push(text);if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
+    renderQueue();toast('队列中有恢复的未发送消息，已排在其后');resumeQueue();return true}
+  if($('agentMode').checked){
+    if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
+    sendAgent(text,s);return true}
   var m=text.match(/^\s*(?:请|帮我)?(?:把)?版本号?(?:修)?改(?:为|成|到)\s*(\d+\.\d+\.\d+)\s*(?:并打包)?[。！!]?\s*$/);
   if(m){
     chatSink.html='<div class="chat-me">'+esc(text)+'</div>';
-    $('chatInput').value='';
+    if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
     setTimeout(function(){
-      chatSink.html='<div class="chat-ai">'+esc(packVersion(m[1]))+'</div>';
+      chatSink.html='<div class="chat-ai">'+esc(packVersion(m[1],function(finalText){
+        chatSink.html='<div class="chat-ai">'+esc(finalText)+'</div>'}))+'</div>';
     },60);
-    return;
+    return true;
   }
   chatSink.html='<div class="chat-me">'+esc(text)+'</div>';
-  $('chatInput').value='';
-  var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(current.pkg||'')+')，工作区 '+wsPath):'未选择')+'\n';
+  if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
+  var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')，工作区 '+wsPath):'未选择')+'\n';
   if(report&&reportForWs===wsPath)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+'（模式 '+(typeof editMode!=='undefined'?editMode:'?')+(typeof editMode!=='undefined'&&editMode!=='text-full'?'，非完整文本、勿当全文':'')+'）内容：\n'+$('editor').value.slice(0,6000);
   var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
@@ -32,28 +39,47 @@ function sendChat(prefill){
   var bubble=document.createElement('div');bubble.className='chat-ai';
   bubble.innerHTML='<div class="chat-status">已发送，等待响应…</div>'+
     '<details class="think" style="display:none"><summary>💭 思考过程</summary><div class="think-body"></div></details>'+
-    '<div class="chat-answer">…</div>';
+    '<div class="chat-answer md">…</div>';
   $('chatLog').appendChild(bubble);
   bubble.scrollIntoView({behavior:'smooth'});
   var r={id:'cb'+(++seq),text:text,answer:'',rawAnswer:'',reasoning:'',baseReasoning:'',embeddedThink:'',
-    start:Date.now(),el:bubble,done:false,gotChunk:false,fellBack:false,
+    start:Date.now(),lastChunkAt:Date.now(),el:bubble,done:false,gotChunk:false,fellBack:false,
+    sseBuf:'',sseData:[],streamError:'',finishReason:'',
     url:aiChatUrl(s.baseUrl),
     headers:{'Content-Type':'application/json','Authorization':'Bearer '+s.key},
     payload:payload};
   activeReq=r;setChatBusy(true);renderReq(r);
+  persistPendingTask({kind:'chat',text:text,wsPath:wsPath,pkg:knownPkg(),startedAt:Date.now(),agent:false});
   r.timer=setInterval(function(){if(!r.done)renderReq(r)},300);
+  // 流式看门狗：长时间无 chunk 先取消并等 Java 确认，不假停止、不并发重试
+  r.watchdogTimer=setInterval(function(){
+    if(r.done||r.stopping||r.watchdogFired)return;
+    var idle=(typeof httpTimeoutSec==='function'?httpTimeoutSec():90)*1000;
+    if(Date.now()-r.lastChunkAt<idle)return;
+    r.watchdogFired=true;
+    var st=r.el&&r.el.querySelector('.chat-status');
+    if(st)st.textContent='⏱ 流式响应超时，正在取消并等 Java 确认…';
+    toast('流式响应超时，正在取消并等确认…');
+    if(B&&B.httpCancel)B.httpCancel(r.id);
+    else finishReq(r,'error','流式响应超时（无取消桥）');
+  },1000);
   if(B&&B.httpPostStream)B.httpPostStream(r.url,JSON.stringify(r.headers),JSON.stringify(payload),r.id);
   else if(B&&B.httpPost)fallbackNonStream(r,'当前版本无流式桥，改非流式…');
   else finishReq(r,'error','浏览器预览模式无网络桥');
+  return true;
 }
-var rawLog='',logLevel='';
+var rawLog='',logLevel='',rawLogPkg='',rawLogTruncated=false;
 function setLogLevel(l){logLevel=l||'';renderLog()}
 function renderLog(){var q=($('logFilter').value||'').toLowerCase();
-  var lines=rawLog.split('\n').filter(function(x){
+  var all=rawLog.split('\n');
+  var lines=all.filter(function(x){
     if(q&&x.toLowerCase().indexOf(q)<0)return false;
     if(logLevel==='E'&&!/\sE\s|FATAL|AndroidRuntime|Exception|Error/i.test(x))return false;
     return true});
-  $('logOut').textContent=lines.join('\n')||'（过滤后无日志，共 '+rawLog.split('\n').length+' 行）'}
+  var shown=lines.slice(-2000);
+  $('logOut').textContent=(rawLogTruncated?'（日志已截断：只保留尾部，共 '+all.length+' 行）\n':'')+
+    (lines.length>shown.length?'（过滤后 '+lines.length+' 行，只显示最后 '+shown.length+' 行）\n':'')+
+    (shown.join('\n')||'（过滤后无日志，共 '+all.length+' 行）')}
 function copyLog(){var t=$('logOut').textContent;
   if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){toast('已复制')});
   else toast('长按日志手动复制')}
@@ -62,30 +88,161 @@ function copyLog(){var t=$('logOut').textContent;
 function quickCmd(c){$('termCmd').value=c;runTerm()}
 var termHistory=[];
 function appAct(a){
-  if(!current||!current.pkg){toast('先选应用');return}
-  if(a!=='launch'&&!confirm('对 '+current.pkg+' 执行 '+a+'？'))return;
-  var ar=B.appAction(a,current.pkg,'');
-  toast(parseResult(ar).structured?formatResult(ar).slice(0,200):ar);
+  var pkg=knownPkg();
+  if(!pkg){toast('先选应用并等包名校正（包名未知时不对错包操作）');return}
+  if(a!=='launch'&&!confirm('对 '+pkg+' 执行 '+a+'？'))return;
+  return guardOnce('appAct:'+a,function(){
+    return bridgeCall('appAction',[a,pkg,'']).then(function(ar){
+      toast(parseResult(ar).structured?formatResult(ar).slice(0,200):String(ar).slice(0,200))});
+  },'应用操作');
 }
 function makePlugin(){
-  var r=B.makePlugin($('plName').value||'MyPlugin',$('plPkg').value||(current?current.pkg:''),$('plCls').value||'com.example.MainActivity',$('plMethod').value||'onCreate');
-  $('plResult').textContent=r;toast(r.indexOf('OK')===0?'模板已生成':r);
+  var gate=manualGateReason('生成插件模板');if(gate){toast(gate);return}
+  var name=$('plName').value.trim()||'MyPlugin';
+  if(!confirm('生成插件模板「'+name+'」？同名模板可能被覆盖。'))return;
+  return guardOnce('makePlugin',function(){
+    var r=B.makePlugin(name,$('plPkg').value.trim()||knownPkg(),$('plCls').value.trim()||'com.example.MainActivity',$('plMethod').value.trim()||'onCreate');
+    $('plResult').textContent=String(r);
+  },'生成插件');
 }
+
+// ---- LSPosed 模块合一：插件管理（配置格式与 Java PluginConfig 一致）----
+var lsposedPlugins=[];
+function lpParse(text){var out=[];String(text||'').split('\n').forEach(function(line){
+  if(!line.trim())return;var f=[],cur='',i,c,n;
+  for(i=0;i<line.length;i++){c=line[i];
+    if(c==='\\'&&i+1<line.length){n=line[++i];cur+=n==='t'?'\t':n==='n'?'\n':n==='r'?'\r':n}
+    else if(c==='\t'){f.push(cur);cur=''}else cur+=c}
+  f.push(cur);if(f.length<4||!f[0].trim())return;
+  out.push({id:f[0].trim(),enabled:f[1].trim()==='1',target:(f[2]||'').trim(),
+    type:f[3].trim()==='method_log'?'method_log':'probe',name:f[4]||'',
+    cls:(f[5]||'').trim(),method:(f[6]||'').trim()})});return out}
+function lpEsc(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/\t/g,'\\t').replace(/\n/g,'\\n').replace(/\r/g,'\\r')}
+function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method].map(lpEsc).join('\t')}).join('\n')+'\n'}
+function lsposedRender(){var el=$('lsposedList');if(!el)return;
+  if(!lsposedPlugins.length){el.textContent='暂无插件，新建一个探针';return}
+  el.innerHTML=lsposedPlugins.map(function(p,i){
+    return '<div class="row" style="margin:6px 0;align-items:center"><span style="flex:1">'+
+      (p.enabled?'✅':'⏸️')+' <b>'+esc(p.name||p.id)+'</b> <span class="small">'+
+      (p.type==='probe'?'探针':'方法日志')+' · 目标 '+(p.target?esc(p.target):'所有作用域')+
+      (p.cls?' · '+esc(p.cls)+'.'+esc(p.method):'')+'</span></span>'+
+      '<button class="ghost" onclick="lsposedToggle('+i+')">'+(p.enabled?'禁用':'启用')+'</button>'+
+      '<button class="ghost" onclick="lsposedDel('+i+')">删除</button></div>'}).join('')}
+function lsposedList(){if(!B||!B.lsposedPluginList){toast('桥不可用');return false}
+  var r=String(B.lsposedPluginList());
+  if(r.indexOf('ERROR:')===0){toast(r);return false}
+  lsposedPlugins=lpParse(r);lsposedRender();return true}
+function lsposedSave(){var r=String(B.lsposedPluginSave(lpSerialize(lsposedPlugins)));
+  toast(r.slice(0,200));lsposedList();return r.indexOf('OK')===0}
+function lsposedToggle(i){var shown=lsposedPlugins[i];if(!shown)return;
+  // 全量写回前先重读：别处改过未刷新时不拿旧列表覆盖，按 id 定位再改
+  if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回）');return}
+  var p=lsposedPlugins.filter(function(x){return x.id===shown.id})[0];
+  if(!p){toast('插件已被删除或配置已变，列表已刷新');return}
+  p.enabled=!p.enabled;lsposedSave()}
+function lsposedDel(i){var shown=lsposedPlugins[i];if(!shown)return;
+  if(!confirm('删除插件「'+(shown.name||shown.id)+'」？'))return;
+  if(!lsposedList()){toast('读取现有插件配置失败，已中止删除（未写回）');return}
+  var idx=-1;lsposedPlugins.forEach(function(x,j){if(x.id===shown.id)idx=j});
+  if(idx<0){toast('插件已被删除，列表已刷新');return}
+  var wasLast=lsposedPlugins.length===1;
+  lsposedPlugins.splice(idx,1);
+  if(!lsposedSave()&&wasLast)
+    toast('删除最后一个插件保存失败，插件已恢复显示')}
+function lsposedAdd(){var name=$('lpName').value.trim()||'BRIDGE_OK 探针';
+  var type=$('lpType').value;
+  // 目标包名留空=所有已勾作用域（与界面文案、Java PluginConfig 语义一致），
+  // 不再静默填当前包。
+  var p={id:'p'+Date.now().toString(36),enabled:true,
+    target:$('lpPkg').value.trim(),type:type,name:name,
+    cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim()};
+  if(type==='method_log'&&(!p.cls||!p.method)){toast('方法日志要填类名和方法名');return}
+  // 写回是全量覆盖：必须先成功读到现有配置再追加；读取失败中止，
+  // 绝不拿只剩新插件的本地列表写回覆盖全部旧配置。
+  if(!lsposedList()){toast('读取现有插件配置失败，已中止新建（未写回，旧配置未动）');return}
+  lsposedPlugins.push(p);
+  if(lsposedSave())$('lpResult').textContent='已新建并启用。重启目标应用后看 BRIDGE_OK 日志。'}
+function lsposedProbeLog(){return guardOnce('lsposedLog',function(){
+  return bridgeCall('runShellTimeout',['logcat -d -t 3000 | grep -i BRIDGE_OK',true,30]).then(function(r){
+    var el=$('lsposedLog');el.style.display='block';
+    var raw=String(r==null?'':r);
+    if(raw.indexOf('ERROR')===0){el.textContent='看日志失败：'+raw.slice(0,500);return}
+    // 过滤 shell 尾部标记（grep 无匹配时只剩 [exit=1]，不是日志内容）
+    var lines=raw.split('\n').filter(function(x){
+      return x.trim()&&!/^\[exit=-?\d+\]$/.test(x.trim())&&x.trim()!=='[stderr]'});
+    var hits=lines.filter(function(x){return /BRIDGE_OK/i.test(x)});
+    if(!hits.length){
+      el.textContent='无 BRIDGE_OK 日志（最近 3000 行内无匹配）：先确认 LSPosed 已启用工坊并勾目标作用域，再强停并重启目标应用，然后立刻回来刷新。';
+      return}
+    // 旧日志假阳性提示：解析最新一条的时间，太旧就明示可能不是本次注入
+    var note='';
+    var m=hits[hits.length-1].match(/^(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})/);
+    if(m){var now=new Date();
+      var t=new Date(now.getFullYear(),+m[1]-1,+m[2],+m[3],+m[4],+m[5]);
+      var ageMin=Math.round((now-t)/60000);
+      if(ageMin>10)note='⚠️ 最新一条 BRIDGE_OK 是约 '+ageMin+' 分钟前的，可能是旧日志，不代表本次注入成功；重启目标应用后立刻刷新确认有新行。\n';
+      else if(ageMin>=0)note='（最新一条约 '+ageMin+' 分钟前）\n';}
+    var body=hits.join('\n');
+    // 取尾部：最新行在最后，头部截断会把最新证据截掉
+    if(body.length>8000)body='…（共 '+body.length+' 字，只显示尾部 8000 字，最新行在最下面）\n'+body.slice(-8000);
+    el.textContent=note+body})},'看日志')}
+
 var lastDex='';
 function dexToAi(){if(!lastDex){toast('先搜索');return}switchPage('chat');sendChat('分析这些 Dex 搜索结果：\n'+lastDex.slice(0,6000))}
+var curFiles=[];
 function newFile(){
+  var gate=manualGateReason('新建文件');if(gate){toast(gate);return}
+  if(!curDir){toast('先打开工作区');return}
   var name=prompt('新文件名（末尾加 / 建文件夹）');if(!name)return;
+  name=name.trim();
   var isDir=name.endsWith('/');name=name.replace(/\/$/,'');
-  var r=B.fileOp(isDir?'mkdir':'create',curDir+'/'+name,'');
-  toast(r==='OK'?'已创建':r);renderFiles();
+  if(!name||name.indexOf('/')>=0||name==='.'||name==='..'){toast('文件名不合法（不能含 / 或 ..）');return}
+  if(curFiles.some(function(f){return f.name===name})&&
+     !confirm('已存在同名「'+name+'」，继续可能覆盖/失败，确定？'))return;
+  var dir=curDir;
+  return guardOnce('newFile',function(){
+    return bridgeCall('fileOp',[isDir?'mkdir':'create',dir+'/'+name,'']).then(function(r){
+      toast(r==='OK'?'已创建':String(r).slice(0,200));if(curDir===dir)renderFiles()});
+  },'新建');
 }
 function fileMenu(path){
+  var gate=manualGateReason('文件操作');if(gate){toast(gate);return}
   var act=prompt(path+'\n输入 r 重命名 / d 删除','');
-  if(act==='d'){if(confirm('删除 '+path+'？')){toast(B.fileOp('delete',path,''));renderFiles()}}
-  else if(act==='r'){var nn=prompt('新名');if(nn){toast(B.fileOp('rename',path,nn));renderFiles()}}
+  if(act==='d'){
+    if(!confirm('删除 '+path+'？'))return;
+    return guardOnce('fileOp:'+path,function(){
+      return bridgeCall('fileOp',['delete',path,'']).then(function(r){
+        toast(String(r).slice(0,200));
+        if(r==='OK'||String(r).indexOf('OK')===0){
+          if(editPath===path||editPath.indexOf(path+'/')===0)resetEditorState();
+          if(curDir===path||curDir.indexOf(path+'/')===0)curDir=wsPath;
+        }
+        renderFiles()});
+    },'删除');
+  }
+  if(act==='r'){
+    var nn=prompt('新名');if(!nn)return;nn=nn.trim();
+    if(!nn||nn.indexOf('/')>=0||nn==='.'||nn==='..'){toast('新名不合法');return}
+    return guardOnce('fileOp:'+path,function(){
+      return bridgeCall('fileOp',['rename',path,nn]).then(function(r){
+        toast(String(r).slice(0,200));
+        if(String(r).indexOf('OK')===0){
+          var parent=path.split('/').slice(0,-1).join('/'),np=parent+'/'+nn;
+          if(editPath===path||editPath.indexOf(path+'/')===0){
+            editPath=np+editPath.slice(path.length);
+            $('editorHint').textContent=editPath+' · 已随文件重命名更新路径';
+          }
+          if(curDir===path||curDir.indexOf(path+'/')===0)curDir=np+curDir.slice(path.length);
+        }
+        renderFiles()});
+    },'重命名');
+  }
 }
 // 多模型配置
-function profiles(){try{return JSON.parse(localStorage.getItem('apkstudio_profiles')||'[]')}catch(e){return[]}}
+function profiles(){var v=lsJson('apkstudio_profiles',[]);
+  if(!Array.isArray(v))return[];
+  return v.filter(function(x){return isObj(x)&&typeof x.name==='string'})
+    .map(function(x){return {name:x.name,baseUrl:strOr(x.baseUrl),model:strOr(x.model),key:strOr(x.key)}})}
 function renderProfiles(){
   $('profileList').innerHTML=profiles().map(function(p,i){
     return '<span class="badge" onclick="useProfile('+i+')">'+esc(p.name)+' · '+esc(p.model)+'</span>'+
@@ -93,44 +250,65 @@ function renderProfiles(){
 }
 function saveProfile(){
   var name=$('profileName').value.trim()||$('aiModel').value.trim();
-  var ps=profiles();ps.push({name:name,baseUrl:$('aiBaseUrl').value.trim(),model:$('aiModel').value.trim(),key:$('aiKey').value.trim()});
-  localStorage.setItem('apkstudio_profiles',JSON.stringify(ps));renderProfiles();toast('配置已存');
+  if(!name){toast('先填配置名或模型名');return}
+  var ps=profiles(),at=-1;
+  ps.forEach(function(x,i){if(x.name===name)at=i});
+  if(at>=0&&!confirm('已有配置「'+name+'」，覆盖它？'))return;
+  var item={name:name,baseUrl:$('aiBaseUrl').value.trim(),model:$('aiModel').value.trim(),key:$('aiKey').value.trim()};
+  if(at>=0)ps[at]=item;else ps.push(item);
+  if(!lsSet('apkstudio_profiles',JSON.stringify(ps))){toast('配置保存失败（存储不可用）');return}
+  renderProfiles();toast(at>=0?'配置已覆盖保存':'配置已存');
 }
 function useProfile(i){var p=profiles()[i];if(!p)return;
   $('aiBaseUrl').value=p.baseUrl;$('aiModel').value=p.model;$('aiKey').value=p.key;saveAi();toast('已切换 '+p.name)}
-function delProfile(i){var ps=profiles();ps.splice(i,1);localStorage.setItem('apkstudio_profiles',JSON.stringify(ps));renderProfiles()}
+function delProfile(i){var ps=profiles();if(i<0||i>=ps.length)return;ps.splice(i,1);
+  lsSet('apkstudio_profiles',JSON.stringify(ps));renderProfiles()}
 renderProfiles();
 // 会话保存/导出
-function sessions(){try{return JSON.parse(localStorage.getItem('apkstudio_sessions')||'[]')}catch(e){return[]}}
+function sessions(){var v=lsJson('apkstudio_sessions',[]);
+  if(!Array.isArray(v))return[];
+  return v.filter(function(x){return isObj(x)&&typeof x.title==='string'&&Array.isArray(x.history)})
+    .map(function(x){return {title:x.title,history:validHistory(x.history)}})
+    .filter(function(x){return x.history.length})}
 function renderSessions(){
   $('sessionList').innerHTML=sessions().map(function(x,i){
-    return '<span class="badge" onclick="loadSession('+i+')">'+esc(x.title)+'</span><span class="badge warn" onclick="delSession('+i+')">✕</span>'}).join('');
+    return '<span class="badge" onclick="loadSession('+i+')">'+esc(x.title)+'</span><span class="badge warn" onclick="delSession('+i+')">✕</span>'}).join('')||'暂无已保存会话';
 }
 function saveSession(){
   if(!chatHistory.length){toast('暂无对话');return}
-  var ss=sessions();ss.unshift({title:new Date().toLocaleString()+' '+(chatHistory[0].content||'').slice(0,16),history:chatHistory});
-  localStorage.setItem('apkstudio_sessions',JSON.stringify(ss.slice(0,20)));renderSessions();toast('会话已保存');
+  var ss=sessions();ss.unshift({title:new Date().toLocaleString()+' '+(chatHistory[0].content||'').slice(0,16),history:validHistory(chatHistory)});
+  if(!lsSet('apkstudio_sessions',JSON.stringify(ss.slice(0,20)))){toast('会话保存失败（存储不可用）');return}
+  renderSessions();toast('会话已保存');
 }
 function loadSession(i){var x=sessions()[i];if(!x)return;
-  if(chatBusy()){toast('先停止当前 AI/Agent 再载入会话');return}
-  chatHistory=x.history;
-  $('chatLog').innerHTML=chatHistory.map(function(m){return '<div class="'+(m.role==='user'?'chat-me':'chat-ai')+'">'+esc(m.content)+'</div>'}).join('');
+  if(chatBusy()||manualBusy>0||termBusyNow()){toast('先停止当前 AI/Agent/手工任务再载入会话');return}
+  chatHistory=validHistory(x.history);
+  $('chatLog').innerHTML=chatHistory.map(function(m){return m.role==='user'?'<div class="chat-me">'+esc(m.content)+'</div>':'<div class="chat-ai md">'+mdLite(m.content)+'</div>'}).join('');
+  toggleDrawer(false);switchPage('chat');
   if(typeof autosave==='function')autosave()}
-function delSession(i){var ss=sessions();ss.splice(i,1);localStorage.setItem('apkstudio_sessions',JSON.stringify(ss));renderSessions()}
+function delSession(i){var ss=sessions();if(i<0||i>=ss.length)return;ss.splice(i,1);
+  lsSet('apkstudio_sessions',JSON.stringify(ss));renderSessions()}
 function exportChat(){
   var t=chatHistory.map(function(m){return (m.role==='user'?'我':'AI')+'：'+m.content}).join('\n\n');
-  if(B&&wsPath){toast(B.writeFile(wsPath+'/chat-export.md',t)==='OK'?'已导出到工作区 chat-export.md':'导出失败')}
-  else if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){toast('已复制')});
+  if(B&&wsPath){
+    if(!confirm('导出到工作区 chat-export.md？同名文件会被覆盖。'))return;
+    var myWs=wsPath;
+    return guardOnce('exportChat',function(){
+      return bridgeCall('writeFile',[myWs+'/chat-export.md',t]).then(function(r){
+        toast(r==='OK'?'已导出到工作区 chat-export.md':'导出失败：'+String(r).slice(0,160))});
+    },'导出对话');
+  }
+  if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){toast('已复制')});
 }
 renderSessions();
 if(B){try{var di=JSON.parse(B.deviceInfo());
-  $('devInfo').innerHTML=kv('机型',di.model)+kv('系统',di.android)+kv('ABI',di.abi)+
-  kv('存储可用',Math.round(di.storageFreeMB/1024)+' / '+Math.round(di.storageTotalMB/1024)+' GB')+
-  kv('内存可用',di.ramFreeMB+' / '+di.ramTotalMB+' MB');
-}catch(e){}}
+  if(isObj(di))$('devInfo').innerHTML=kv('机型',strOr(di.model,'未知'))+kv('系统',strOr(di.android,'未知'))+kv('ABI',strOr(di.abi,'未知'))+
+  kv('存储可用',Math.round((+di.storageFreeMB||0)/1024)+' / '+Math.round((+di.storageTotalMB||0)/1024)+' GB')+
+  kv('内存可用',(+di.ramFreeMB||0)+' / '+(+di.ramTotalMB||0)+' MB');
+}catch(e){$('devInfo').textContent='设备信息读取失败'}}
 var SKILLS={ad:'技能-广告定位：结合报告、权限、Dex 字符串线索判断广告 SDK 与入口，给可验证的定位步骤，不猜测。',
 crash:'技能-崩溃分析：先找 FATAL/AndroidRuntime 堆栈顶帧，区分业务崩溃与系统问题，给修复建议。',
-packer:'技能-加固判断：根据加固特征说明静态分析边界与可行路线，不提供脱壳绕过付费限制的步骤。',
+packer:'技能-加固判断：厂商只能引用分析报告 packer/packerEvidence 原文，报告未给出时只报特征文件并明示厂商未确认，不凭 so 名猜厂商；说明静态分析边界与可行路线，不提供脱壳绕过付费限制的步骤。',
 perm:'技能-权限审计：逐项评估敏感权限必要性与风险，给最小化建议。',
 hook:'技能-Hook 方案：给出目标类/方法定位方法与 Hook 骨架思路，说明验证方式。'};
 // ---- Agent 工具模式 ----
@@ -149,39 +327,6 @@ var AGENT_TOOLS=[
  {type:'function',function:{name:'move_file',description:'移动/重命名文件或目录到目标路径',parameters:{type:'object',properties:{from:{type:'string'},to:{type:'string'}},required:['from','to']}}},
  {type:'function',function:{name:'delete_file',description:'删除工作区文件或目录',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}}
 ];
-function runTool(name,args){
-  try{
-    if(name==='todo_write'){$('todoList').innerHTML=(args.items||[]).map(function(x){return '<div class="queue-item">☐ '+esc(x)+'</div>'}).join('');return '清单已更新'}
-    if(name==='list_dir')return B.listDir(args.path||wsPath).slice(0,4000);
-    if(name==='read_file'){var rf=String(B.readFile(args.path));var off=args.offset||0;
-      var seg=rf.slice(off,off+Math.min(args.length||4000,4000));
-      return seg+(off+seg.length<rf.length?'\n…(未读完，共 '+rf.length+' 字，下一段 offset='+(off+seg.length)+')':'')}
-    if(name==='search_workspace')return B.searchWorkspace(wsPath,args.keyword).slice(0,4000);
-    if(name==='dex_search')return B.dexSearch((current&&current.path)||wsPath,args.keyword,args.mode||'strings').slice(0,4000);
-    if(name==='write_file'){
-      if(confirmExecOn()&&!confirm('AI 要写文件：'+args.path+'\n内容预览：\n'+String(args.content).slice(0,500)+'\n确定执行？'))return '用户拒绝写文件';
-      return B.writeFile(args.path,args.content);
-    }
-    if(name==='run_command'){
-      if(confirmExecOn()&&!confirm('AI 要跑命令'+(args.root?'(root)':'')+'：'+args.cmd+'\n确定执行？'))return '用户拒绝跑命令';
-      return B.runShell(args.cmd,!!args.root).slice(0,4000);
-    }
-    if(name==='grab_logcat'){var lg=B.logcat(current?current.pkg:'',2000);return typeof crashExtract==='function'?crashExtract(lg,current?current.pkg:''):String(lg).slice(-4000)}
-    if(name==='analyze')return JSON.stringify(report||{}).slice(0,4000);
-    if(name==='pack_apk'){
-      if(!wsPath)return 'ERROR: 未选择分析应用/工作区，先让用户在对话页顶部选择应用';
-      if(confirmExecOn()&&!confirm('AI 要打包工作区到 out/，确定执行？'))return '用户拒绝打包';
-      return B.packApk(wsPath,args.output_name||'',args.new_version_name||'',args.new_version_code||0);
-    }
-    if(name==='copy_file')return B.fileOp('copy',args.from,args.to);
-    if(name==='move_file')return B.fileOp('move',args.from,args.to);
-    if(name==='delete_file'){
-      if(confirmExecOn()&&!confirm('AI 要删除：'+args.path+'\n确定执行？'))return '用户拒绝删除';
-      return B.fileOp('delete',args.path,'');
-    }
-    return '未知工具 '+name;
-  }catch(e){return '工具错误：'+e.message}
-}
 
 // ---- v2.0 界面 ----
 function toggleDrawer(open){
@@ -191,34 +336,60 @@ function toggleDrawer(open){
 }
 function navTo(p){toggleDrawer(false);switchPage(p)}
 function renderDrawerProjects(){
-  if(!B)return;var ps=[];try{ps=JSON.parse(B.listProjects()||'[]')}catch(e){}
-  var dp=$('drawerProjects');dp.innerHTML=ps.length?'':'暂无';
-  ps.slice(0,8).forEach(function(p){var row=document.createElement('div');row.className='menurow';
-    row.textContent='📂 '+p.name;
-    row.onclick=function(){toggleDrawer(false);openProject(p.path,p.name)};dp.appendChild(row)});
+  if(!B)return;
+  var dp=$('drawerProjects');
+  function draw(ps){
+    dp.innerHTML=ps.length?'':'暂无';
+    ps.slice(0,8).forEach(function(p){var row=document.createElement('div');row.className='menurow';
+      row.textContent='📂 '+p.name;
+      row.onclick=function(){toggleDrawer(false);openProject(p.path,p.name)};dp.appendChild(row)});
+  }
+  draw(projectsCache);
+  if(typeof refreshProjectsAsync==='function')refreshProjectsAsync(draw);
 }
 function newChat(){toggleDrawer(false);clearChat();switchPage('chat')}
-function suggest(t){$('chatInput').value=t;sendChat()}
+var lastSuggestAt=0,lastSuggestText='';
+function suggest(t){
+  if(t===lastSuggestText&&Date.now()-lastSuggestAt<1500){toast('刚发送过，别重复点');return}
+  lastSuggestAt=Date.now();lastSuggestText=t;
+  $('chatInput').value=t;sendChat()}
 function toggleAgent(){
   var c=$('agentMode');c.checked=!c.checked;
-  localStorage.setItem('apkstudio_agent_mode',c.checked?'1':'0');
+  lsSet('apkstudio_agent_mode',c.checked?'1':'0');
   $('agentChip').classList.toggle('on',c.checked);
   toast(c.checked?'Agent 工具模式开：AI 可调工具多步执行':'Agent 工具模式关：普通聊天（不能改文件/打包）');
 }
 function initAgentMode(){
-  var v=localStorage.getItem('apkstudio_agent_mode');
+  var v=lsGet('apkstudio_agent_mode');
   var on=(v===null)?true:(v==='1'); // 默认开启
   $('agentMode').checked=on;
   $('agentChip').classList.toggle('on',on);
 }
 initAgentMode();
+function saveSysPrompt(){
+  var ok=lsSet('apkstudio_sys_prompt',$('sysPrompt').value);
+  toast(ok?'系统提示词已保存（对话时读取）':'提示词保存失败（存储不可用）');return ok}
+(function initPersistedChatUi(){
+  var sp=lsGet('apkstudio_sys_prompt');
+  if(typeof sp==='string')$('sysPrompt').value=sp;
+  var skill=lsGet('apkstudio_skill');
+  if(skill&&SKILLS[skill])$('skillSel').value=skill;
+  var draft=lsGet('apkstudio_chat_draft');
+  if(typeof draft==='string'&&draft)$('chatInput').value=draft;
+  if($('sysPrompt').addEventListener)$('sysPrompt').addEventListener('input',function(){
+    lsSet('apkstudio_sys_prompt',$('sysPrompt').value)});
+  if($('skillSel').addEventListener)$('skillSel').addEventListener('change',function(){
+    lsSet('apkstudio_skill',$('skillSel').value)});
+  if($('chatInput').addEventListener)$('chatInput').addEventListener('input',function(){
+    lsSet('apkstudio_chat_draft',$('chatInput').value)});
+})();
 function toggleAttach(){var r=$('attachRow');r.style.display=r.style.display==='flex'?'none':'flex'}
 function attachCtx(kind){
   toggleAttach();
   var t='';
   if(kind==='report')t=(report&&reportForWs===wsPath)?'【分析报告】'+JSON.stringify(report).slice(0,3000)+'\n':'（暂无当前工作区报告，先打开工作区）';
   if(kind==='file')t=editPath?'【当前文件 '+editPath+'（模式 '+editMode+(editMode!=='text-full'?'，非完整文本':'')+'）】\n'+$('editor').value.slice(0,3000)+'\n':'（暂无打开文件）';
-  if(kind==='log')t=rawLog?'【日志】\n'+crashExtract(rawLog,current?current.pkg:'').slice(0,4000)+'\n':'（暂无日志，先到工具箱抓日志）';
+  if(kind==='log')t=rawLog?'【日志'+(rawLogPkg&&rawLogPkg!==knownPkg()?'（注意：这是 '+rawLogPkg+' 的旧日志，与当前目标不一致）':'')+'】\n'+crashExtract(rawLog,rawLogPkg||knownPkg()).slice(0,4000)+'\n':'（暂无日志，先到工具箱抓日志）';
   if(kind==='dex')t=lastDex?'【Dex 搜索结果】\n'+lastDex.slice(0,3000)+'\n':'（暂无 Dex 结果，先到工具箱搜索）';
   $('chatInput').value=t+$('chatInput').value;$('chatInput').focus();
 }
@@ -231,10 +402,10 @@ window.__voiceCallback=function(t){
   $('chatInput').value=($('chatInput').value+t);$('chatInput').focus();
 };
 function refreshModelChip(){
-  try{var s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}');
-    $('modelChip').textContent=s.model?s.model.slice(0,18):'未配置模型';}catch(e){}
+  var s=aiConfig();
+  $('modelChip').textContent=s.model?s.model.slice(0,18):'未配置模型';
 }
-var _saveAi=saveAi;saveAi=function(){_saveAi();refreshModelChip()};
+var _saveAi=saveAi;saveAi=function(){var ok=_saveAi();refreshModelChip();return ok};
 var _useProfile=useProfile;useProfile=function(i){_useProfile(i);refreshModelChip()};
 refreshModelChip();
 // 主题色
@@ -243,53 +414,88 @@ function applyAccent(i){
   var c=PALETTE[i]||PALETTE[0];
   document.documentElement.style.setProperty('--accent',c[0]);
   document.documentElement.style.setProperty('--accent2',c[1]);
-  localStorage.setItem('apkstudio_accent',i);
+  i=Math.max(0,Math.min(PALETTE.length-1,+i||0));lsSet('apkstudio_accent',i);
   document.querySelectorAll('.swatch').forEach(function(el,j){el.classList.toggle('on',j===i)});
 }
 $('palette').innerHTML=PALETTE.map(function(c,i){
   return '<span class="swatch" style="background:'+c[0]+'" onclick="applyAccent('+i+')"></span>'}).join('');
-applyAccent(parseInt(localStorage.getItem('apkstudio_accent')||'0',10)||0);
+applyAccent(parseInt(lsGet('apkstudio_accent')||'0',10)||0);
 if(B){try{$('storageInfo2').textContent='工作区位置：'+B.storageInfo()}catch(e){}}
 // MCP 配置
-function mcpServers(){try{var v=JSON.parse(localStorage.getItem('apkstudio_mcp')||'[]');
-  return Array.isArray(v)?v.filter(function(m){return m&&typeof m==='object'}):[]}catch(e){return[]}}
+function sanitizeMcpTool(t){
+  if(!isObj(t)||typeof t.name!=='string'||!t.name.trim())return null;
+  var schema=isObj(t.inputSchema)?t.inputSchema:{type:'object',properties:{}};
+  if(schema.type!==undefined&&schema.type!=='object')schema={type:'object',properties:{}};
+  if(!isObj(schema.properties))schema=Object.assign({},schema,{properties:{}});
+  if(schema.required!==undefined)
+    schema=Object.assign({},schema,{required:Array.isArray(schema.required)?
+      schema.required.filter(function(x){return typeof x==='string'}):[]});
+  return {name:t.name,description:strOr(t.description),inputSchema:schema}}
+function mcpServers(){var v=lsJson('apkstudio_mcp',[]);
+  if(!Array.isArray(v))return[];
+  // 坏配置过滤干净：缺 name/url、类型不对、非 http(s) 的一律丢弃；
+  // tools/sessionId 结构不对也净化，不进列表/工具索引。
+  var out=[];
+  v.forEach(function(m){
+    if(!isObj(m)||typeof m.name!=='string'||typeof m.url!=='string')return;
+    var name=m.name.trim(),url=m.url.trim();
+    if(!name||!/^https?:\/\//i.test(url))return;
+    try{var u=new URL(url);if(!u.hostname)return}catch(e){return}
+    out.push({name:name,url:url,token:strOr(m.token),
+      sessionId:strOr(m.sessionId),
+      tools:(Array.isArray(m.tools)?m.tools:[]).map(sanitizeMcpTool).filter(Boolean)});
+  });
+  return out}
 function renderMcp(){
   $('mcpList').innerHTML=mcpServers().map(function(m,i){
-    return '<div class="menurow"><div class="grow"><b>'+esc(m.name)+'</b><br><span class="small">'+esc(m.url)+'</span></div>'+
+    return '<div class="menurow"><div class="grow"><b>'+esc(m.name)+'</b><br><span class="small">'+esc(m.url)+
+    (m.tools.length?' · 工具 '+m.tools.length+' 个':' · 未拉取工具')+'</span></div>'+
     '<button class="ghost" onclick="testMcp('+i+')">测试</button>'+
     '<button class="ghost" onclick="delMcp('+i+')">✕</button></div>'}).join('')||'<div class="small">暂无 MCP 服务器</div>';
 }
 function addMcp(){
   var name=$('mcpName').value.trim(),url=$('mcpUrl').value.trim();
-  if(!name||!/^https?:\/\//.test(url)){toast('填名称和 http(s) 地址');return}
-  var ss=mcpServers();ss.push({name:name,url:url,token:$('mcpToken').value.trim()});
-  localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));renderMcp();if(typeof refreshMcpTools==='function')refreshMcpTools();toast('MCP 已保存（只存本机）');
+  if(!name||!/^https?:\/\//i.test(url)){toast('填名称和 http(s) 地址');return}
+  try{var u=new URL(url);if(!u.hostname)throw new Error('no host')}
+  catch(e){toast('MCP 地址不合法');return}
+  var ss=mcpServers();
+  if(ss.some(function(m){return m.name===name&&m.url===url})){toast('已有同名同地址 MCP，未重复保存');return}
+  if(ss.some(function(m){return m.name===name})&&!confirm('已有同名 MCP「'+name+'」，仍添加另一个地址？'))return;
+  ss.push({name:name,url:url,token:$('mcpToken').value.trim(),sessionId:'',tools:[]});
+  if(!lsSet('apkstudio_mcp',JSON.stringify(ss))){toast('MCP 保存失败（存储不可用），未保存');return}
+  $('mcpName').value='';$('mcpUrl').value='';$('mcpToken').value='';
+  renderMcp();if(typeof refreshMcpTools==='function')refreshMcpTools();toast('MCP 已保存（只存本机，点测试拉工具）');
 }
 function delMcp(i){
   var ss=mcpServers(),m=ss[i];if(!m)return;
-  if(typeof agentRun!=='undefined'&&agentRun){
+  if(agentBusyNow()){
     if(!confirm('Agent 正在运行。删除 MCP 服务器「'+m.name+'」后：在途 MCP 调用仍等其真实结束（不假取消），后续步骤不再提供该服务器工具。确定删除？'))return;
-  }
-  ss.splice(i,1);localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));
-  renderMcp();if(typeof refreshMcpTools==='function')refreshMcpTools()} // 删后重建工具索引，防 index 串到别的服务器
+  }else if(!confirm('删除 MCP 服务器「'+m.name+'」？'))return;
+  ss.splice(i,1);
+  if(!lsSet('apkstudio_mcp',JSON.stringify(ss))){toast('MCP 删除保存失败');return}
+  renderMcp();if(typeof refreshMcpTools==='function')refreshMcpTools()}
 renderMcp();
 // 性能
 function refreshPerf(){
   if(!B)return;
   try{var di=JSON.parse(B.deviceInfo());
-    $('devInfo').innerHTML=kv('机型',di.model)+kv('系统',di.android)+kv('ABI',di.abi)+
-    kv('存储可用',Math.round(di.storageFreeMB/1024)+' / '+Math.round(di.storageTotalMB/1024)+' GB')+
-    kv('内存可用',di.ramFreeMB+' / '+di.ramTotalMB+' MB');
-  }catch(e){}
+    if(isObj(di))$('devInfo').innerHTML=kv('机型',strOr(di.model,'未知'))+kv('系统',strOr(di.android,'未知'))+kv('ABI',strOr(di.abi,'未知'))+
+    kv('存储可用',Math.round((+di.storageFreeMB||0)/1024)+' / '+Math.round((+di.storageTotalMB||0)/1024)+' GB')+
+    kv('内存可用',(+di.ramFreeMB||0)+' / '+(+di.ramTotalMB||0)+' MB');
+    else $('devInfo').textContent='设备信息结构不合法';
+  }catch(e){$('devInfo').textContent='设备信息读取失败'}
   try{var p=JSON.parse(B.perfInfo());
-    $('perfInfo').innerHTML=kv('电量',p.battery+'%'+(p.charging?'（充电中）':''))+
-    kv('运行时间',Math.floor(p.uptimeMin/60)+' 小时 '+(p.uptimeMin%60)+' 分')+
-    kv('本应用内存',p.appMemMB+' MB')+kv('CPU 核心',p.cores);
-  }catch(e){$('perfInfo').textContent='性能信息不可用（旧桥）'}
+    if(!isObj(p))throw new Error('bad perf');
+    $('perfInfo').innerHTML=kv('电量',(+p.battery||0)+'%'+(p.charging?'（充电中）':''))+
+    kv('运行时间',Math.floor((+p.uptimeMin||0)/60)+' 小时 '+((+p.uptimeMin||0)%60)+' 分')+
+    kv('本应用内存',(+p.appMemMB||0)+' MB')+kv('CPU 核心',+p.cores||'?');
+  }catch(e){$('perfInfo').textContent='性能信息不可用（旧桥/结构不合法）'}
 }
 function openWeb(){
   var u=$('webUrl').value.trim();if(!u)return;
-  if(!/^https?:\/\//.test(u))u='https://'+u;
+  if(!/^https?:\/\//i.test(u))u='https://'+u;
+  try{var parsed=new URL(u);if(!parsed.hostname)throw new Error('no host')}
+  catch(e){toast('网址不合法');return}
   if(B&&B.openBrowser)B.openBrowser(u);else window.open(u);
 }
 
@@ -300,16 +506,16 @@ function trunc(s,n){s=String(s==null?'':s);if(s.length<=n)return s;
   // 保留头尾结论 + 注明总数；read_file 的 offset 提示由其专用逻辑保证不被截掉
   var head=Math.max(0,n-700);
   return s.slice(0,head)+'\n…(已截断：显示前 '+head+' 字 + 末尾 500 字，共 '+s.length+' 字，省略 '+(s.length-head-500)+' 字)\n'+s.slice(-500)}
-function toolTimeoutSec(){var n=parseInt(localStorage.getItem('apkstudio_tool_timeout')||'60',10);return isNaN(n)?60:Math.max(5,Math.min(3600,n))}
-function setToolTimeout(v){localStorage.setItem('apkstudio_tool_timeout',String(Math.max(5,Math.min(3600,parseInt(v,10)||60))));var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();toast('单工具超时 '+toolTimeoutSec()+' 秒')}
+function toolTimeoutSec(){var n=parseInt(lsGet('apkstudio_tool_timeout')||'60',10);return isNaN(n)?60:Math.max(5,Math.min(3600,n))}
+function setToolTimeout(v){lsSet('apkstudio_tool_timeout',String(Math.max(5,Math.min(3600,parseInt(v,10)||60))));var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();toast('单工具超时 '+toolTimeoutSec()+' 秒')}
 setTimeout(function(){var ht=$('httpTimeout');if(ht)ht.value=httpTimeoutSec();var t=$('toolTimeout');if(t)t.value=toolTimeoutSec();var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();
-  ['ksPath','ksPass','ksAlias','ksKeyPass'].forEach(function(id){var e=$(id);if(e){e.value=localStorage.getItem('apkstudio_'+id)||'';e.onchange=function(){localStorage.setItem('apkstudio_'+id,e.value)}}});
+  ['ksPath','ksPass','ksAlias','ksKeyPass'].forEach(function(id){var e=$(id);if(e){e.value=lsGet('apkstudio_'+id)||'';e.onchange=function(){lsSet('apkstudio_'+id,e.value)}}});
 },0);
-// HTTP 超时（JS 看门狗）：Java httpPost 读超时 90s 封顶，设置 10-90s。
-function httpTimeoutSec(){var n=parseInt(localStorage.getItem('apkstudio_http_timeout')||'90',10);
-  return isNaN(n)?90:Math.max(10,Math.min(90,n))}
-function setHttpTimeout(v){var n=Math.max(10,Math.min(90,parseInt(v,10)||90));
-  localStorage.setItem('apkstudio_http_timeout',String(n));toast('HTTP 超时 '+n+' 秒（等 Java 回调确认，不假超时）')}
+// HTTP 超时（JS 看门狗）：Java httpPost 读超时 180s、流式 3600s，设置 10-600s。
+function httpTimeoutSec(){var n=parseInt(lsGet('apkstudio_http_timeout')||'90',10);
+  return isNaN(n)?90:Math.max(10,Math.min(600,n))}
+function setHttpTimeout(v){var n=Math.max(10,Math.min(600,parseInt(v,10)||90));
+  lsSet('apkstudio_http_timeout',String(n));toast('HTTP 超时 '+n+' 秒（等 Java 回调确认，不假超时）')}
 // 正则灾难性回溯粗筛（UI 搜索与 Agent search_workspace 共用）
 function dangerousRegex(kw){
   kw=String(kw||'');
@@ -381,69 +587,192 @@ function httpPostTracked(url,headers,body,opts){
 }
 // 异步桥
 var bridgeCallbacks={},bridgeCancels={};
+function setKillForceVisible(show){
+  var fb=$('killForceBtn');if(fb)fb.style.display=show?'':'none';
+  // 聊天页+终端页两个逃生按钮同步显隐（终端被闸门拦时也能放行）
+  try{document.querySelectorAll('.killForceBtn').forEach(function(b){
+    b.style.display=show?'':'none'})}catch(e){}
+}
 function noteUnconfirmedStop(entry){
+  stopGateGen++; // 新闸门代次：旧 poll/force 迟到回调一律作废
   stopGateBlocked=true;
+  setKillForceVisible(true);
   if(entry&&entry.owner&&typeof entry.owner==='object'){
     entry.owner.unconfirmedStop=true;entry.owner.stopped=true;}
   toast('未确认停止：进程树可能仍在运行，确认终止前不会开始下一任务');
   pollKillConfirm();
 }
 function pollKillConfirm(){
-  if(!stopGateBlocked||stopGatePolling)return;
+  if(!stopGateBlocked)return;
+  if(stopGatePolling&&stopGatePollGen===stopGateGen)return;
+  // 旧代次 poll 在途不挡新闸门轮询（旧回调回来按代次作废）
   stopGatePolling=true;
-  var done=function(){stopGatePolling=false;
+  var gen=stopGateGen;stopGatePollGen=gen;
+  var stale=function(){ // 代次已变（手工放行/新闸门）：迟到结果不碰 toast/闸门
+    if(stopGatePollGen===gen)stopGatePolling=false;
+    if(stopGateBlocked)pollKillConfirm();};
+  var done=function(){if(gen!==stopGateGen){stale();return}
+    stopGatePolling=false;
     if(stopGateBlocked&&!stopGateTimer)
       stopGateTimer=setTimeout(function(){stopGateTimer=null;pollKillConfirm()},1500);};
   try{
-    bridgeCall('killConfirmStatus',[]).then(function(r){
+    bridgeCall('killConfirmStatus',[],null,{timeoutSec:5,graceSec:1}).then(function(r){
+      if(gen!==stopGateGen){stale();return}
       if(String(r).indexOf('CONFIRMED')===0){
         stopGateBlocked=false;
         if(stopGateTimer){clearTimeout(stopGateTimer);stopGateTimer=null}
-        stopGatePolling=false;
-        toast('进程树已确认终止，可以开始下一任务');
+        stopGatePolling=false;stopGatePollGen=-1;
+        setKillForceVisible(false);
+        if(String(r).indexOf('CONFIRMED_TIMEOUT')===0)
+          toast('未确认停止已超时放行：未确认进程树全灭，可能仍有子进程');
+        else if(String(r).indexOf('CONFIRMED_FORCED')===0)
+          toast('已手工确认放行：未确认进程树全灭，可能仍有子进程');
+        else toast('进程树已确认终止，可以开始下一任务');
         pumpQueue();return;
       }
       done();
     },done);
   }catch(e){done()}
 }
+function forceKillConfirm(){
+  if(!confirm('手工放行未确认停止闸门？进程树未确认全灭，可能仍有子进程在跑。'))return;
+  var gen=++stopGateGen; // 作废在途 poll：迟到 CONFIRMED 不得覆盖未确认明示
+  bridgeCall('killConfirmForce',[],null,{timeoutSec:10,graceSec:2}).then(function(r){
+    if(gen!==stopGateGen)return; // 其间又起了新闸门，旧放行结果不解除新闸门
+    toast(String(r));
+    if(String(r).indexOf('CONFIRMED')===0){
+      stopGateBlocked=false; // 不重置 stopGatePolling：在途 poll 回来时按代次作废并自清
+      if(stopGateTimer){clearTimeout(stopGateTimer);stopGateTimer=null}
+      setKillForceVisible(false);
+      pumpQueue();
+    }
+  });
+}
+var BRIDGE_READONLY={rootCheck:1,listApps:1,listProjects:1,listDir:1,readFile:1,readFileRange:1,
+  readHex:1,searchWorkspace:1,searchWorkspaceEx:1,dexSearch:1,dexContext:1,manifestInfo:1,
+  arscStrings:1,analyzeApk:1,analyzeWorkspace:1,logcat:1,snapshotList:1,snapshotChanges:1,
+  killConfirmStatus:1,killConfirmForce:1};
+var BRIDGE_MUTATING={writeFile:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
+  arscReplace:1,replaceIcon:1,packApk:1,packApkEx:1,packVersion:1,installApk:1,launchApp:1,
+  appAction:1,mergeSplits:1,snapshotBegin:1,snapshotRollback:1,snapshotClean:1,
+  snapshotCleanLimits:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
+  reopenWorkspace:1,reopenMerge:1};
+function bridgeTimeoutSec(method,args,opts){
+  if(opts&&opts.timeoutSec)return opts.timeoutSec;
+  if(method==='killConfirmStatus'||method==='killConfirmForce')return 20;
+  if(method==='runShellTimeout')return (+(args&&args[2])||toolTimeoutSec())+60;
+  if(method==='packApkEx'||method==='packApk'||method==='installApk')return 900;
+  if(method==='openWorkspace'||method==='openWorkspaceSplits'||method==='reopenMerge')return 600;
+  if(BRIDGE_MUTATING[method])return 300;
+  if(method==='searchWorkspaceEx'||method==='dexSearch'||method==='analyzeApk')return 300;
+  return 120;
+}
+function refreshAppsAsync(done){
+  if(!B){appsState='error';if(done)done();return}
+  appsState=apps.length?'ok':'loading';renderApps();
+  bridgeCall('listApps',[]).then(function(r){
+    try{apps=sanitizeApps(JSON.parse(r));appsState='ok'}
+    catch(e){appsState='error'}
+    renderApps();if(done)done();
+  });
+}
+var projectsGen=0;
+function refreshProjectsAsync(done){
+  if(!B){if(done)done(projectsCache);return}
+  var gen=++projectsGen;
+  bridgeCall('listProjects',[]).then(function(r){
+    if(gen===projectsGen){
+      try{projectsCache=sanitizeProjects(JSON.parse(r))}catch(e){/* 保留旧缓存，不冒充空 */}
+    }
+    if(done)done(projectsCache);
+  });
+}
 window.__bridgeCallback=function(id,result){
   var entry=bridgeCancels[id];
   if(typeof result==='string'&&result.indexOf('[[UNCONFIRMED_STOP]]')>=0)
     noteUnconfirmedStop(entry);
-  if(entry&&entry.waitTimer)clearInterval(entry.waitTimer);
-  var cb=bridgeCallbacks[id];delete bridgeCallbacks[id];delete bridgeCancels[id];
-  if(entry&&entry.owner&&typeof entry.owner==='object'&&entry.owner.pendingBridge)
-    delete entry.owner.pendingBridge[id];
-  if(cb)cb(result)};
-// owner: 'agent'|'term'|run对象|null。取消只请求 Java 终止，Promise 等真实回调才 settle，绝不假停止。
-function bridgeCall(method,args,owner){
+  if(!entry)return; // 超时已收尾的迟到回调丢弃，不串话
+  entry.finish(String(result==null?'':result));
+};
+// owner: 'agent'|'term'|'unpack'|run对象|null。取消/超时只请求 Java 终止，
+// 等真实回调或宽限期后才 settle；未确认的修改类调用进未确认停止闸门，不假停止。
+function bridgeCall(method,args,owner,opts){
+  opts=opts||{};
   return new Promise(function(resolve){
     if(!B||!B.callAsync){resolve('ERROR: 无异步桥');return}
+    var isRun=!!(owner&&typeof owner==='object');
+    var mutating=!!BRIDGE_MUTATING[method];
+    if(isRun&&owner.stopped&&method!=='snapshotBegin'){
+      resolve('ERROR: 已取消（Agent 已停止，未执行 '+method+'）');return}
+    if(mutating&&!isRun&&owner!=='unpack'){
+      var gate='';
+      if(agentBusyNow())gate='Agent 运行/停止确认中';
+      else if(unpackInFlight>0)gate='解包中';
+      else if(stopGateBlocked)gate='未确认停止';
+      else if(owner!=='term'&&termBusyNow())gate='终端命令运行中';
+      else if(manualBusy>0)gate='已有手工修改进行中';
+      if(gate){resolve('ERROR: '+gate+'，已拦截手工操作 '+method+'，等当前任务结束再试');return}
+    }
+    if(mutating&&owner==='unpack'&&(agentBusyNow()||manualBusy>0||termBusyNow())){
+      resolve('ERROR: 已有任务进行中，已拦截打开工作区');return}
     var id='bc'+(++seq)+'_'+Date.now();
-    var kind=(owner&&typeof owner==='object')?'agent':(owner||'ui');
-    bridgeCallbacks[id]=resolve;
-    var entry={owner:owner||'',kind:kind,cancelRequested:false,waitTimer:null,cancel:function(){
-      if(entry.cancelRequested)return;entry.cancelRequested=true;
+    var kind=isRun?'agent':(owner==='term'?'ui':(owner||'ui'));
+    var entry={owner:owner||'',kind:kind,method:method,mutating:mutating,
+      cancelRequested:false,timedOut:false,settled:false,waitTimer:null,
+      timeoutTimer:null,graceTimer:null,resolve:resolve};
+    entry.finish=function(result){
+      if(entry.settled)return;entry.settled=true;
+      if(entry.timedOut&&/^ERROR: 已取消/.test(String(result)))
+        result='ERROR: '+method+' 超时未确认（已确认取消，操作可能已部分执行；迟到结果将丢弃）';
+      if(entry.waitTimer)clearInterval(entry.waitTimer);
+      if(entry.timeoutTimer)clearTimeout(entry.timeoutTimer);
+      if(entry.graceTimer)clearTimeout(entry.graceTimer);
+      delete bridgeCallbacks[id];delete bridgeCancels[id];
+      if(isRun&&owner.pendingBridge)delete owner.pendingBridge[id];
+      if(entry.countedManual){manualBusy=Math.max(0,manualBusy-1);
+        setTimeout(function(){pumpQueue()},0)}
+      resolve(result);
+    };
+    entry.cancel=function(){
+      if(entry.settled||entry.cancelRequested)return;entry.cancelRequested=true;
       if(B.cancelCall)B.cancelCall(id);
       else toast('桥无取消确认 API，等待工具自然结束并回调（不假停止）…');
       var t0=Date.now();
       entry.waitTimer=setInterval(function(){
-        if(!bridgeCancels[id]){clearInterval(entry.waitTimer);return}
+        if(entry.settled){clearInterval(entry.waitTimer);return}
         toast('仍在等待 Java 确认工具终止（'+method+'，已 '+Math.round((Date.now()-t0)/1000)+' 秒），未假停止，下一任务不会提前开始…');
       },20000);
-    }};
+    };
+    bridgeCallbacks[id]=resolve;
     bridgeCancels[id]=entry;
-    if(owner&&typeof owner==='object'){
+    if(mutating&&!isRun&&owner!=='unpack'&&owner!=='term'){
+      entry.countedManual=true;manualBusy++;}
+    if(isRun){
       owner.currentCallId=id;
       if(!owner.pendingBridge)owner.pendingBridge={};
       owner.pendingBridge[id]=entry;
-    }else if(owner==='agent'&&typeof agentRun!=='undefined'&&agentRun)agentRun.currentCallId=id;
+    }else if(owner==='agent'&&agentBusyNow())agentRun.currentCallId=id;
     if(owner==='term')termCallId=id;
+    var timeoutSec=bridgeTimeoutSec(method,args,opts);
+    entry.timeoutTimer=setTimeout(function(){
+      if(entry.settled)return;
+      entry.timedOut=true;
+      toast('工具超时（'+method+'，'+timeoutSec+' 秒），正在取消并等 Java 确认…');
+      if(B.cancelCall)B.cancelCall(id);
+      var grace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
+      entry.graceTimer=setTimeout(function(){
+        if(entry.settled)return;
+        // 宽限期仍无回调：只读调用直接报错丢弃迟到结果；修改/Agent/终端/解包
+        // 进未确认停止闸门，确认进程树终止前不启动下一任务。
+        var needGate=mutating||isRun||owner==='term'||owner==='unpack';
+        entry.finish('ERROR: 工具超时未确认终止（'+method+'，已等 '+
+          (timeoutSec+Math.round(grace/1000))+' 秒）'+
+          (needGate?'，已进入未确认停止闸门':'，迟到结果将丢弃'));
+        if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
+      },grace);
+    },Math.max(1,timeoutSec*1000));
     try{B.callAsync(id,method,JSON.stringify(args||[]),kind)}
-    catch(e){delete bridgeCallbacks[id];delete bridgeCancels[id];
-      if(owner&&typeof owner==='object'&&owner.pendingBridge)delete owner.pendingBridge[id];
-      resolve('ERROR: 桥调用失败：'+e.message)}
+    catch(e){entry.finish('ERROR: 桥调用失败：'+e.message)}
   });
 }
 function cancelBridgeByOwner(owner){
@@ -454,37 +783,140 @@ function pendingBridgeCount(owner){
   return Object.keys(bridgeCancels).filter(function(id){return bridgeCancels[id].owner===owner}).length;
 }
 // 会话自动保存/恢复
+var reportRestored=false;
+function sanitizeCurrent(v){
+  if(!isObj(v))return null;
+  var name=strOr(v.name),pkg=strOr(v.pkg),path=strOr(v.path);
+  if(!name&&!pkg)return null;
+  return {name:name||pkg,pkg:pkg,path:path,fromFile:!!v.fromFile,
+    pkgTrusted:v.pkgTrusted!==false,
+    splits:Array.isArray(v.splits)?v.splits.filter(function(x){return typeof x==='string'}):[]}}
+function sanitizeReport(v){
+  if(!isObj(v))return null;
+  if(typeof v.error==='string')return {error:v.error};
+  if(typeof v.pkg!=='string'&&typeof v.label!=='string')return null;
+  ['permissions','warnings','splits','activityNames','serviceNames','receiverNames',
+   'providerNames','abiList','certSha256','packerEvidence','soList'].forEach(function(k){
+     if(!Array.isArray(v[k]))v[k]=[]});
+  if(!Array.isArray(v.largestFiles))v.largestFiles=[];
+  if(!Array.isArray(v.dexList))v.dexList=[];
+  if(!isObj(v.permissionLevels))v.permissionLevels={};
+  return v}
 function autosave(){
-  try{localStorage.setItem('apkstudio_autosave',JSON.stringify({
-    history:chatHistory.slice(-20),
-    current:current,wsPath:wsPath,report:report}))}catch(e){}
+  lsSet('apkstudio_autosave',JSON.stringify({
+    history:validHistory(chatHistory),savedAt:Date.now(),
+    current:current,wsPath:wsPath,
+    report:(report&&reportForWs===wsPath&&!report.error)?report:null,
+    reportForWs:(report&&reportForWs===wsPath&&!report.error)?reportForWs:''}));
 }
-(function restore(){
-  try{
-    var s=JSON.parse(localStorage.getItem('apkstudio_autosave')||'null');
-    if(!s)return;
-    if(s.history&&s.history.length){chatHistory=s.history;
-      $('chatLog').innerHTML=chatHistory.map(function(m){return '<div class="'+(m.role==='user'?'chat-me':'chat-ai')+'">'+esc(m.content)+'</div>'}).join('');}
-    if(s.wsPath&&B){
-      wsPath=s.wsPath;curDir=s.wsPath;current=s.current;report=s.report;reportForWs=s.report?s.wsPath:'';
-      $('wsTitle').textContent='📂 '+((current&&current.name)||'')+' 工作区';
-      renderReport();renderFiles();updateTargetBar();
+function refreshRestoredReport(myWs,gen){
+  bridgeCall('analyzeWorkspace',[myWs]).then(function(r){
+    if(gen!==wsGen||wsPath!==myWs)return;
+    if(r.indexOf('ERROR')!==0){
+      try{var nr=sanitizeReport(JSON.parse(r));
+        if(nr&&!nr.error){report=nr;reportForWs=myWs;reportRestored=false;
+          correctPkgFromReport(nr);renderReport();autosave();return}
+      }catch(e){}
     }
-  }catch(e){}
+    // 刷新失败：保留旧报告但明示已过期，不冒充当前报告
+    if(report){reportRestored=true;renderReport();
+      toast('恢复的报告刷新失败，已标为旧报告，可能已过期')}
+  });
+}
+function correctPkgFromReport(rep){
+  if(!rep||typeof rep.pkg!=='string'||!rep.pkg||!current)return;
+  if(current.pkg!==rep.pkg||current.pkgTrusted===false){
+    current.pkg=rep.pkg;current.pkgTrusted=true;
+    if(rep.label)current.name=rep.label;
+    updateTargetBar();
+  }
+}
+function resumePendingTask(){
+  var t=pendingTask();if(!t){toast('无待恢复任务');return}
+  // 先校验再发送、受理成功后才清记录：配置不完整/工作区不对时
+  // 记录保留，任务不消失、也不在错工作区执行。
+  if(!aiConfigOk()){
+    alert('AI 设置不完整，无法重发。待恢复任务记录已保留，补齐设置后点「重新发送」。');return}
+  if(t.wsPath&&t.wsPath!==wsPath){
+    toast('原任务在工作区 '+t.wsPath+'，当前是 '+(wsPath||'未选择工作区')+
+      '；先切回原工作区再重发（防在错区执行），记录已保留');return}
+  if(t.agent){$('agentMode').checked=true;$('agentChip').classList.add('on');
+    lsSet('apkstudio_agent_mode','1')}
+  toast('重新发送上次中断任务（原任务可能已部分执行，先看快照/文件再确认结果）');
+  var ok=false;
+  try{ok=sendChat(t.text)}catch(e){ok=false}
+  if(!ok){toast('重发未被受理，待恢复任务记录已保留');return}
+  // sendChat 真正启动时会 persist 新的在途记录覆盖旧的，不能误删；
+  // 只是排队时任务已进持久化队列，清掉旧记录即可。
+  var started=(typeof activeReq!=='undefined'&&activeReq&&activeReq.text===t.text)||
+    (typeof agentRun!=='undefined'&&agentRun&&agentRun.text===t.text);
+  if(!started){
+    var now=pendingTask();
+    if(now&&now.text===t.text&&now.startedAt===t.startedAt)persistPendingTask(null);
+  }
+}
+function discardPendingTask(){persistPendingTask(null);toast('已丢弃上次中断任务记录')}
+(function restore(){
+  var s=lsJson('apkstudio_autosave',null);
+  if(isObj(s)){
+    chatHistory=validHistory(s.history);
+    if(chatHistory.length)
+      $('chatLog').innerHTML=chatHistory.map(function(m){
+        return m.role==='user'?'<div class="chat-me">'+esc(m.content)+'</div>':'<div class="chat-ai md">'+mdLite(m.content)+'</div>'}).join('');
+    var savedWs=typeof s.wsPath==='string'?s.wsPath:'';
+    var savedCurrent=sanitizeCurrent(s.current);
+    var savedReport=sanitizeReport(s.report);
+    if(savedWs&&B&&savedCurrent){
+      var gen=++wsGen;
+      // 先异步核对工作区还存在，再恢复目标/报告；不存在不留错位状态
+      refreshProjectsAsync(function(ps){
+        if(gen!==wsGen)return;
+        var exists=ps.some(function(x){return x.path===savedWs});
+        if(!exists&&ps.length){
+          toast('上次工作区已不存在，未恢复目标（对话历史已恢复）');return}
+        wsPath=savedWs;curDir=savedWs;current=savedCurrent;
+        report=(savedReport&&s.reportForWs===savedWs)?savedReport:null;
+        reportForWs=report?savedWs:'';
+        reportRestored=!!report;
+        if(report)correctPkgFromReport(report);
+        $('wsTitle').textContent='📂 '+((current&&current.name)||'')+' 工作区';
+        renderReport();renderFiles();updateTargetBar();manifestLoad(true);
+        if(report)refreshRestoredReport(savedWs,gen);
+        else refreshRestoredReport(savedWs,gen);
+      });
+    }
+  }
+  // 排队消息恢复：显示但不自动发送，等用户点继续（防被杀后重开突然执行）
+  var q=lsJson('apkstudio_queue',null);
+  if(isObj(q)&&Array.isArray(q.queue)){
+    chatQueue=q.queue.filter(function(x){return typeof x==='string'&&x}).slice(0,50);
+    insertHeadCount=Math.max(0,Math.min(chatQueue.length,+q.insertHead||0));
+    if(chatQueue.length){queueHold=true;queueHoldReason='上次未发送完';renderQueue()}
+  }
+  // 在途任务恢复：只提示重发/丢弃，绝不自动重跑（可能已部分执行）
+  var pt=pendingTask();
+  if(pt){
+    chatSink.html='<div class="chat-ai">⚠️ 上次任务可能被中断（'+
+      esc(new Date(+pt.startedAt||Date.now()).toLocaleString())+'）：'+esc(pt.text.slice(0,200))+
+      (pt.text.length>200?'…（共 '+pt.text.length+' 字）':'')+
+      (pt.snapId?'\n快照 '+esc(pt.snapId)+'（工作区 '+esc(pt.wsPath||'')+'），可先看变更/回滚':'')+
+      '\n<button class="ghost" onclick="resumePendingTask()">重新发送</button> '+
+      '<button class="ghost" onclick="discardPendingTask()">丢弃</button></div>';
+  }
 })();
 var _finishReq=finishReq;
 finishReq=function(r,how,err){_finishReq(r,how,err);autosave()};
 // 目标切换重置提示
 var _clearTarget=clearTarget;
-clearTarget=function(){if(_clearTarget()===false)return;chatHistory=[];lastDex='';rawLog='';autosave();toast('已清除目标，对话上下文已重置')};
+clearTarget=function(){if(_clearTarget()===false)return;chatHistory=[];lastDex='';rawLog='';rawLogPkg='';reportRestored=false;autosave();toast('已清除目标，对话上下文已重置')};
 
 // 编辑器重置/dirty 确认（切工作区共用）
 var saveSeq=0,activeSaveSeq=0; // 保存代次：切文件/工作区后旧保存回调不碰新状态
 function resetEditorState(){
-  fileGen++;editLoadSeq++;editLoading=false;
+  fileGen++;editLoadSeq++;editLoading=false;saveSeq++; // 作废在途保存的 UI 代次（回调只报结果+刷新按钮，不碰新状态）
   // 不清 editSaving：保存还在途时切走再存新文件就是双存竞态；
   // 等那次保存回调按代次自己清（activeSaveSeq 对上才清）。
-  editPath='';editorDirty=false;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;
+  editPath='';editorDirty=false;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;editBase=null;editStale=false;
   setEditMode('none');
   var ec=$('editorCard');if(ec)ec.style.display='none';
   var ed=$('editor');if(ed)ed.value='';
@@ -498,7 +930,9 @@ function confirmDiscardEditor(action){
   return true;
 }
 function resetWorkspaceUiState(){
-  report=null;reportForWs='';lastDex='';rawLog='';
+  report=null;reportForWs='';reportRestored=false;lastDex='';rawLog='';rawLogPkg='';rawLogTruncated=false;
+  if(typeof stopLogTailUi==='function')stopLogTailUi();
+  if(typeof lastSnapId!=='undefined'){lastSnapId='';lastSnapWs=''}
   mfOrig=null;mfClearInputs();
   var mfi=$('mfInfo');if(mfi)mfi.textContent='先打开工作区';
   var mfr=$('mfResult');if(mfr)mfr.textContent='';
@@ -508,100 +942,141 @@ function resetWorkspaceUiState(){
   resetEditorState();renderReport();
 }
 // 打开工作区走异步 + split + 合并选项
+var openingKey='';
 function openWorkspace(apkPath,pkg,name,curObj){
   if(!B)return;
-  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，先停止并等确认结束再切换工作区');return}
+  var key=apkPath+'|'+pkg;
+  if(unpackInFlight>0&&openingKey===key){toast('正在打开这个工作区，别重复点');return}
+  var gate='';
+  if(agentBusyNow())gate='Agent 运行/停止确认中，先停止并等确认结束再切换工作区';
+  else if(stopGateBlocked)gate='未确认停止，确认终止前不能切换工作区';
+  else if(manualBusy>0)gate='手工修改进行中，等它完成再切换工作区';
+  else if(termBusyNow())gate='终端命令运行中，先停止或等它结束再切换工作区';
+  if(gate){toast(gate);return}
   if(!confirmDiscardEditor('切换工作区'))return;
-  cancelBridgeByOwner('unpack'); // 取消旧解包；Java 同工作区锁保证旧解包退出后新解包才落盘
-  // 解包失败恢复打开前的完整状态，不留 current=新应用/wsPath=旧工作区的错位
-  var prev={wsPath:wsPath,curDir:curDir,current:current,report:report,reportForWs:reportForWs};
+  cancelBridgeByOwner('unpack');
+  // 解包失败恢复打开前的完整状态（含编辑器/报告/日志/打包产物），不留错位；
+  // 成功前不改 current/wsPath，界面始终指向旧工作区。
+  var prev={wsPath:wsPath,curDir:curDir,current:current,report:report,
+    reportForWs:reportForWs,reportRestored:reportRestored,lastDex:lastDex,
+    rawLog:rawLog,rawLogPkg:rawLogPkg,lastPackPath:lastPackPath,
+    editPath:editPath,editMode:editMode,editorDirty:editorDirty,
+    editorValue:$('editor').value,editBase:editBase,editNext:editNext,editTotal:editTotal,
+    wsTitle:$('wsTitle').textContent};
   function restorePrev(msg){
     wsPath=prev.wsPath;curDir=prev.curDir;current=prev.current;
-    report=prev.report;reportForWs=prev.reportForWs;
-    $('wsTitle').textContent=prev.wsPath?'📂 '+((prev.current&&prev.current.name)||'')+' 工作区':'📂 工作区';
-    renderReport();renderFiles();updateTargetBar();manifestLoad(true);
+    report=prev.report;reportForWs=prev.reportForWs;reportRestored=prev.reportRestored;
+    lastDex=prev.lastDex;rawLog=prev.rawLog;rawLogPkg=prev.rawLogPkg;
+    lastPackPath=prev.lastPackPath;
+    $('wsTitle').textContent=prev.wsTitle;
+    if(prev.editPath){
+      editPath=prev.editPath;editBase=prev.editBase;editNext=prev.editNext;editTotal=prev.editTotal;
+      editorDirty=prev.editorDirty;$('editor').value=prev.editorValue;
+      $('editorCard').style.display='block';
+      $('editorTitle').textContent=prev.editPath.split('/').pop()+(editorDirty?' ●未保存':'');
+      setEditMode(prev.editMode);
+      $('editorHint').textContent=prev.editPath+' · 已恢复打开前编辑状态';
+    }
+    renderReport();renderFiles();updateTargetBar();manifestLoad(true);autosave();
     toast(msg+(prev.wsPath?'（已恢复原工作区 '+prev.wsPath+'）':'（未打开任何工作区）'));
   }
-  if(curObj)current=curObj;
   var gen=++wsGen;mfGen++;
   resetWorkspaceUiState();
   toast('正在打开工作区，解包中…');
-  // splits 只认本次 curObj，不借上一个应用的；文件打开路径（fromFile）
-  // 即使没带 splits 列表也走 openWorkspaceSplits，由 Java 按包名兜底
-  // 已安装 split 解包到 _splits，合并按钮才有东西可合并。
   var splits=(curObj&&curObj.splits)||[];
   var useSplits=splits.length>0||!!(curObj&&curObj.fromFile);
-  unpackInFlight++;
+  unpackInFlight++;openingKey=key;
   var unpackDone=false;
-  function doneUnpack(){if(unpackDone)return;unpackDone=true;unpackInFlight--;pumpQueue()}
+  function doneUnpack(){if(unpackDone)return;unpackDone=true;unpackInFlight--;
+    if(openingKey===key)openingKey='';pumpQueue()}
   bridgeCall(useSplits?'openWorkspaceSplits':'openWorkspace',
     useSplits?[apkPath,pkg,JSON.stringify(splits),false]:[apkPath,pkg],'unpack').then(function(r){
-    if(gen!==wsGen){doneUnpack();return} // 已切换到别的目标，旧回调作废
-    if(r.indexOf('ERROR')===0){restorePrev(r);doneUnpack();return}
-    if(r.indexOf('STALE')===0){
+    if(gen!==wsGen){doneUnpack();return}
+    if(String(r).indexOf('ERROR')===0){restorePrev(r);doneUnpack();return}
+    if(String(r).indexOf('STALE')===0){
       var parts=r.split('\n');
-      var choice=confirm(parts[2]+'。\n确定=保留修改并更新未改文件（合并）；取消=用旧工作区继续。\n如需完全重解包，删工作区后重开。');
+      var choice=confirm((parts[2]||'源 APK 已变化')+'。\n确定=保留修改并更新未改文件（合并）；取消=用旧工作区继续。\n如需完全重解包，删工作区后重开。');
       if(gen!==wsGen){doneUnpack();return}
       if(choice){
         bridgeCall('reopenMerge',[apkPath,pkg],'unpack').then(function(r2){
           if(gen!==wsGen){doneUnpack();return}
-          if(r2.indexOf('ERROR')===0){restorePrev(r2);doneUnpack();return}
-          var p2=r2.split('\n');try{finishOpen(p2[0],apkPath,name,gen);toast(p2[1]||'已合并')}finally{doneUnpack()}
+          if(String(r2).indexOf('ERROR')===0){restorePrev(r2);doneUnpack();return}
+          var p2=r2.split('\n');
+          try{finishOpen(p2[0],apkPath,name,gen,curObj);toast(p2[1]||'已合并')}finally{doneUnpack()}
         });return;
       }
       r=parts[1];
     }
-    try{finishOpen(r,apkPath,name,gen)}finally{doneUnpack()}
+    if(!r||String(r).indexOf('/')!==0){restorePrev('ERROR: 打开工作区返回不合法：'+String(r).slice(0,160));doneUnpack();return}
+    try{finishOpen(r,apkPath,name,gen,curObj)}finally{doneUnpack()}
   });
 }
-function finishOpen(r,apkPath,name,gen){
+function finishOpen(r,apkPath,name,gen,curObj){
   if(gen!==undefined&&gen!==wsGen)return;
-  wsPath=r;curDir=r;report=null;reportForWs='';
+  wsPath=r;curDir=r;report=null;reportForWs='';reportRestored=false;
+  if(curObj)current=sanitizeCurrent(curObj)||curObj;
   $('wsTitle').textContent='📂 '+name+' 工作区';
   renderReport();
   var myGen=wsGen,myWs=r;
   bridgeCall('analyzeApk',[apkPath]).then(function(rep){
-    if(myGen!==wsGen||wsPath!==myWs)return; // 报告不串到新工作区
-    if(rep.indexOf('ERROR')===0){report={error:rep.replace(/^ERROR:\s*/,'')+'（工作区已打开，但未分析，不要当完整报告）'};reportForWs=''}
-    else{try{report=JSON.parse(rep)}catch(e){report={error:'分析结果解析失败（工作区已打开，但未分析）'}}
-      reportForWs=report&&!report.error?myWs:''}
+    if(myGen!==wsGen||wsPath!==myWs)return;
+    if(String(rep).indexOf('ERROR')===0){
+      report={error:String(rep).replace(/^ERROR:\s*/,'')+'（工作区已打开，但未分析，不要当完整报告）'};reportForWs=''}
+    else{
+      try{report=sanitizeReport(JSON.parse(rep))}catch(e){report=null}
+      if(!report)report={error:'分析结果解析失败（工作区已打开，但未分析）'};
+      reportForWs=report&&!report.error?myWs:'';
+      if(report&&!report.error)correctPkgFromReport(report);
+    }
     renderReport();manifestLoad(true);autosave();
   });
-  renderFiles();renderProjects();updateTargetBar();
+  renderFiles();renderProjects();updateTargetBar();autosave();
   if(returnToChat){returnToChat=false;switchPage('chat');toast('已设为分析目标：'+name)}
   else{switchPage('files');toast('工作区已打开')}
 }
 function openProject(path,name){
-  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，先停止并等确认结束再切换工作区');return}
+  var gate='';
+  if(agentBusyNow())gate='Agent 运行/停止确认中，先停止并等确认结束再切换工作区';
+  else if(unpackInFlight>0)gate='解包中，等落盘完再切换工作区';
+  else if(stopGateBlocked)gate='未确认停止，确认终止前不能切换工作区';
+  else if(manualBusy>0)gate='手工修改进行中，等它完成再切换工作区';
+  else if(termBusyNow())gate='终端命令运行中，先停止或等它结束再切换工作区';
+  if(gate){toast(gate);return}
+  if(wsPath===path){switchPage(returnToChat?'chat':'files');returnToChat=false;return}
   if(!confirmDiscardEditor('切换工作区'))return;
   cancelBridgeByOwner('unpack');
   var gen=++wsGen;mfGen++;
   wsPath=path;curDir=path;
-  current={name:name,pkg:name,path:''};
+  // 目录名不等于包名（可改名）：包名先标未知，分析/Manifest 回来后校正
+  current={name:name,pkg:name,path:'',pkgTrusted:false};
   resetWorkspaceUiState();
   $('wsTitle').textContent='📂 '+name+' 工作区';
   renderFiles();updateTargetBar();manifestLoad(true);autosave();
-  // 重新分析已有工作区：优先 Java analyzeWorkspace（若已提供），
-  // 旧桥未知方法时用 manifestInfo 拼部分报告并明示，不留旧报告冒充。
   bridgeCall('analyzeWorkspace',[path]).then(function(r){
     if(gen!==wsGen||wsPath!==path)return;
-    if(r.indexOf('ERROR')!==0){
-      try{report=JSON.parse(r)}catch(e){report={error:'分析结果解析失败'}}
+    if(String(r).indexOf('ERROR')!==0){
+      try{report=sanitizeReport(JSON.parse(r))}catch(e){report=null}
+      if(!report)report={error:'分析结果解析失败'};
       reportForWs=report&&!report.error?path:'';
-      if(report&&report.pkg){current.pkg=report.pkg;if(report.label)current.name=report.label;updateTargetBar()}
+      if(report&&!report.error)correctPkgFromReport(report);
       renderReport();autosave();return;
     }
-    if(r.indexOf('未知异步方法')<0){report={error:r.replace(/^ERROR:\s*/,'')};reportForWs='';renderReport();return}
+    if(String(r).indexOf('未知异步方法')<0){
+      report={error:String(r).replace(/^ERROR:\s*/,'')};reportForWs='';renderReport();return}
     bridgeCall('manifestInfo',[path]).then(function(r2){
       if(gen!==wsGen||wsPath!==path)return;
-      if(r2.indexOf('ERROR')===0){report={error:r2.replace(/^ERROR:\s*/,'')};reportForWs='';renderReport();return}
+      if(String(r2).indexOf('ERROR')===0){
+        report={error:String(r2).replace(/^ERROR:\s*/,'')};reportForWs='';renderReport();return}
       var d;try{d=JSON.parse(r2)}catch(e){report={error:'Manifest 解析失败'};renderReport();return}
-      var comps=d.components||[];
-      function names(t){return comps.filter(function(c){return c.type===t}).map(function(c){return c.name})}
-      report={pkg:d.pkg||name,label:d.label||'',versionName:d.versionName||'',
+      if(!isObj(d)){report={error:'Manifest 结构不合法'};reportForWs='';renderReport();return}
+      var comps=Array.isArray(d.components)?d.components:[];
+      function names(t){return comps.filter(function(c){return isObj(c)&&c.type===t})
+        .map(function(c){return strOr(c.name)}).filter(Boolean)}
+      report={pkg:strOr(d.pkg)||name,label:strOr(d.label),versionName:strOr(d.versionName),
         versionCode:(d.versionCode===undefined?'':d.versionCode),
-        permissions:d.permissions||[],entryActivity:d.entryActivity||'',
-        applicationClass:d.applicationClass||'',debuggable:!!d.debuggable,
+        permissions:Array.isArray(d.permissions)?d.permissions.filter(function(x){return typeof x==='string'}):[],
+        entryActivity:strOr(d.entryActivity),
+        applicationClass:strOr(d.applicationClass),debuggable:!!d.debuggable,
         allowBackup:!!d.allowBackup,framework:'（工作区部分报告）',degraded:true,splits:[],splitsSource:'unknown',manifestSplit:null,
         warnings:['降级报告：当前桥无 analyzeWorkspace，仅由 Manifest 重新分析；框架/加固/证书/文件统计/split 未重新统计（未分析），不要当完整报告'],
         activityNames:names('activity'),serviceNames:names('service'),
@@ -610,7 +1085,7 @@ function openProject(path,name){
       report.activities=report.activityNames.length;report.services=report.serviceNames.length;
       report.receivers=report.receiverNames.length;report.providers=report.providerNames.length;
       reportForWs=path;
-      if(d.pkg)current.pkg=d.pkg;
+      correctPkgFromReport(report);
       renderReport();updateTargetBar();autosave();
     });
   });
@@ -620,55 +1095,119 @@ function openProject(path,name){
 // 项目列表带大小/快照/重命名/删除
 function renderProjects(){
   if(!B)return;
-  var ps=[];try{ps=JSON.parse(B.listProjects()||'[]')}catch(e){}
-  var pl=$('projectList');pl.innerHTML=ps.length?'':'暂无项目，从下面选一个应用开始';
-  ps.forEach(function(p){var row=document.createElement('div');row.className='app-row';
-    row.innerHTML='<div class="app-ico">📂</div><div class="grow"><b></b><br><span class="pkg"></span></div><button class="ghost">改名</button><button class="ghost">删</button>';
-    row.querySelector('b').textContent=p.name;
-    row.querySelector('.pkg').textContent=p.path+' · '+fmtSize(p.size||0)+' · 快照 '+(p.snapshots||0);
-    row.querySelector('.app-ico').onclick=function(){openProject(p.path,p.name)};
-    row.querySelector('.grow').onclick=function(){openProject(p.path,p.name)};
-    var btns=row.querySelectorAll('button');
-    btns[0].onclick=function(){renameProject(p.path)};
-    btns[1].onclick=function(){deleteProject(p.path)};
-    pl.appendChild(row)});
+  var pl=$('projectList');
+  function draw(ps){
+    pl.innerHTML=ps.length?'':'暂无项目，从下面选一个应用开始';
+    ps.forEach(function(p){var row=document.createElement('div');row.className='app-row';
+      row.innerHTML='<div class="app-ico">📂</div><div class="grow"><b></b><br><span class="pkg"></span></div><button class="ghost">改名</button><button class="ghost">删</button>';
+      row.querySelector('b').textContent=p.name;
+      row.querySelector('.pkg').textContent=p.path+' · '+fmtSize(p.size||0)+' · 快照 '+(p.snapshots||0);
+      row.querySelector('.app-ico').onclick=function(){openProject(p.path,p.name)};
+      row.querySelector('.grow').onclick=function(){openProject(p.path,p.name)};
+      var btns=row.querySelectorAll('button');
+      btns[0].onclick=function(){renameProject(p.path)};
+      btns[1].onclick=function(){deleteProject(p.path)};
+      pl.appendChild(row)});
+  }
+  draw(projectsCache);
+  refreshProjectsAsync(draw);
 }
-function renameProject(path){if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，不能改工作区');return}if(unpackInFlight>0){toast('解包中，不能改工作区');return}var n=prompt('新工作区名');if(!n)return;toast(B.renameProject(path,n));renderProjects()}
-function deleteProject(path){if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，不能删工作区');return}if(unpackInFlight>0){toast('解包中，不能删工作区');return}if(path===wsPath&&!confirmDiscardEditor('删除当前工作区'))return;if(!confirm('删除工作区 '+path+'？'))return;toast(B.deleteProject(path));if(path===wsPath){editorDirty=false;clearTarget()}renderProjects()}
-// 文件列表排序+修改标记
+function remapWsPath(oldPath,newPath){
+  function remap(x){return x===oldPath?newPath:
+    (x&&x.indexOf(oldPath+'/')===0?newPath+x.slice(oldPath.length):x)}
+  wsPath=remap(wsPath);curDir=remap(curDir);editPath=remap(editPath);
+  if(reportForWs)reportForWs=remap(reportForWs);
+  lastPackPath=remap(lastPackPath);
+  if(typeof lastSnapWs!=='undefined')lastSnapWs=remap(lastSnapWs);
+  if(typeof iconWs!=='undefined')iconWs=remap(iconWs);
+  if(current&&current.path)current.path=remap(current.path);
+}
+function renameProject(path){
+  var gate=manualGateReason('改工作区名');if(gate){toast(gate);return}
+  var n=prompt('新工作区名');if(!n)return;n=n.trim();if(!n)return;
+  return guardOnce('renameProject:'+path,function(){
+    var r=String(B.renameProject(path,n));
+    if(r.indexOf('OK ')===0){
+      var newPath=r.slice(3).trim();
+      var wasCurrent=wsPath===path||wsPath.indexOf(path+'/')===0;
+      if(wasCurrent){
+        remapWsPath(path,newPath);
+        var newName=newPath.split('/').pop();
+        $('wsTitle').textContent='📂 '+newName+' 工作区';
+        if(editPath)$('editorHint').textContent=editPath+' · 工作区已改名，编辑路径已同步';
+        updateTargetBar();renderFiles();manifestLoad(true);autosave();
+        toast('工作区已改名，当前状态已同步到 '+newPath);
+      }else toast('工作区已改名：'+newPath);
+    }else toast(r.slice(0,200));
+    renderProjects();renderDrawerProjects();
+  },'改名');
+}
+function deleteProject(path){
+  var gate=manualGateReason('删工作区');if(gate){toast(gate);return}
+  if(path===wsPath&&!confirmDiscardEditor('删除当前工作区'))return;
+  if(!confirm('删除工作区 '+path+'？'))return;
+  return guardOnce('deleteProject:'+path,function(){
+    var r=String(B.deleteProject(path));
+    toast(r.slice(0,200));
+    if(path===wsPath&&(r.indexOf('OK')===0||r.indexOf('PARTIAL')===0)){
+      editorDirty=false;clearTarget();
+    }
+    renderProjects();renderDrawerProjects();
+  },'删除工作区');
+}
+// 文件列表排序+修改标记（异步 listDir，不卡界面；代次防串目录）
+var filesGen=0;
 function renderFiles(){
   if(!B||!curDir)return;
-  var rel=curDir===wsPath?'':curDir.slice(wsPath.length);
+  var myDir=curDir,myWs=wsPath,gen=++filesGen;
+  var rel=myDir===myWs?'':myDir.slice(myWs.length);
   var cr=$('crumb');cr.innerHTML='';
   var rootSpan=document.createElement('span');rootSpan.textContent='工作区';
   rootSpan.onclick=function(){goDir(wsPath)};cr.appendChild(rootSpan);
   cr.appendChild(document.createTextNode(rel));
-  if(curDir!==wsPath){var up=document.createElement('span');up.textContent='　⬆ 上一级';
+  if(myDir!==myWs){var up=document.createElement('span');up.textContent='　⬆ 上一级';
     up.onclick=function(){goUp()};cr.appendChild(up)}
-  var files=[];try{files=JSON.parse(B.listDir(curDir)||'[]')}catch(e){}
-  var sort=($('fileSort')||{}).value||'name';
-  files.sort(function(a,b){
-    if(a.dir!==b.dir)return a.dir?-1:1;
-    if(sort==='size')return (b.size||0)-(a.size||0);
-    if(sort==='mtime')return (b.mtime||0)-(a.mtime||0);
-    return a.name.toLowerCase()<b.name.toLowerCase()?-1:1});
-  var fl=$('fileList');fl.innerHTML=files.length>500?'<div class="small">共 '+files.length+' 项，只显示前 500</div>':(files.length?'':'空目录');
-  files.slice(0,500).forEach(function(f){ // DOM 闭包绑定，文件名含 ' 也可点
-    var row=document.createElement('div');row.className='file-row';
-    row.innerHTML='<div class="file-ico"></div><div class="nm"></div><div class="sz"></div><span style="padding:4px 8px">⋯</span>';
-    row.querySelector('.file-ico').textContent=fileIcon(f);
-    row.querySelector('.nm').textContent=f.name;
-    if(f.modified){var bd=document.createElement('span');bd.className='badge warn';bd.textContent='已改';row.querySelector('.nm').appendChild(bd)}
-    row.querySelector('.sz').textContent=f.dir?'':fmtSize(f.size);
-    row.onclick=function(){openFile(f.path,f.dir)};
-    row.lastChild.onclick=function(e){e.stopPropagation();fileMenu(f.path)};
-    fl.appendChild(row)});
+  var fl=$('fileList');
+  if(!curFiles.length)fl.innerHTML='加载中…';
+  bridgeCall('listDir',[myDir]).then(function(r){
+    if(gen!==filesGen||curDir!==myDir)return;
+    if(String(r).indexOf('ERROR')===0){fl.textContent='目录读取失败：'+r;curFiles=[];return}
+    var files;try{files=JSON.parse(r)}catch(e){fl.textContent='目录列表解析失败（不是空目录）';return}
+    if(!Array.isArray(files)){fl.textContent='目录列表结构不合法（不是空目录）';return}
+    files=files.filter(function(f){return isObj(f)&&typeof f.name==='string'&&typeof f.path==='string'})
+      .map(function(f){return {name:f.name,path:f.path,dir:!!f.dir,size:+f.size||0,
+        mtime:+f.mtime||0,modified:!!f.modified}});
+    curFiles=files;
+    var sort=($('fileSort')||{}).value||'name';
+    files.sort(function(a,b){
+      if(a.dir!==b.dir)return a.dir?-1:1;
+      if(sort==='size')return (b.size||0)-(a.size||0);
+      if(sort==='mtime')return (b.mtime||0)-(a.mtime||0);
+      return a.name.toLowerCase()<b.name.toLowerCase()?-1:1});
+    fl.innerHTML=files.length>500?'<div class="small">共 '+files.length+' 项，只显示前 500（已截断显示）</div>':(files.length?'':'空目录');
+    files.slice(0,500).forEach(function(f){
+      var row=document.createElement('div');row.className='file-row';
+      row.innerHTML='<div class="file-ico"></div><div class="nm"></div><div class="sz"></div><span style="padding:4px 8px">⋯</span>';
+      row.querySelector('.file-ico').textContent=fileIcon(f);
+      row.querySelector('.nm').textContent=f.name;
+      if(f.modified){var bd=document.createElement('span');bd.className='badge warn';bd.textContent='已改';row.querySelector('.nm').appendChild(bd)}
+      row.querySelector('.sz').textContent=f.dir?'':fmtSize(f.size);
+      row.onclick=function(){openFile(f.path,f.dir)};
+      row.lastChild.onclick=function(e){e.stopPropagation();fileMenu(f.path)};
+      fl.appendChild(row)});
+  });
+}
+function markEditorStale(reason){
+  if(!editPath)return;
+  editStale=true;
+  $('editorHint').textContent=editPath+' · ⚠️ '+(reason||'文件可能已被外部修改')+
+    '，保存前会与磁盘比对；建议重新打开确认';
 }
 // 打开文件：图片预览/二进制 hex/分段文本。非完整文本一律禁用保存，防截断写回。
 var editNext=0,editTotal=0;
 function editorHintText(extra){
   return editPath+' · 共 '+fmtSize(editTotal)+' · 已加载 '+fmtSize(editNext)+
-    (editMode==='text-partial'?' · ⚠️ 未完整加载，保存已禁用（加载全部后才能保存，不会截断原文件）':'')+(extra||'');
+    (editMode==='text-partial'?' · ⚠️ 未完整加载，只读且保存已禁用（加载全部后才能编辑保存，不会截断原文件）':'')+(extra||'');
 }
 function refreshLoadBtns(truncated){
   $('loadMoreBtn').style.display=truncated?'':'none';
@@ -678,6 +1217,16 @@ function refreshLoadBtns(truncated){
   $('loadMoreBtn').textContent=editLoading?'加载中…':'加载下一段';
   $('loadAllBtn').textContent=editLoading?'加载中…':'加载全部（完整后才能保存）';
 }
+function validRange(d,expected,expectedTotal){
+  if(!isObj(d)||typeof d.content!=='string')return '分段结构不合法';
+  if(!Number.isFinite(+d.next)||!Number.isFinite(+d.total))return '分段缺少 next/total';
+  if(d.offset!==undefined&&+d.offset!==expected)
+    return '分段起始字节不一致（期望 '+expected+'，实际 '+d.offset+'），文件可能已被修改，已停止拼接';
+  if(expectedTotal!==undefined&&expectedTotal>0&&+d.total!==expectedTotal)
+    return '文件大小已变化（'+expectedTotal+' → '+d.total+'），文件已被外部修改，已停止拼接，请重新打开';
+  if(+d.next<expected||+d.next>+d.total)return '分段 next 不合法';
+  if(d.truncated&&+d.next<=expected)return '分段无进展';
+  return ''}
 function loadHexPage(path,offset,gen){
   if(editLoading)return;
   editLoading=true;var token=++editLoadSeq;setEditMode('hex');
@@ -685,6 +1234,7 @@ function loadHexPage(path,offset,gen){
   bridgeCall('readHex',[path,offset,HEX_PAGE]).then(function(h){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
+    h=String(h||'');
     if(h.indexOf('ERROR')===0){$('editor').value=h;setEditMode('error');
       $('editorHint').textContent=path+' · hex 读取失败';return}
     $('editor').value=h;
@@ -705,11 +1255,14 @@ function hexPage(dir){
 }
 function openFile(path,isDir){
   if(isDir){goDir(path);return}
+  if(editLoading&&editPath===path){toast('文件加载中，别重复点');return}
   if(!confirmDiscardEditor('切换文件'))return;
+  saveSeq++; // 切文件同样作废在途保存代次（openFile 不走 resetEditorState，补清在此）
   var gen=++fileGen;
   editLoadSeq++;editLoading=false;
   var ln=path.toLowerCase();
-  editPath=path;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;setEditMode('loading');
+  editPath=path;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;
+  editBase=null;editStale=false;setEditMode('loading');
   $('editorCard').style.display='block';
   $('editorTitle').textContent=path.split('/').pop();
   $('imgPreview').innerHTML='';refreshLoadBtns(false);
@@ -717,7 +1270,7 @@ function openFile(path,isDir){
   editorDirty=false;$('editor').oninput=markDirty;$('editor').value='加载中…';
   $('editorHint').textContent=path+' · 加载中…';
   if(/\.(png|jpe?g|webp|gif)$/.test(ln)){
-    var url=B.imageDataUrl(path);
+    var url=String(B.imageDataUrl(path)||'');
     if(gen!==fileGen)return;
     if(url.indexOf('data:')===0)$('imgPreview').innerHTML='<img src="'+url+'" style="max-width:100%;border-radius:12px">';
     else $('imgPreview').textContent=url;
@@ -734,38 +1287,44 @@ function openFile(path,isDir){
   bridgeCall('readFileRange',[path,0,200000]).then(function(r){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
-    if(r.indexOf('ERROR')===0){loadHexPage(path,0,gen);return}
-    var d;try{d=JSON.parse(r)}catch(e){setEditMode('error');$('editor').value=r;return}
-    $('editor').value=d.content;editNext=d.next;editTotal=d.total;
+    if(String(r).indexOf('ERROR')===0){loadHexPage(path,0,gen);return}
+    var d;try{d=JSON.parse(r)}catch(e){setEditMode('error');$('editor').value=String(r);return}
+    var bad=validRange(d,0);
+    if(bad){setEditMode('error');$('editor').value='ERROR: '+bad;
+      $('editorHint').textContent=path+' · 读取校验失败';return}
+    $('editor').value=d.content;editNext=+d.next;editTotal=+d.total;
+    editBase=d.truncated?null:d.content;
     setEditMode(d.truncated?'text-partial':'text-full');
     refreshLoadBtns(d.truncated);
     $('editorHint').textContent=editorHintText();
     $('editorCard').scrollIntoView({behavior:'smooth'});
   });
 }
-// 分段加载：在途守卫 + 期望 offset 校验，双击/重复回调不重复拼接
+// 分段加载：在途守卫 + offset/total 版本校验，双击/外部改文件不拼接不同版本
 function loadMoreFile(){
   if(editMode!=='text-partial'||editLoading)return;
-  var gen=fileGen,path=editPath,expected=editNext;
+  var gen=fileGen,path=editPath,expected=editNext,expectedTotal=editTotal;
   editLoading=true;var token=++editLoadSeq;refreshLoadBtns(true);
   bridgeCall('readFileRange',[path,expected,200000]).then(function(r){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
     if(editNext!==expected){refreshLoadBtns(editMode==='text-partial');return}
-    if(r.indexOf('ERROR')===0){toast(r);refreshLoadBtns(true);return}
+    if(String(r).indexOf('ERROR')===0){toast(r);refreshLoadBtns(true);return}
     var d;try{d=JSON.parse(r)}catch(e){toast('分段解析失败');refreshLoadBtns(true);return}
-    if(d.offset!==undefined&&d.offset<expected){refreshLoadBtns(true);return}
-    $('editor').value+=d.content;editNext=d.next;editTotal=d.total;
+    var bad=validRange(d,expected,expectedTotal);
+    if(bad){toast(bad);editStale=true;refreshLoadBtns(true);
+      $('editorHint').textContent=editorHintText(' · ⚠️ '+bad);return}
+    $('editor').value+=d.content;editNext=+d.next;editTotal=+d.total;
+    if(!d.truncated)editBase=$('editor').value;
     setEditMode(d.truncated?'text-partial':'text-full');
     refreshLoadBtns(d.truncated);
-    $('editorHint').textContent=editorHintText(
-      d.offset!==undefined&&d.offset!==expected?' · 本段实际起始字节 '+d.offset+'（UTF-8 对齐）':'');
+    $('editorHint').textContent=editorHintText();
   });
 }
 function loadAllFile(){
   if(editMode!=='text-partial'||editLoading)return;
   if(editTotal>5*1024*1024&&!confirm('文件共 '+fmtSize(editTotal)+'，全部加载进编辑器可能卡顿，确定？'))return;
-  var gen=fileGen,path=editPath;
+  var gen=fileGen,path=editPath,expectedTotal=editTotal;
   editLoading=true;var token=++editLoadSeq;refreshLoadBtns(true);
   $('editorHint').textContent=path+' · 加载全部中…';
   (function step(){
@@ -776,11 +1335,14 @@ function loadAllFile(){
     bridgeCall('readFileRange',[path,expected,200000]).then(function(r){
       if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
       if(editNext!==expected){editLoading=false;refreshLoadBtns(editMode==='text-partial');return}
-      if(r.indexOf('ERROR')===0){editLoading=false;toast(r);
+      if(String(r).indexOf('ERROR')===0){editLoading=false;toast(r);
         refreshLoadBtns(true);$('editorHint').textContent=editorHintText();return}
       var d;try{d=JSON.parse(r)}catch(e){editLoading=false;toast('分段解析失败');refreshLoadBtns(true);return}
-      if(d.offset!==undefined&&d.offset<expected){editLoading=false;refreshLoadBtns(true);return}
-      $('editor').value+=d.content;editNext=d.next;editTotal=d.total;
+      var bad=validRange(d,expected,expectedTotal);
+      if(bad){editLoading=false;toast(bad);editStale=true;refreshLoadBtns(true);
+        $('editorHint').textContent=editorHintText(' · ⚠️ '+bad);return}
+      $('editor').value+=d.content;editNext=+d.next;editTotal=+d.total;
+      if(!d.truncated)editBase=$('editor').value;
       setEditMode(d.truncated?'text-partial':'text-full');
       if(d.truncated){refreshLoadBtns(true);
         $('editorHint').textContent=editorHintText(' · 加载中…');step()}
@@ -792,34 +1354,79 @@ function loadAllFile(){
 function saveFile(){
   if(editSaving){toast('上一份文件还在保存中，等它完成再保存（防双存竞态）');return}
   if(!editPath)return;
-  if(!editFullyLoaded()){toast('当前是'+(editMode==='text-partial'?'部分加载':'只读预览')+'，保存已禁用，避免截断/写坏原文件');return}
-  var path=editPath,snapshot=$('editor').value;
+  if(!editFullyLoaded()){toast('当前是'+(editMode==='text-partial'?'部分加载（只读）':'只读预览')+'，保存已禁用，避免截断/写坏原文件');return}
+  var gate='';
+  if(agentBusyNow())gate='Agent 运行中';
+  else if(unpackInFlight>0)gate='解包中';
+  else if(stopGateBlocked)gate='未确认停止';
+  else if(termBusyNow())gate='终端命令运行中';
+  else if(manualBusy>0)gate='已有手工修改进行中';
+  if(gate){toast(gate+'，已拦截保存，等当前任务结束再保存');return}
+  var path=editPath,snapshot=$('editor').value,base=editBase;
   var mySave=++saveSeq;activeSaveSeq=mySave;
   editSaving=true;setEditMode(editMode);
-  bridgeCall('writeFile',[path,snapshot]).then(function(r){
-    activeSaveSeq=0;editSaving=false;
-    // 代次已过期（期间切了文件/工作区）：只报结果，不碰新编辑器状态
-    if(mySave!==saveSeq){toast(r==='OK'?'已保存到工作区（原文件）':r);setEditMode(editMode);return}
-    if(r==='OK'){
-      if(editPath===path){
-        var now=$('editor').value;
-        if(now===snapshot){editorDirty=false;
-          editTotal=editNext=new Blob([snapshot]).size;
-          $('editorTitle').textContent=path.split('/').pop();
-          $('editorHint').textContent=editorHintText()}
-        else{editorDirty=true;
-          $('editorTitle').textContent=path.split('/').pop()+' ●未保存';
-          $('editorHint').textContent=editorHintText(' · ⚠️ 保存期间又有编辑，磁盘上是保存时刻版本，当前编辑未保存')}
-        setEditMode(editMode);renderFiles();
+  function doneSaving(){
+    if(activeSaveSeq===mySave){activeSaveSeq=0;editSaving=false}}
+  function doWrite(){
+    bridgeCall('writeFile',[path,snapshot]).then(function(r){
+      doneSaving();
+      if(mySave!==saveSeq){toast(r==='OK'?'已保存到工作区（原文件）':String(r).slice(0,200));setEditMode(editMode);return}
+      if(r==='OK'){
+        if(editPath===path){
+          editBase=snapshot;editStale=false;
+          var now=$('editor').value;
+          if(now===snapshot){editorDirty=false;
+            editTotal=editNext=utf8Len(snapshot);
+            $('editorTitle').textContent=path.split('/').pop();
+            $('editorHint').textContent=editorHintText()}
+          else{editorDirty=true;
+            $('editorTitle').textContent=path.split('/').pop()+' ●未保存';
+            $('editorHint').textContent=editorHintText(' · ⚠️ 保存期间又有编辑，磁盘上是保存时刻版本，当前编辑未保存')}
+          setEditMode(editMode);renderFiles();
+        }
+        toast('已保存到工作区'+(editPath===path&&editorDirty?'（保存期间的新编辑未保存）':''));
+      }else{setEditMode(editMode);toast(String(r).slice(0,200))}
+    });
+  }
+  if(base===null||base===undefined){doWrite();return}
+  // 版本校验：保存前重读磁盘并与打开时基线比对，外部/Agent 已改则先确认，
+  // 不用旧编辑器内容静默覆盖新文件。（校验与写入之间仍有极小竞态，互斥已挡住本应用内并发）
+  var disk='',off=0,total=-1;
+  (function readStep(){
+    bridgeCall('readFileRange',[path,off,200000]).then(function(r){
+      if(String(r).indexOf('ERROR')===0){
+        doneSaving();setEditMode(editMode);
+        toast('保存前校验失败，未写入：'+String(r).slice(0,200));return}
+      var d;try{d=JSON.parse(r)}catch(e){
+        doneSaving();setEditMode(editMode);toast('保存前校验解析失败，未写入');return}
+      var bad=validRange(d,off,total<0?undefined:total);
+      if(bad){doneSaving();setEditMode(editMode);
+        toast('保存前校验失败，未写入：'+bad);return}
+      if(total<0)total=+d.total;
+      disk+=d.content;off=+d.next;
+      if(d.truncated){readStep();return}
+      if(disk!==base&&disk!==snapshot){
+        if(!confirm('文件已被外部/Agent 修改（与打开时版本不同）。\n确定=用编辑器内容覆盖磁盘新版本；取消=不保存，先重新打开查看。')){
+          doneSaving();setEditMode(editMode);markEditorStale('磁盘版本已变化，未覆盖');
+          toast('已取消保存，未覆盖磁盘新版本');return}
       }
-      toast('已保存到工作区'+(editPath===path&&editorDirty?'（保存期间的新编辑未保存）':''));
-    }else{setEditMode(editMode);toast(r)}
-  });
+      if(mySave!==saveSeq){doneSaving();toast('已切换文件，取消保存原文件');return}
+      doWrite();
+    });
+  })();
+}
+function parseSearchHit(h,myWs){
+  // 格式 path:line␣␣text。非贪婪取第一个 :行号␣␣，正文里再出现
+  // :123␣␣ 也不会把路径贪婪吃错；且路径必须在当前工作区内。
+  var m=String(h).match(/^(.*?):(\d+)  (.*)$/);
+  if(!m)return null;
+  if(myWs&&m[1].indexOf(myWs+'/')!==0&&m[1]!==myWs)return null;
+  return {path:m[1],line:parseInt(m[2],10),text:m[3]};
 }
 function wsSearch(){
   if(!wsPath){toast('先打开工作区');return}
   var kw=$('wsKw').value.trim();if(!kw)return;
-  var useRegex=$('wsRegex').checked;
+  var useRegex=$('wsRegex').checked,exts=$('wsExts').value.trim();
   if(useRegex){var bad=dangerousRegex(kw);if(bad){toast(bad);return}}
   var gen=++searchGen,myWs=wsPath,t0=Date.now();
   $('wsOut').style.display='block';$('wsOut').textContent='搜索中…';
@@ -827,26 +1434,28 @@ function wsSearch(){
     if(gen===searchGen)$('wsOut').textContent='仍在搜索（已 '+
       Math.round((Date.now()-t0)/1000)+' 秒）…'+(useRegex?'正则可能过复杂，可改关键词或缩小类型过滤；结果回来前再次搜索以最新为准。':'');
   },15000);
-  bridgeCall('searchWorkspaceEx',[myWs,kw,useRegex,$('wsExts').value.trim()]).then(function(r){
+  bridgeCall('searchWorkspaceEx',[myWs,kw,useRegex,exts]).then(function(r){
     clearTimeout(slowTimer);
     if(gen!==searchGen||wsPath!==myWs)return;
-    if(r.indexOf('ERROR')===0){$('wsOut').textContent=r;return}
-    var d;try{d=JSON.parse(r)}catch(e){$('wsOut').textContent=r;return}
+    if(String(r).indexOf('ERROR')===0){$('wsOut').textContent=r;return}
+    var d;try{d=JSON.parse(r)}catch(e){$('wsOut').textContent='搜索结果解析失败（不是无结果）';return}
+    if(!isObj(d)||!Array.isArray(d.hits)){$('wsOut').textContent='搜索结果结构不合法（不是无结果）';return}
+    var hits=d.hits.filter(function(h){return typeof h==='string'});
     $('wsOut').innerHTML='';
-    if(!d.hits.length){$('wsOut').textContent='无结果';return}
+    if(!hits.length){$('wsOut').textContent='无结果';return}
     var head=document.createElement('div');
-    head.textContent='共 '+d.hits.length+' 条命中'+(d.hits.length>=200?'（已达上限 200，可能还有更多，缩小关键词）':'')+'，点行打开文件';
+    head.textContent='共 '+hits.length+' 条命中'+((d.truncated||hits.length>=200)?'（已截断：达上限 200，可能还有更多，缩小关键词）':'')+'，点行打开文件';
     $('wsOut').appendChild(head);
-    d.hits.forEach(function(h){
-      var m=h.match(/^(.*):(\d+)  (.*)$/);
+    hits.forEach(function(h){
+      var parsed=parseSearchHit(h,myWs);
       var div=document.createElement('div');
-      div.style.cursor='pointer';
+      div.style.cursor=parsed?'pointer':'default';
       div.textContent=h.length>320?h.slice(0,320)+'…(该行共 '+h.length+' 字，已截断显示)':h;
-      if(m)div.onclick=(function(path,line){return function(){
+      if(parsed)div.onclick=(function(path,line){return function(){
         var g0=fileGen;
         openFile(path,false);
         var tries=0;
-        (function seek(){ // 等文件真正加载完再定位，不靠固定延时猜
+        (function seek(){
           if(fileGen!==g0+1)return;
           if(editMode==='loading'&&tries++<40){setTimeout(seek,150);return}
           var ed=$('editor');var lines=ed.value.split('\n');
@@ -854,12 +1463,16 @@ function wsSearch(){
           var pos=lines.slice(0,line-1).join('\n').length+(line>1?1:0);
           ed.focus();ed.setSelectionRange(pos,pos+(lines[line-1]||'').length);
           toast('第 '+line+' 行')})();
-      }})(m[1],parseInt(m[2],10));
+      }})(parsed.path,parsed.line);
       $('wsOut').appendChild(div);
     });
   });
 }
 // 报告增强
+function capList(arr,n){
+  arr=Array.isArray(arr)?arr:[];
+  var shown=arr.slice(0,n||200).map(esc).join('<br>');
+  return shown+(arr.length>(n||200)?'<br>…（共 '+arr.length+' 项，只显示前 '+(n||200)+'，已截断显示）':'')}
 function renderReport(){
   if(!report){$('report').textContent='暂无报告，先打开工作区';return}
   if(report.error){$('report').textContent='分析失败：'+report.error;return}
@@ -876,7 +1489,8 @@ function renderReport(){
     (r.packer?'<span class="badge warn">🛡️ '+esc(r.packer)+'</span>':'')+
     ((r.splits||[]).length?'<span class="badge warn">split ×'+r.splits.length+'</span>':'')+
     (r.manifestSplit?'<span class="badge warn">Manifest 声明 split</span>':'')+
-    (r.degraded?'<span class="badge warn">降级报告（部分未分析）</span>':'')+'</div>'+
+    (r.degraded?'<span class="badge warn">降级报告（部分未分析）</span>':'')+
+    (reportRestored?'<span class="badge warn">恢复的旧报告，可能已过期</span>':'')+'</div>'+
     ((r.warnings||[]).length?'<div class="small" style="color:var(--warn)">⚠️ '+r.warnings.map(esc).join('<br>⚠️ ')+'</div>':'')+
     (r.packer?'<div class="small">加固依据：'+esc((r.packerEvidence||[]).join(', ')||'特征文件')+'。dex 多为壳层，静态搜索受限。</div>':'')+
     kv('包名',r.pkg||'')+kv('应用名',r.label||'')+kv('版本',(r.versionName||'')+' ('+(r.versionCode===undefined?'':r.versionCode)+')')+
@@ -899,39 +1513,57 @@ function renderReport(){
     '<div class="label" style="margin-top:12px">权限（分级）</div><div class="small">'+permHtml+'</div>'+
     '<div class="label" style="margin-top:12px">最大文件 Top10</div><div class="small">'+
       (r.largestFiles||[]).map(function(d){return esc(d.name)+' · '+fmtSize(d.size)}).join('<br>')+'</div>'+
-    '<div class="label" style="margin-top:12px">Activity</div><div class="small">'+(r.activityNames||[]).map(esc).join('<br>')+'</div>'+
-    '<div class="label" style="margin-top:12px">Service</div><div class="small">'+(r.serviceNames||[]).map(esc).join('<br>')+'</div>'+
-    '<div class="label" style="margin-top:12px">Receiver</div><div class="small">'+(r.receiverNames||[]).map(esc).join('<br>')+'</div>'+
-    '<div class="label" style="margin-top:12px">Provider</div><div class="small">'+(r.providerNames||[]).map(esc).join('<br>')+'</div>'+
+    '<div class="label" style="margin-top:12px">Activity</div><div class="small">'+capList(r.activityNames)+'</div>'+
+    '<div class="label" style="margin-top:12px">Service</div><div class="small">'+capList(r.serviceNames)+'</div>'+
+    '<div class="label" style="margin-top:12px">Receiver</div><div class="small">'+capList(r.receiverNames)+'</div>'+
+    '<div class="label" style="margin-top:12px">Provider</div><div class="small">'+capList(r.providerNames)+'</div>'+
     '<div class="label" style="margin-top:12px">dex / native 库</div><div class="small">'+
       (r.dexList||[]).map(function(d){return esc(d.name)+' · '+fmtSize(d.size)}).join('<br>')+'<br>'+
       (r.soList||[]).map(esc).join('<br>')+'</div>';
 }
-function mergeSplitsUi(){if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，已拦截合并 split');return}if(unpackInFlight>0){toast('解包中，已拦截合并 split');return}var myWs=wsPath,gen=wsGen;
-  bridgeCall('mergeSplits',[myWs]).then(function(r){
-    alert(r+'\n\n提醒（实验功能）：未合并 resources.arsc / dex，Manifest split 属性未清除，合并包安装结果需实测。PARTIAL 时按上面给的消解途径处理后可再点合并，不要手写 _splits/.merged 标记冒充已合并。');
-    if(gen===wsGen&&wsPath===myWs){renderFiles();
+function mergeSplitsUi(){
+  var gate=manualGateReason('合并 split');if(gate){toast(gate);return}
+  if(!wsPath){toast('先打开工作区');return}
+  var myWs=wsPath,gen=wsGen;
+  return guardOnce('mergeSplits',function(){
+    return bridgeCall('mergeSplits',[myWs]).then(function(r){
+      if(gen!==wsGen||wsPath!==myWs){toast('合并完成（已切换工作区，结果在原工作区）');return}
+      alert(r+'\n\n提醒（实验功能）：未合并 resources.arsc / dex，Manifest split 属性未清除，合并包安装结果需实测。PARTIAL 时按上面给的消解途径处理后可再点合并，不要手写 _splits/.merged 标记冒充已合并。');
+      renderFiles();markEditorStale('split 合并可能已改文件');
       bridgeCall('analyzeWorkspace',[myWs]).then(function(rep){
-        if(gen!==wsGen||wsPath!==myWs||rep.indexOf('ERROR')===0)return;
-        try{var nr=JSON.parse(rep);if(nr&&!nr.error){report=nr;reportForWs=myWs;renderReport()}}catch(e){}})}})}
+        if(gen!==wsGen||wsPath!==myWs||String(rep).indexOf('ERROR')===0)return;
+        try{var nr=sanitizeReport(JSON.parse(rep));
+          if(nr&&!nr.error){report=nr;reportForWs=myWs;reportRestored=false;
+            correctPkgFromReport(nr);renderReport();autosave()}}catch(e){}});
+    });
+  },'合并 split');
+}
 function exportReport(){
   if(!wsPath){toast('先打开工作区');return}
   if(!report||reportForWs!==wsPath){toast('当前工作区报告还没生成完（或已切换），不导出旧报告');return}
   if(report.error){toast('报告是错误状态（'+report.error+'），不导出');return}
+  if(!confirm('导出 report.md 到工作区？同名文件会被覆盖。'+
+      (reportRestored?'\n注意：这是恢复的旧报告，可能已过期。':'')))return;
   var r=report;
   var md='# APK 分析报告\n\n- 包名: '+(r.pkg||'')+'\n- 应用名: '+(r.label||'')+'\n- 版本: '+(r.versionName||'')+' ('+(r.versionCode===undefined?'':r.versionCode)+')\n'+
+    (reportRestored?'- ⚠️ 恢复的旧报告，可能已过期\n':'')+
     ((r.warnings||[]).length?'- ⚠️ '+r.warnings.join('\n- ⚠️ ')+'\n':'')+
     '- 证书 SHA-256: '+(r.certSha256||[]).join(' ')+'\n- 框架: '+(r.framework||'')+'\n- 加固: '+(r.packer||'无')+
     '（依据 '+(r.packerEvidence||[]).join(', ')+'）\n- 入口: '+(r.entryActivity||'')+'\n- Application: '+(r.applicationClass||'')+
-    '\n- debuggable/allowBackup: '+!!r.debuggable+'/'+!!r.allowBackup+    '\n- split: '+((r.splits||[]).join(', ')||'无')+'（来源 '+(r.splitsSource||'未标注')+
+    '\n- debuggable/allowBackup: '+!!r.debuggable+'/'+!!r.allowBackup+'\n- split: '+((r.splits||[]).join(', ')||'无')+'（来源 '+(r.splitsSource||'未标注')+
     '，Manifest 声明 split: '+(r.manifestSplit===true?'是':r.manifestSplit===false?'否':'未知')+'）'+
     (r.degraded?'\n- ⚠️ 降级报告：部分内容未分析，见 warnings\n':'')+
-    '\n\n## 权限\n'+(r.permissions||[]).map(function(p){return '- '+p+' ('+((r.permissionLevels||{})[p]||'')+')'}).join('\n')+
+    '\n\n## 权限\n'+(r.permissions||[]).map(function(x){return '- '+x+' ('+((r.permissionLevels||{})[x]||'')+')'}).join('\n')+
     '\n\n## 组件\n### Activity\n'+(r.activityNames||[]).map(function(x){return '- '+x}).join('\n')+
     '\n### Service\n'+(r.serviceNames||[]).map(function(x){return '- '+x}).join('\n')+
     '\n### Receiver\n'+(r.receiverNames||[]).map(function(x){return '- '+x}).join('\n')+
     '\n### Provider\n'+(r.providerNames||[]).map(function(x){return '- '+x}).join('\n')+'\n';
-  var myWs=wsPath;bridgeCall('writeFile',[myWs+'/report.md',md]).then(function(x){toast(x==='OK'?'已导出 report.md 到工作区':'导出失败：'+x)});
+  var myWs=wsPath,gen=wsGen;
+  return guardOnce('exportReport',function(){
+    return bridgeCall('writeFile',[myWs+'/report.md',md]).then(function(x){
+      toast(x==='OK'?(gen===wsGen&&wsPath===myWs?'已导出 report.md 到工作区':'已导出 report.md（原工作区）')
+        :'导出失败：'+String(x).slice(0,160))});
+  },'导出报告');
 }
 // Manifest / arsc / dex / icon UI
 var mfOrig=null; // 读取时的原值快照；保存只回送与原值不同且非空的字段
@@ -1021,7 +1653,9 @@ function manifestLoad(silent){
   bridgeCall('manifestInfo',[myWs]).then(function(r){
     if(gen!==mfGen||wsPath!==myWs)return;
     if(r.indexOf('ERROR')===0){if(!silent)$('mfInfo').textContent=r;return}
-    var d;try{d=JSON.parse(r)}catch(e){if(!silent)$('mfInfo').textContent=r;return}
+    var d;try{d=JSON.parse(r)}catch(e){if(!silent)$('mfInfo').textContent='Manifest 解析失败';return}
+    if(!isObj(d)){if(!silent)$('mfInfo').textContent='Manifest 结构不合法';return}
+    if(d.pkg)correctPkgFromReport({pkg:strOr(d.pkg),label:strOr(d.label)});
     var vnRef=d.versionNameIsRef||mfIsRef(d.versionName);
     mfOrig={versionName:d.versionName||'',versionNameIsRef:!!vnRef,
       versionCode:(d.versionCode===undefined||d.versionCode===null)?'':String(d.versionCode),
@@ -1045,6 +1679,7 @@ function manifestLoad(silent){
   });
 }
 function manifestSave(){
+  var gate=manualGateReason('修改 Manifest');if(gate){toast(gate);return}
   if(!wsPath){toast('先打开工作区');return}
   if(!mfOrig){toast('先点「读取」拿到当前 Manifest，再改');return}
   var ed={};
@@ -1075,57 +1710,92 @@ function manifestSave(){
     if(localWarns.length){$('mfResult').textContent='⚠️ '+localWarns.join('\n⚠️ ');
       toast(localWarns[0]);return}
     toast('没有改动：只填要改的字段（与当前值相同的不回送）');return}
-  var myWs=wsPath;
-  bridgeCall('manifestEdit',[myWs,JSON.stringify(ed)]).then(function(r){
+  var myWs=wsPath,gen=++mfGen;
+  return guardOnce('manifestSave',function(){
+  return bridgeCall('manifestEdit',[myWs,JSON.stringify(ed)]).then(function(r){
     var pr=parseResult(r);
     var ok=pr.status==='verified'||pr.status==='unverified';
-    if(wsPath===myWs){
+    if(gen===mfGen&&wsPath===myWs){
       $('mfResult').textContent=formatManifestResult(r)+
         (localWarns.length?'\n⚠️ '+localWarns.join('\n⚠️ '):'');
       if(ok){mfClearInputs();manifestLoad(true);renderFiles()} // 增删权限/exported 等保存成功后清空，防重复回送
     }
     toast(ok?('Manifest 已修改（'+pr.label+(manifestWarningsOf(r).length||localWarns.length?'，有警告，见下方':'')+'）'):formatResult(pr).slice(0,120));
   });
+  },'保存 Manifest');
 }
 function arscSearch(){
   if(!wsPath){toast('先打开工作区');return}
-  var gen=++arscGen,myWs=wsPath;
+  var gen=++arscGen,myWs=wsPath,kw=$('arscKw').value.trim();
   $('arscOut').style.display='block';$('arscOut').textContent='搜索中…';
-  bridgeCall('arscStrings',[myWs,$('arscKw').value.trim(),300]).then(function(r){
+  bridgeCall('arscStrings',[myWs,kw,300]).then(function(r){
     if(gen!==arscGen||wsPath!==myWs)return;
-    if(r.indexOf('ERROR')===0){$('arscOut').textContent=r;return}
-    var d;try{d=JSON.parse(r)}catch(e){$('arscOut').textContent=r;return}
+    if(String(r).indexOf('ERROR')===0){$('arscOut').textContent=r;return}
+    var d;try{d=JSON.parse(r)}catch(e){$('arscOut').textContent='arsc 结果解析失败（不是无命中）';return}
+    if(!isObj(d)||!Array.isArray(d.hits)){$('arscOut').textContent='arsc 结果结构不合法（不是无命中）';return}
+    var hits=d.hits.filter(function(x){return typeof x==='string'});
     var total=(d.total===undefined?null:d.total);
     $('arscOut').textContent=(total===null
-      ?('共显示 '+d.hits.length+' 条（上限 300，后端未返回总数）\n')
-      :('共 '+total+' 条，显示 '+d.hits.length+' 条'+(d.truncated||total>d.hits.length?'（已截断，上限 300）':'')+'\n'))
-      +(d.hits.join('\n')||'无命中');
+      ?('共显示 '+hits.length+' 条（上限 300，后端未返回总数）\n')
+      :('共 '+total+' 条，显示 '+hits.length+' 条'+(d.truncated||total>hits.length?'（已截断，上限 300）':'')+'\n'))
+      +(hits.join('\n')||'无命中');
   });
 }
-function arscReplaceUi(){if(!wsPath){toast('先打开工作区');return}var myWs=wsPath;
-  bridgeCall('arscReplace',[myWs,$('arscOld').value,$('arscNew').value]).then(function(r){var t=formatResult(r);toast(t.slice(0,120));alert(t+'\n（实验：整串精确匹配非子串、仅等长替换，不合并 split 的 arsc）')});
+function arscReplaceUi(){
+  var gate=manualGateReason('替换 arsc 字符串');if(gate){toast(gate);return}
+  if(!wsPath){toast('先打开工作区');return}
+  var myWs=wsPath,gen=wsGen,oldV=$('arscOld').value,newV=$('arscNew').value;
+  if(!oldV){toast('先填原字符串整条');return}
+  return guardOnce('arscReplace',function(){
+    return bridgeCall('arscReplace',[myWs,oldV,newV]).then(function(r){
+      var t=formatResult(r);
+      if(gen!==wsGen||wsPath!==myWs){toast('arsc 替换完成（原工作区）：'+t.slice(0,100));return}
+      toast(t.slice(0,120));alert(t+'\n（实验：整串精确匹配非子串、仅等长替换，不合并 split 的 arsc）');
+      renderFiles()});
+  },'arsc 替换');
 }
-function dexReplaceUi(){if(!wsPath){toast('先打开工作区');return}var myWs=wsPath;
-  bridgeCall('dexReplace',[myWs,$('dexOld').value,$('dexNew').value]).then(function(r){var t=formatResult(r);if(/标识符/.test(t)&&confirm(t+'\n\n这是标识符字符串，强制替换可能断裂引用。确认强制替换？')){bridgeCall('dexReplaceForce',[myWs,$('dexOld').value,$('dexNew').value]).then(function(r2){alert(formatResult(r2));if(wsPath===myWs)renderFiles()});return}toast(t.slice(0,120));alert(t+'\n（整串精确匹配非子串、仅等长替换，不合并 split 的 dex）');if(wsPath===myWs)renderFiles()});
+function dexReplaceUi(){
+  var gate=manualGateReason('替换 Dex 字符串');if(gate){toast(gate);return}
+  if(!wsPath){toast('先打开工作区');return}
+  var myWs=wsPath,gen=wsGen,oldV=$('dexOld').value,newV=$('dexNew').value;
+  if(!oldV){toast('先填原字符串整条');return}
+  return guardOnce('dexReplace',function(){
+    return bridgeCall('dexReplace',[myWs,oldV,newV]).then(function(r){
+      var t=formatResult(r);
+      if(gen!==wsGen||wsPath!==myWs){toast('Dex 替换完成（原工作区）：'+t.slice(0,100));return}
+      if(/标识符/.test(t)&&confirm(t+'\n\n这是标识符字符串，强制替换可能断裂引用。确认强制替换？')){
+        return bridgeCall('dexReplaceForce',[myWs,oldV,newV]).then(function(r2){
+          alert(formatResult(r2));if(wsPath===myWs){renderFiles();markEditorStale('Dex 已替换')}});
+      }
+      toast(t.slice(0,120));alert(t+'\n（整串精确匹配非子串、仅等长替换，不合并 split 的 dex）');
+      renderFiles();markEditorStale('Dex 可能已替换')});
+  },'Dex 替换');
 }
 function dexContextUi(){
   if(!wsPath){toast('先打开工作区');return}
-  var gen=++dexGen,myWs=wsPath;
+  var gen=++dexGen,myWs=wsPath,cls=$('dexCls').value.trim();
   $('dexOut').style.display='block';$('dexOut').textContent='查询中…';
-  bridgeCall('dexContext',[myWs,$('dexCls').value.trim()]).then(function(r){
-    if(gen!==dexGen||wsPath!==myWs)return;$('dexOut').textContent=r});
+  bridgeCall('dexContext',[myWs,cls]).then(function(r){
+    if(gen!==dexGen||wsPath!==myWs)return;$('dexOut').textContent=String(r)});
 }
-var iconWs='';
-function pickIcon(){if(!wsPath){toast('先打开工作区');return}iconWs=wsPath;
+var iconWs='',iconGen=0;
+function pickIcon(){
+  var gate=manualGateReason('替换图标');if(gate){toast(gate);return}
+  if(!wsPath){toast('先打开工作区');return}
+  iconWs=wsPath;iconGen=wsGen;
   if(B&&B.pickImage)B.pickImage();else toast('无选图桥')}
 window.__imageCallback=function(path){
+  path=String(path||'');
   if(!path||path.indexOf('ERROR')===0){toast(path||'没选图');return}
-  var myWs=iconWs||wsPath;
-  if(!myWs){toast('先打开工作区');return}
-  bridgeCall('replaceIcon',[myWs,path]).then(function(r){
-    var note='\n（实验：只换 ic_launcher png，不合并 arsc/dex；自适应图标 XML/vector/资源引用可能不生效，装上实看）';
-    if(wsPath===myWs){$('iconResult').textContent=r+note;renderFiles()}
-    toast(r.slice(0,100))});
+  var myWs=iconWs;
+  if(!myWs||wsPath!==myWs||iconGen!==wsGen){
+    toast('已切换工作区，未替换图标（防换错区）');return}
+  return guardOnce('replaceIcon',function(){
+    return bridgeCall('replaceIcon',[myWs,path]).then(function(r){
+      var note='\n（实验：只换 ic_launcher png，不合并 arsc/dex；自适应图标 XML/vector/资源引用可能不生效，装上实看）';
+      if(wsPath===myWs){$('iconResult').textContent=String(r)+note;renderFiles()}
+      toast(String(r).slice(0,100))});
+  },'替换图标');
 };
 // Dex 结果头：per-dex errors 时 total 只是部分总数，必须明示
 function dexResultHead(d,mode){
@@ -1146,37 +1816,67 @@ function dexResultHead(d,mode){
 function dexSearch(){
   if(!current||(!current.path&&!wsPath)){toast('先打开应用工作区');return}
   var kw=$('dexKw').value.trim();if(!kw)return;
-  var gen=++dexGen,myWs=wsPath;
+  var mode=$('dexMode').value,myWs=wsPath,target=wsPath||current.path;
+  var gen=++dexGen;
   $('dexOut').style.display='block';$('dexOut').textContent='搜索中…（后台执行，可切换页面）';
-  bridgeCall('dexSearch',[wsPath||current.path,kw,$('dexMode').value]).then(function(r){
+  bridgeCall('dexSearch',[target,kw,mode]).then(function(r){
     if(gen!==dexGen||wsPath!==myWs)return;
-    if(r.indexOf('ERROR')===0){$('dexOut').textContent=r;return}
-    var d;try{d=JSON.parse(r)}catch(e){$('dexOut').textContent=r;return}
-    var head=dexResultHead(d,$('dexMode').value);
-    lastDex=head+'\n'+(d.hits||[]).join('\n');
+    if(String(r).indexOf('ERROR')===0){$('dexOut').textContent=r;return}
+    var d;try{d=JSON.parse(r)}catch(e){$('dexOut').textContent='Dex 结果解析失败（不是无结果）';return}
+    if(!isObj(d)||!Array.isArray(d.hits)){$('dexOut').textContent='Dex 结果结构不合法（不是无结果）';return}
+    d.hits=d.hits.filter(function(x){return typeof x==='string'});
+    var head=dexResultHead(d,mode);
+    lastDex=head+'\n'+d.hits.join('\n');
     $('dexOut').textContent=lastDex;
   });
 }
 // 日志异步+实时+崩溃段
 function grabLog(){
   if(!B)return;
-  var gen=++logGen,pkg=current?current.pkg:'';
+  var pkg=knownPkg();
+  if(!pkg){toast('先选应用并等包名校正（包名未知时不抓错包日志）');return}
+  stopLogTailUi();
+  var gen=++logGen,myWs=wsPath;
   $('logOut').style.display='block';$('logOut').textContent='抓取中…';
-  bridgeCall('logcat',[pkg,2000]).then(function(r){
-    if(gen!==logGen||(current?current.pkg:'')!==pkg)return;
-    rawLog=r||'（无日志）';renderLog()});
+  return guardOnce('grabLog',function(){
+    return bridgeCall('logcat',[pkg,2000]).then(function(r){
+      if(gen!==logGen||knownPkg()!==pkg||wsPath!==myWs)return;
+      if(String(r).indexOf('ERROR')===0){$('logOut').textContent='抓日志失败：'+r;return}
+      rawLog=String(r||'');rawLogPkg=pkg;rawLogTruncated=false;
+      if(!rawLog)rawLog='（无日志）';
+      renderLog()});
+  },'抓日志');
 }
-var tailOn=false;
+var tailOn=false,tailPkg='',tailGen=0,logRenderTimer=null;
+function stopLogTailUi(){
+  if(!tailOn)return;
+  tailOn=false;tailGen++;tailPkg='';
+  var b=$('tailBtn');if(b)b.textContent='实时滚动';
+  try{if(B&&B.stopLogTail)B.stopLogTail()}catch(e){}
+}
 function toggleTail(){
-  tailOn=!tailOn;$('tailBtn').textContent=tailOn?'停止实时':'实时滚动';
-  if(tailOn){rawLog='';$('logOut').style.display='block';B.startLogTail(current?current.pkg:'')}
-  else B.stopLogTail();
+  if(!B||!B.startLogTail){toast('当前版本无实时日志桥');return}
+  if(tailOn){stopLogTailUi();toast('已停止实时日志');return}
+  var pkg=knownPkg();
+  if(!pkg){toast('先选应用并等包名校正（包名未知时不跟错包日志）');return}
+  tailOn=true;tailPkg=pkg;var gen=++tailGen;
+  rawLog='';rawLogPkg=pkg;rawLogTruncated=false;
+  $('logOut').style.display='block';$('logOut').textContent='实时日志中（'+pkg+'）…';
+  $('tailBtn').textContent='停止实时';
+  try{B.startLogTail(pkg)}
+  catch(e){tailOn=false;tailPkg='';$('tailBtn').textContent='实时滚动';
+    toast('实时日志启动失败：'+e.message)}
 }
 window.__logLine=function(t){
-  rawLog+=t;
-  if(rawLog.length>200000)rawLog=rawLog.slice(-200000);
-  renderLog();
-  var el=$('logOut');el.scrollTop=el.scrollHeight;
+  if(!tailOn)return; // 已停止/已切换目标后迟到的旧行不串话
+  rawLog+=String(t||'');
+  if(rawLog.length>200000){rawLog=rawLog.slice(-200000);rawLogTruncated=true}
+  if(logRenderTimer)return;
+  logRenderTimer=setTimeout(function(){
+    logRenderTimer=null;if(!tailOn)return;
+    renderLog();
+    var el=$('logOut');el.scrollTop=el.scrollHeight;
+  },300);
 };
 function crashLineTs(line){
   // 与 Java crashSegment 同口径：epoch 前缀（logcat -v epoch）或
@@ -1236,17 +1936,18 @@ function crashExtract(log,pkg,sinceMs){
 }
 function logToAi(){
   if(!rawLog){toast('先抓日志');return}
+  if(rawLogPkg&&rawLogPkg!==knownPkg()&&
+     !confirm('当前日志是 '+rawLogPkg+' 的，与当前目标 '+(knownPkg()||'未知')+' 不一致，仍发送分析？'))return;
   switchPage('chat');
-  sendChat('分析这段日志：先判断有没有真崩溃（FATAL），有则给崩溃原因和堆栈顶帧，没有就明说未见崩溃。\n'+crashExtract(rawLog,current?current.pkg:''));
+  sendChat('分析这段日志：先判断有没有真崩溃（FATAL），有则给崩溃原因和堆栈顶帧，没有就明说未见崩溃。\n'+crashExtract(rawLog,rawLogPkg||knownPkg()));
 }
 // 打包闭环
-var lastPackPath='';
-function packVersion(v){
+var lastPackPath='',packGen=0;
+function packVersion(v,onDone){
+  var gate=manualGateReason('打包');if(gate){toast(gate);if(onDone)onDone(gate);return gate}
   var nv=v||$('newVersion').value.trim();
-  if(!wsPath){toast('先打开工作区');return '先打开工作区'}
-  // versionCode 只认独立输入框，绝不由 versionName 拼（1.2.3 拼成 123
-  // 常小于当前 code 被 Java 以倒退拦下，用户无从下手）。留空=不改 code。
-  var codeText=v?'':($('newVersionCode')?$('newVersionCode').value:'').trim(); // 聊天入口传 v 时不带输入框残留 code
+  if(!wsPath){toast('先打开工作区');if(onDone)onDone('先打开工作区');return '先打开工作区'}
+  var codeText=v?'':($('newVersionCode')?$('newVersionCode').value:'').trim();
   var code=0;
   if(codeText){
     if(!/^[0-9]+$/.test(codeText)){toast('versionCode 必须是纯整数，或清空表示不改');return ''}
@@ -1254,52 +1955,71 @@ function packVersion(v){
     if(!Number.isSafeInteger(code)||code<1||code>2147483647){
       toast('versionCode 须为 1..2147483647 的整数，或清空表示不改');return ''}
   }
-  var myWs=wsPath;
+  var myWs=wsPath,gen=++packGen;
+  var ks=[$('ksPath').value.trim(),$('ksPass').value,$('ksAlias').value.trim(),$('ksKeyPass').value];
   $('packResult').textContent='打包中…（后台执行）';
-  bridgeCall('packApkEx',[myWs,'',nv,code,$('ksPath').value.trim(),$('ksPass').value,$('ksAlias').value.trim(),$('ksKeyPass').value])
-  .then(function(r){
-    if(wsPath!==myWs){toast('打包完成（已切换工作区，产物在原工作区 out/）');return}
-    var pr=parseResult(r);
-    var warns=manifestWarningsOf(r);
-    var text=formatResult(pr);
-    if(pr.status==='failed'&&/倒退/.test(pr.message)){
-      var cur=(pr.message.match(/当前\s*([0-9]+)/)||[])[1];
-      text+='\n可操作改法（二选一）：① 把 versionCode 输入框改成大于当前值'+(cur?' '+cur:'')+
-        ' 的整数再点「修改并打包」；② 清空 versionCode 输入框（只改 versionName、code 保持原值）再打包。未做任何修改，不是死路。';
-      var ci=$('newVersionCode');if(ci){ci.focus();ci.select&&ci.select()}
-    }
-    $('packResult').textContent=text;
-    var m=pr.message.match(/产物路径: (.+)/);
-    if(m&&pr.status!=='failed'){lastPackPath=m[1].trim();$('packActions').style.display='flex';
-      toast('打包完成（'+pr.label+(warns.length?'，有警告，见打包结果':'')+'）')}
-    else toast(text.slice(0,120));
-  });
-  return '打包中…';
+  var started=guardOnce('packVersion',function(){
+    return bridgeCall('packApkEx',[myWs,'',nv,code,ks[0],ks[1],ks[2],ks[3]])
+    .then(function(r){
+      var pr=parseResult(r);
+      var warns=manifestWarningsOf(r);
+      var text=formatResult(pr);
+      if(pr.status==='failed'&&/倒退/.test(pr.message)){
+        var cur=(pr.message.match(/当前\s*([0-9]+)/)||[])[1];
+        text+='\n可操作改法（二选一）：① 把 versionCode 输入框改成大于当前值'+(cur?' '+cur:'')+
+          ' 的整数再点「修改并打包」；② 清空 versionCode 输入框（只改 versionName、code 保持原值）再打包。未做任何修改，不是死路。';
+        var ci=$('newVersionCode');if(ci&&wsPath===myWs){ci.focus();ci.select&&ci.select()}
+      }
+      var m=pr.message.match(/产物路径: (.+)/);
+      var path=m?m[1].trim():'';
+      var pathOk=path&&/\.apk$/i.test(path)&&path.indexOf('…')<0&&path.indexOf('截断')<0;
+      if(gen===packGen&&wsPath===myWs){
+        $('packResult').textContent=text;
+        if(pathOk&&pr.status!=='failed'){lastPackPath=path;$('packActions').style.display='flex';
+          toast('打包完成（'+pr.label+(warns.length?'，有警告，见打包结果':'')+'）')}
+        else toast(text.slice(0,120));
+        renderFiles();
+      }else toast('打包完成（已切换工作区，产物在原工作区 out/）');
+      if(onDone)onDone(text);
+    });
+  },'打包');
+  return started===false?'打包进行中…':'打包中…';
 }
 function packInstall(launch){
+  var gate=manualGateReason('安装');if(gate){toast(gate);return}
   if(!lastPackPath){toast('先打包');return}
+  var path=lastPackPath,pkg=knownPkg(),myWs=wsPath,gen=packGen;
   toast('安装中…（安装后自动启动探活）');
   function showInstall(r){
     var pr=parseResult(r);
-    $('packResult').textContent=formatResult(pr);
-    // 结构化 install 结果已含启动探活档位，不再二次 launch（旧 pid 会误判）；
+    if(gen===packGen&&wsPath===myWs&&lastPackPath===path)
+      $('packResult').textContent=formatResult(pr);
+    else toast('安装完成（已切换工作区）：'+formatResult(pr).slice(0,120));
+    // 结构化 install 结果已含启动探活，不再二次 launch（旧 pid 会误判）；
     // 只有旧格式 OK（无探活）才按 launch 参数补启动一次。
-    if(!pr.structured&&pr.status==='unverified'&&launch)
-      bridgeCall('launchApp',[current?current.pkg:''])
-        .then(function(r2){$('packResult').textContent=formatResult(pr)+'\n'+formatResult(r2)});
+    if(!pr.structured&&pr.status==='unverified'&&launch&&pkg)
+      bridgeCall('launchApp',[pkg])
+        .then(function(r2){
+          if(wsPath===myWs)$('packResult').textContent=formatResult(pr)+'\n'+formatResult(r2)});
     return pr;
   }
-  bridgeCall('installApk',[lastPackPath,current?current.pkg:'',false]).then(function(r){
-    var pr=showInstall(r);
-    if(pr.status==='failed'&&/签名冲突/.test(pr.message)&&confirm('签名冲突。卸载原版再装？（会清应用数据）'))
-      bridgeCall('installApk',[lastPackPath,current?current.pkg:'',true])
-        .then(function(r2){showInstall(r2)});
-  });
+  return guardOnce('packInstall',function(){
+    return bridgeCall('installApk',[path,pkg,false]).then(function(r){
+      var pr=showInstall(r);
+      if(pr.status==='failed'&&/签名冲突/.test(pr.message)&&
+         confirm('签名冲突。卸载原版再装？（会清应用数据）'))
+        return bridgeCall('installApk',[path,pkg,true])
+          .then(function(r2){showInstall(r2)});
+    });
+  },'安装');
 }
-function packShare(){if(lastPackPath&&B.shareFile)B.shareFile(lastPackPath)}
+function packShare(){
+  if(!lastPackPath){toast('先打包');return}
+  if(B&&B.shareFile)B.shareFile(lastPackPath);else toast('无分享桥')}
 // 终端异步+历史（持久化本机、点历史只填入不自动执行、可停止）
 var termHistIdx=-1,termCallId='',termRunning=false,termStopping=false;
-try{termHistory=JSON.parse(localStorage.getItem('apkstudio_term_history')||'[]')}catch(e){termHistory=[]}
+termHistory=(function(){var v=lsJson('apkstudio_term_history',[]);
+  return Array.isArray(v)?v.filter(function(x){return typeof x==='string'}).slice(0,30):[]})();
 function renderTermHistory(){
   var el=$('termHist');if(!el)return;el.innerHTML=termHistory.length?'历史（点填入，不自动执行）：':'暂无终端历史';
   termHistory.forEach(function(h){
@@ -1308,7 +2028,7 @@ function renderTermHistory(){
     el.appendChild(b)});
 }
 function clearTermHistory(){termHistory=[];termHistIdx=-1;
-  localStorage.removeItem('apkstudio_term_history');renderTermHistory();toast('终端历史已清空')}
+  lsDel('apkstudio_term_history');renderTermHistory();toast('终端历史已清空')}
 function setTermRunning(on){
   termRunning=on;
   var sb=$('termStopBtn'),rb=$('termRunBtn');
@@ -1327,6 +2047,8 @@ function runTerm(){
   var cmd=$('termCmd').value.trim();if(!cmd||!B)return;
   if(stopGateBlocked){toast('未确认停止：上一命令进程树可能仍在运行，确认终止前不能跑下一条');return}
   if(unpackInFlight>0){toast('解包中，等解包落盘完再执行终端命令');return}
+  if(agentBusyNow()){toast('Agent 运行中，已拦截终端命令（防与 Agent 改同一工作区竞态）');return}
+  if(manualBusy>0){toast('手工修改进行中，等它完成再执行终端命令');return}
   if(termRunning){toast('终端已有命令在跑，先停止再执行');return}
   var root=$('termRoot').checked;
   var gen=++termGen;
@@ -1334,15 +2056,20 @@ function runTerm(){
   $('termOut').textContent='执行中…（后台，可切换页面；超时 '+toolTimeoutSec()+' 秒，可点停止）';
   termHistory=[cmd].concat(termHistory.filter(function(h){return h!==cmd})).slice(0,30);
   termHistIdx=-1;
-  try{localStorage.setItem('apkstudio_term_history',JSON.stringify(termHistory))}catch(e){}
+  lsSet('apkstudio_term_history',JSON.stringify(termHistory));
   renderTermHistory();setTermRunning(true);
   bridgeCall('runShellTimeout',[cmd,root,toolTimeoutSec()],'term').then(function(r){
-    if(gen!==termGen)return;
     var wasStopping=termStopping;termStopping=false;
     setTermRunning(false);
-    $('termOut').textContent=String(r).indexOf('[[UNCONFIRMED_STOP]]')>=0
-      ?('⏹ 未确认停止：进程树可能仍在运行，确认终止前不能跑下一条\n'+r)
-      :(wasStopping?('⏹ 已停止\n'+r):r);
+    if(gen!==termGen)return;
+    var out=String(r);
+    var truncNote='';
+    if(out.length>200000){out=out.slice(-200000);
+      truncNote='（输出已截断：只显示尾部 200000 字）\n'}
+    $('termOut').textContent=truncNote+(out.indexOf('[[UNCONFIRMED_STOP]]')>=0
+      ?('⏹ 未确认停止：进程树可能仍在运行，确认终止前不能跑下一条\n'+out)
+      :(wasStopping?('⏹ 已停止\n'+out):out));
+    pumpQueue();
   });
 }
 setTimeout(renderTermHistory,0);
@@ -1357,87 +2084,153 @@ document.addEventListener('keydown',function(e){
 });
 function saveTermOut(){
   if(!wsPath){toast('先打开工作区');return}
-  bridgeCall('writeFile',[wsPath+'/terminal-output.txt',$('termOut').textContent])
-    .then(function(r){toast(r==='OK'?'已保存 terminal-output.txt':r)});
+  if(!confirm('保存到工作区 terminal-output.txt？同名文件会被覆盖。'))return;
+  var myWs=wsPath,text=$('termOut').textContent;
+  return guardOnce('saveTermOut',function(){
+    return bridgeCall('writeFile',[myWs+'/terminal-output.txt',text])
+      .then(function(r){toast(r==='OK'?'已保存 terminal-output.txt':String(r).slice(0,160))});
+  },'保存终端输出');
 }
 // 快照 UI
-var lastSnapId='';
+var lastSnapId='',lastSnapWs='',snapGen=0;
+function snapLastChanges(){
+  if(!lastSnapId){toast('暂无最近快照，先点快照列表');snapList();return}
+  if(lastSnapWs&&wsPath!==lastSnapWs){
+    toast('最近快照在工作区 '+lastSnapWs+'，先切回该工作区再回滚（防回滚错区）');return}
+  snapChanges(lastSnapId,lastSnapWs||wsPath);
+}
 function snapList(){
   if(!wsPath){toast('先打开工作区');return}
-  bridgeCall('snapshotList',[wsPath]).then(function(r){$('snapOut').textContent=r});
+  var myWs=wsPath,gen=++snapGen;
+  return guardOnce('snapList',function(){
+    return bridgeCall('snapshotList',[myWs]).then(function(r){
+      if(gen!==snapGen||wsPath!==myWs)return;
+      var out=$('snapOut');
+      if(String(r).indexOf('ERROR')===0){out.textContent=r;return}
+      var lines=String(r||'').split('\n').filter(Boolean);
+      out.innerHTML='<b>快照列表（'+lines.length+' 个）</b><br>';
+      if(!lines.length){out.appendChild(document.createTextNode('暂无快照'));return}
+      lines.forEach(function(line){
+        var parts=line.split('\t'),id=parts[0];
+        var div=document.createElement('div');
+        div.textContent=parts.slice(0,4).join(' · ')+' ';
+        var b1=document.createElement('button');b1.className='ghost';b1.textContent='看变更';
+        b1.onclick=function(){snapChanges(id,myWs)};
+        var b2=document.createElement('button');b2.className='ghost';b2.textContent='整任务回滚';
+        b2.onclick=function(){snapRollback(id,'',myWs)};
+        div.appendChild(b1);div.appendChild(b2);out.appendChild(div);
+      });
+    });
+  },'快照列表');
 }
 function snapClean(){
-  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，已拦截清理快照；先停止并等确认结束');return}
-  if(unpackInFlight>0){toast('解包中，已拦截清理快照；等解包落盘完再操作');return}
+  var gate=manualGateReason('清理快照');if(gate){toast(gate);return}
   if(!wsPath){toast('先打开工作区');return}
-  bridgeCall('snapshotClean',[wsPath,5]).then(function(r){toast(r);snapList();renderProjects()});
+  if(!confirm('清理快照，只保留最近 5 个？'))return;
+  var myWs=wsPath;
+  return guardOnce('snapClean',function(){
+    return bridgeCall('snapshotClean',[myWs,5]).then(function(r){
+      toast(String(r).slice(0,200));
+      if(wsPath===myWs)snapList();
+      renderProjects()});
+  },'清理快照');
 }
-// changes 为 JSON 数组（kind/rel/status，rel 原始路径保 Tab/换行/反斜杠）；rollback 传原始 rel
 function snapUnescapeRel(escRel){
   var raw=String(escRel||'');
-  if(raw.endsWith('/'))raw=raw.slice(0,-1); // 目录标记，非路径一部分
+  if(raw.endsWith('/'))raw=raw.slice(0,-1);
   return raw.replace(/\\(.)/g,function(m,c){
     return c==='t'?'\t':c==='n'?'\n':c==='r'?'\r':c});
 }
-function snapChanges(id){
-  var myWs=wsPath;
-  bridgeCall('snapshotChanges',[myWs,id]).then(function(r){
-    var out=$('snapOut');
-    if(r.indexOf('ERROR')===0){out.textContent=r;return}
-    var items=null;
-    try{var parsed=JSON.parse(r);if(Array.isArray(parsed))items=parsed}catch(e){}
-    if(!items){ // 旧桥行格式兜底：首末 Tab 切分
-      items=r.split('\n').filter(Boolean).map(function(l){
-        var a=l.indexOf('\t'),b=l.lastIndexOf('\t');
-        if(a<0)return{kind:'',rel:l,status:''};
-        return{kind:l.slice(0,a),rel:b>a?l.slice(a+1,b):l.slice(a+1),status:b>a?l.slice(b+1):''};});
-    }
-    out.innerHTML='<b>变更（快照 '+esc(id)+'）</b><br>';
-    if(!items.length||(items.length===1&&String(items[0].rel||'').indexOf('无变更')>=0)){
-      out.appendChild(document.createTextNode('（无变更）'));return}
-    items.forEach(function(it){
-      var rel=String(it.rel||''); if(rel.endsWith('/'))rel=rel.slice(0,-1);
-      var div=document.createElement('div');
-      div.textContent=(it.kind||'')+'\t'+rel+(it.status?'\t'+it.status:'')+' ';
-      var b=document.createElement('button');b.className='ghost';b.textContent='回滚此文件';
-      b.onclick=function(){snapRollback(id,rel)};div.appendChild(b);out.appendChild(div)});
-    var all=document.createElement('button');all.textContent='整任务回滚';
-    all.onclick=function(){snapRollback(id,'')};out.appendChild(all);
-  });
+function snapChanges(id,forWs){
+  var myWs=forWs||wsPath;
+  if(!myWs){toast('先打开工作区');return}
+  if(wsPath!==myWs){toast('快照在工作区 '+myWs+'，先切回该工作区再看变更/回滚');return}
+  var gen=++snapGen;
+  return guardOnce('snapChanges:'+id,function(){
+    return bridgeCall('snapshotChanges',[myWs,id]).then(function(r){
+      if(gen!==snapGen||wsPath!==myWs)return;
+      var out=$('snapOut');
+      if(String(r).indexOf('ERROR')===0){out.textContent=r;return}
+      var items=null;
+      try{var parsed=JSON.parse(r);if(Array.isArray(parsed))items=parsed}catch(e){}
+      if(!items){
+        items=String(r).split('\n').filter(Boolean).map(function(l){
+          var a=l.indexOf('\t'),b=l.lastIndexOf('\t');
+          if(a<0)return{kind:'',rel:l,status:''};
+          return{kind:l.slice(0,a),rel:b>a?l.slice(a+1,b):l.slice(a+1),status:b>a?l.slice(b+1):''};});
+      }
+      items=items.filter(function(it){return isObj(it)});
+      out.innerHTML='<b>变更（快照 '+esc(id)+'）</b><br>';
+      if(!items.length||(items.length===1&&String(items[0].rel||'').indexOf('无变更')>=0)){
+        out.appendChild(document.createTextNode('（无变更）'));
+        var back0=document.createElement('button');back0.className='ghost';back0.textContent='返回快照列表';
+        back0.onclick=function(){snapList()};out.appendChild(back0);return}
+      var shown=items.slice(0,500);
+      shown.forEach(function(it){
+        var rel=String(it.rel||'');if(rel.endsWith('/'))rel=rel.slice(0,-1);
+        var div=document.createElement('div');
+        div.textContent=(it.kind||'')+'\t'+rel+(it.status?'\t'+it.status:'')+' ';
+        var b=document.createElement('button');b.className='ghost';b.textContent='回滚此文件';
+        b.onclick=function(){snapRollback(id,rel,myWs)};div.appendChild(b);out.appendChild(div)});
+      if(items.length>shown.length){
+        var note=document.createElement('div');
+        note.textContent='…（共 '+items.length+' 项，只显示前 '+shown.length+'，已截断显示；整任务回滚仍覆盖全部）';
+        out.appendChild(note)}
+      var all=document.createElement('button');all.textContent='整任务回滚';
+      all.onclick=function(){snapRollback(id,'',myWs)};out.appendChild(all);
+      var back=document.createElement('button');back.className='ghost';back.textContent='返回快照列表';
+      back.onclick=function(){snapList()};out.appendChild(back);
+    });
+  },'看快照变更');
 }
-function snapRollback(id,rel){
-  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，已拦截手工回滚；先停止并等确认结束');return}
-  if(unpackInFlight>0){toast('解包中，已拦截手工回滚；等解包落盘完再操作');return}
-  // rel 为原始路径字符串（已反转义），不传转义串；桥参数 JSON 编码保 Tab/换行/反斜杠
+function snapRollback(id,rel,forWs){
+  var gate=manualGateReason('手工回滚');if(gate){toast(gate);return}
+  var myWs=forWs||wsPath;
+  if(!myWs||wsPath!==myWs){toast('快照不在当前工作区，先切回 '+myWs+' 再回滚（防回滚错区）');return}
   if(!confirm(rel?'回滚文件 '+rel+'？':'整任务回滚到快照 '+id+'？'))return;
-  var myWs=wsPath;
-  bridgeCall('snapshotRollback',[myWs,id,rel||'']).then(function(r){
-    alert(r);
-    if(wsPath===myWs){renderFiles();manifestLoad(true);snapChanges(id)}});
+  return guardOnce('snapRollback:'+id+':'+(rel||''),function(){
+    return bridgeCall('snapshotRollback',[myWs,id,rel||'']).then(function(r){
+      alert(String(r));
+      if(wsPath===myWs){renderFiles();manifestLoad(true);
+        markEditorStale('快照回滚可能已改当前文件');snapChanges(id,myWs)}});
+  },'回滚');
 }
-// 模型测试连接
+// 模型测试连接（先保存输入再测，保证与发送用同一配置）
+var testAiGen=0;
 function testAi(){
   var base=$('aiBaseUrl').value.trim(),model=$('aiModel').value.trim(),key=$('aiKey').value.trim();
   if(!base||!model||!key){toast('先填地址/模型/Key');return}
   if(!B||!B.httpPost){$('aiStatus').textContent='❌ 无网络桥';return}
-  $('aiStatus').textContent='测试中…';
-  var url=aiChatUrl(base); // 已含 /chat/completions 不双拼
-  function attempt(withMax,retried){
-    var payload={model:model,messages:[{role:'user',content:'ping'}],stream:false};
-    if(withMax)payload.max_tokens=16;
-    httpPostTracked(url,{'Content-Type':'application/json','Authorization':'Bearer '+key},
-      JSON.stringify(payload),{}).then(function(res){
-      var ok=res.ok,status=res.status,body=res.body;
-      var errMsg='';
-      try{var d=JSON.parse(body);if(d&&d.error)errMsg=d.error.message||JSON.stringify(d.error)}catch(e){}
-      if(!ok&&withMax&&!retried&&(status===400||status===422)&&/max_tokens|max_completion_tokens/i.test(String(body))){
-        attempt(false,true);return; // 某些接口拒 max_tokens 造成假阴性，去掉重试
+  if(!saveAi()){$('aiStatus').textContent='❌ 设置保存失败，未测试';return}
+  var gen=++testAiGen;
+  $('aiStatus').textContent='已保存，测试中…';
+  var url=aiChatUrl(base);
+  return guardOnce('testAi',function(){
+    return new Promise(function(resolve){
+      function attempt(withMax,retried){
+        var payload={model:model,messages:[{role:'user',content:'ping'}],stream:false};
+        if(withMax)payload.max_tokens=16;
+        httpPostTracked(url,{'Content-Type':'application/json','Authorization':'Bearer '+key},
+          JSON.stringify(payload),{}).then(function(res){
+          if(gen!==testAiGen){resolve();return}
+          var ok=res.ok,status=res.status,body=res.body;
+          var d=null;try{d=JSON.parse(body)}catch(e){}
+          var errMsg=d?aiErrorOf(d):'';
+          if(!ok&&withMax&&!retried&&(status===400||status===422)&&/max_tokens|max_completion_tokens/i.test(String(body))){
+            attempt(false,true);return;
+          }
+          if(ok&&!errMsg){
+            var c=d?aiChoiceOf(d):{error:'响应不是 JSON'};
+            if(c.error)errMsg=c.error;
+          }
+          $('aiStatus').textContent=(ok&&!errMsg)?'✅ 连接正常（已保存配置，HTTP '+status+'，'+url+'）'
+            :'❌ 失败 HTTP '+status+'：'+(errMsg||String(body).slice(0,300));
+          resolve();
+        });
       }
-      $('aiStatus').textContent=(ok&&!errMsg)?'✅ 连接正常（HTTP '+status+'，'+url+'）'
-        :'❌ 失败 HTTP '+status+'：'+(errMsg||String(body).slice(0,300));
+      attempt(true,false);
     });
-  }
-  attempt(true,false);
+  },'测试连接');
 }
 // MCP tools/list + 调用
 var mcpTools={}; // 合法化工具名 -> {server, serverIndex, tool}（tool.name 为原始名）
@@ -1460,7 +2253,8 @@ function parseMcpBody(text,reqId){
   });
   if(!candidates.length&&text.trim())candidates.push(text.trim());
   var parsed=[];
-  candidates.forEach(function(c){try{parsed.push(JSON.parse(c))}catch(e){}});
+  candidates.forEach(function(c){try{var v=JSON.parse(c);
+    if(Array.isArray(v))v.forEach(function(x){parsed.push(x)});else parsed.push(v)}catch(e){}});
   if(!parsed.length)return null;
   // 优先与请求 id 对应的响应（服务端通知可能插在前面），其次带 result/error 的
   for(var i=0;i<parsed.length;i++)
@@ -1520,7 +2314,7 @@ function mcpSaveServer(idx,orig,fields){
     if(ss[i].url===orig.url&&ss[i].name===orig.name){at=i;break}
   if(at<0)return -1;
   Object.keys(fields).forEach(function(k){ss[at][k]=fields[k]});
-  localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));
+  if(!lsSet('apkstudio_mcp',JSON.stringify(ss)))return -2;
   refreshMcpTools();
   return at;
 }
@@ -1529,8 +2323,8 @@ function mcpInitialize(m,opts){
   return mcpRpc(m,'initialize',{protocolVersion:'2024-11-05',capabilities:{},
     clientInfo:{name:'apk-ai-studio',version:APP_VERSION}},'',opts).then(function(r){
     if(r.cancelled)return {ok:false,cancelled:true,error:'已取消'};
-    if(!r.ok||!r.data||r.data.error||!r.data.result)
-      return {ok:false,error:'initialize 失败：'+mcpErrText(r),status:r.status};
+    if(!r.ok||!isObj(r.data)||r.data.error||!isObj(r.data.result))
+      return {ok:false,error:'initialize 失败（结构不合法）：'+mcpErrText(r),status:r.status};
     var sid=r.sessionId||'';
     return mcpNotify(m,sid,opts).then(function(nr){
       var warn='';
@@ -1543,13 +2337,21 @@ function mcpInitialize(m,opts){
         var params=cursor?{cursor:cursor}:{};
         return mcpRpc(m,'tools/list',params,sid,opts).then(function(r2){
           if(r2.cancelled)return {ok:false,cancelled:true,error:'已取消'};
-          if(!r2.ok||!r2.data||r2.data.error||!r2.data.result)
-            return {ok:false,error:'tools/list 失败：'+mcpErrText(r2),status:r2.status,sessionId:sid};
-          (r2.data.result.tools||[]).forEach(function(t){
-            if(t&&t.name&&seenTool[t.name])return; // 分页重复工具去重
-            if(t&&t.name)seenTool[t.name]=true;tools.push(t)});
-          sid=r2.sessionId||sid; // session 轮换回存由调用方保存最终 sid
-          cursor=r2.data.result.nextCursor||'';
+          if(!r2.ok||!isObj(r2.data)||r2.data.error||!isObj(r2.data.result)||
+             !Array.isArray(r2.data.result.tools))
+            return {ok:false,error:'tools/list 失败（结构不合法，tools 不是数组）：'+mcpErrText(r2),status:r2.status,sessionId:sid};
+          var badTools=0;
+          r2.data.result.tools.forEach(function(t){
+            var clean=sanitizeMcpTool(t);
+            if(!clean){badTools++;return}
+            if(seenTool[clean.name])return;
+            seenTool[clean.name]=true;tools.push(clean)});
+          if(badTools)warn=(warn?warn+'；':'')+'tools/list 有 '+badTools+' 个工具结构不合法已丢弃';
+          sid=r2.sessionId||sid;
+          cursor=r2.data.result.nextCursor;
+          if(cursor!==undefined&&cursor!==null&&typeof cursor!=='string'){
+            warn=(warn?warn+'；':'')+'tools/list nextCursor 类型不合法，已停止分页';cursor='';
+          }else cursor=cursor||'';
           if(cursor&&seenCursor[cursor]){
             warn=(warn?warn+'；':'')+'tools/list cursor 重复（'+String(cursor).slice(0,40)+'），已停止分页防死循环';
             cursor='';
@@ -1563,21 +2365,33 @@ function mcpInitialize(m,opts){
     });
   });
 }
+var mcpTestGen=0;
 function testMcp(i){
   var m=mcpServers()[i];if(!m||!B)return;
+  var gen=++mcpTestGen,orig={name:m.name,url:m.url};
   $('mcpOut').style.display='block';$('mcpOut').textContent='连接 '+m.url+' …';
-  mcpInitialize(m).then(function(r){
-    if(!r.ok){
-      mcpSaveServer(i,m,{tools:[],sessionId:''}); // 失败不报已连接，也不留旧工具冒充
-      $('mcpOut').textContent='❌ 未连接：'+r.error;
-      return;
-    }
-    mcpSaveServer(i,m,{tools:r.tools,sessionId:r.sessionId});
-    $('mcpOut').textContent='✅ 已连接，工具 '+r.tools.length+' 个（Agent 可直接调用）'+
-      (r.warn?'\n⚠️ '+r.warn:'')+'：\n'+
-      r.tools.map(function(t){return '- '+t.name+'：'+(t.description||'')+
-        '\n  参数 '+JSON.stringify(t.inputSchema||{}).slice(0,300)}).join('\n');
-  });
+  return guardOnce('testMcp:'+m.url,function(){
+    return mcpInitialize(m).then(function(r){
+      if(gen!==mcpTestGen)return;
+      if(!r.ok){
+        var savedFail=mcpSaveServer(i,orig,{tools:[],sessionId:''});
+        $('mcpOut').textContent='❌ 未连接：'+r.error+
+          (savedFail<0?'（且本地状态保存失败/服务器已删除）':'');
+        renderMcp();return;
+      }
+      var saved=mcpSaveServer(i,orig,{tools:r.tools,sessionId:r.sessionId});
+      if(saved<0){
+        $('mcpOut').textContent='⚠️ 已连接并拉到工具 '+r.tools.length+
+          ' 个，但保存失败（服务器可能已被删除/存储不可用），Agent 不会使用这批工具';
+        renderMcp();return;
+      }
+      renderMcp();
+      $('mcpOut').textContent='✅ 已连接，工具 '+r.tools.length+' 个（Agent 可直接调用）'+
+        (r.warn?'\n⚠️ '+r.warn:'')+'：\n'+
+        r.tools.map(function(t){return '- '+t.name+'：'+(t.description||'')+
+          '\n  参数 '+JSON.stringify(t.inputSchema||{}).slice(0,300)}).join('\n');
+    });
+  },'测试 MCP');
 }
 function mcpHash(str){var h=5381;for(var i=0;i<str.length;i++)h=((h<<5)+h+str.charCodeAt(i))>>>0;
   return h.toString(36)}
@@ -1594,8 +2408,8 @@ function refreshMcpTools(){
   mcpTools={};var used={};
   mcpServers().forEach(function(m,si){
     if(!m||typeof m!=='object')return;
-    (Array.isArray(m.tools)?m.tools:[]).forEach(function(t){
-      if(!t||!t.name)return; // 工具表含 null/缺 name 时跳过，不让整页脚本抛错卡死
+    (Array.isArray(m.tools)?m.tools:[]).forEach(function(t0){
+      var t=sanitizeMcpTool(t0);if(!t)return;
       var key=mcpToolKey(si,t.name,used);
       mcpTools[key]={server:m,serverIndex:si,tool:t};
     });
@@ -1624,7 +2438,7 @@ function callMcpToolInner(fullName,args,run){
   var ss=mcpServers(),m=ss[entry.serverIndex];
   if(!m||m.url!==entry.server.url)m=entry.server;
   var opts={agent:!!(run||agentRun),run:run||agentRun||null},toolName=entry.tool.name,serverIndex=entry.serverIndex;
-  function doCall(sessionId,retried){
+  function doCall(sessionId,retried,retry429){
     return mcpRpc(m,'tools/call',{name:toolName,arguments:args||{}},sessionId,opts)
     .then(function(r){
       if(r.cancelled)return 'ERROR: MCP 调用已取消';
@@ -1639,14 +2453,24 @@ function callMcpToolInner(fullName,args,run){
             return init.warn?txt+'\n⚠️ '+init.warn:txt}); // 同一原始工具名重试
         });
       }
+      // 429=未受理可安全重试（5xx/断网可能已执行有副作用，不自动重发防重复）
+      if(r.status===429&&(retry429||0)<2)
+        return new Promise(function(res){setTimeout(function(){
+          res(doCall(sessionId,retried,(retry429||0)+1))},2000*((retry429||0)+1))});
       if(r.timedOut)return 'ERROR: MCP 调用超时（已取消并确认），可重试或换工具';
       if(r.data&&r.data.error)return 'ERROR: MCP 调用失败：'+mcpErrText(r);
       if(!r.ok)return 'ERROR: MCP 调用失败 HTTP '+r.status+' '+String(r.body||'').slice(0,1000);
-      if(r.data&&r.data.result){
+      if(r.data&&isObj(r.data.result)){
+        if(r.data.result.content!==undefined&&!Array.isArray(r.data.result.content))
+          return 'ERROR: MCP 调用结果结构不合法（content 不是数组）';
         var content=r.data.result.content||[];
-        var text=content.map(function(c){return c.text!==undefined?c.text:JSON.stringify(c)}).join('\n')
-          ||JSON.stringify(r.data.result).slice(0,6000);
-        if(r.data.result.isError)return 'ERROR: MCP 工具报错：'+text;
+        var text=content.map(function(c){
+          if(!isObj(c))return JSON.stringify(c);
+          return typeof c.text==='string'?c.text:JSON.stringify(c)}).join('\n')
+          ||(r.data.result.structuredContent!==undefined?
+              JSON.stringify(r.data.result.structuredContent).slice(0,6000):
+              JSON.stringify(r.data.result).slice(0,6000));
+        if(r.data.result.isError===true)return 'ERROR: MCP 工具报错：'+text;
         return text;
       }
       return 'ERROR: MCP 调用无结果 HTTP '+r.status+' '+String(r.body||'').slice(0,1000);
@@ -1658,7 +2482,7 @@ function callMcpToolInner(fullName,args,run){
 var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'manifest_info',description:'读 Manifest 结构化信息（版本/权限/组件/exported）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'manifest_edit',description:'改 Manifest：versionName任意长度/versionCode/label/加删权限/组件exported。结果带状态档位[状态: verified/unverified/partial/failed]与验证项，不一致报 failed 未落盘',parameters:{type:'object',properties:{versionName:{type:'string'},versionCode:{type:'integer'},versionCodeMajor:{type:'integer',description:'versionCode 高位（major<<32|versionCode）'},label:{type:'string'},addPerms:{type:'array',items:{type:'string'}},removePerms:{type:'array',items:{type:'string'}},exported:{type:'object'}},required:[]}}},
- {type:'function',function:{name:'dex_replace_string',description:'Dex 字符串整串精确匹配（非子串）等长替换并修复 checksum/SHA-1，替换后完整 validate：old 须与 dex 字符串池整条完全一致。原 dex 已无效且替换后仍无效报 failed 不落盘',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'},force:{type:'boolean',description:'标识符字符串强制替换（先看引用警告，合法性仍校验）'}},required:['old','new']}}},
+ {type:'function',function:{name:'dex_replace_string',description:'Dex 字符串整串精确匹配（非子串）等长替换并修复 checksum/SHA-1，替换后结构/引用索引 validate（不查指令内引用与注解语义）：old 须与 dex 字符串池整条完全一致。原 dex 已无效且替换后仍无效报 failed 不落盘',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'},force:{type:'boolean',description:'标识符字符串强制替换（先看引用警告，合法性仍校验）'}},required:['old','new']}}},
  {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串（子串搜索，结果含 total 总数与截断标记）',parameters:{type:'object',properties:{keyword:{type:'string'}}}}},
  {type:'function',function:{name:'arsc_replace_string',description:'arsc 字符串整串精确匹配（非子串）等长替换，落盘后复读确认：old 须与全局池整条完全一致',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
  {type:'function',function:{name:'read_hex',description:'读文件十六进制段（只读，offset 字节，length 默认1024上限2048，结果尾部给总字节与本段范围，可翻页）',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer'},length:{type:'integer'}},required:['path']}}},
@@ -1698,30 +2522,129 @@ function agentToolsAll(){
   });
   return tools;
 }
+function schemaTypeName(v){
+  if(v===null)return 'null';if(Array.isArray(v))return 'array';return typeof v}
+function validateAgainstSchema(schema,args,label){
+  if(!isObj(schema))return '';
+  if(!isObj(args))return label+' 参数须为对象';
+  var props=isObj(schema.properties)?schema.properties:{};
+  var required=Array.isArray(schema.required)?schema.required:[];
+  for(var i=0;i<required.length;i++){
+    if(args[required[i]]===undefined)
+      return label+' 缺必填参数 '+required[i]+'，已拒绝未执行（不会用 null/空值覆盖）';
+  }
+  var keys=Object.keys(args);
+  for(var j=0;j<keys.length;j++){
+    var k=keys[j],v=args[k],spec=props[k];
+    if(!spec){
+      if(schema.additionalProperties===false||label.indexOf('MCP')!==0)
+        return label+' 含未知参数 '+k+'，已拒绝未执行';
+      continue;
+    }
+    if(!isObj(spec))continue;
+    if(Array.isArray(spec.enum)&&spec.enum.indexOf(v)<0)
+      return label+' 参数 '+k+' 须为 '+spec.enum.join('/')+'，收到 '+JSON.stringify(v);
+    var t=spec.type;
+    if(t==='boolean'&&typeof v!=='boolean')
+      return label+' 参数 '+k+' 须为布尔 true/false，收到 '+schemaTypeName(v)+' '+
+        JSON.stringify(v)+'，已拒绝未执行（字符串 "false" 不会当 true）';
+    if(t==='string'&&typeof v!=='string')
+      return label+' 参数 '+k+' 须为字符串，收到 '+schemaTypeName(v);
+    if(t==='integer'&&!Number.isInteger(v))
+      return label+' 参数 '+k+' 须为整数，收到 '+schemaTypeName(v)+' '+JSON.stringify(v);
+    if(t==='number'&&(typeof v!=='number'||!Number.isFinite(v)))
+      return label+' 参数 '+k+' 须为数字，收到 '+schemaTypeName(v);
+    if(t==='array'){
+      if(!Array.isArray(v))return label+' 参数 '+k+' 须为数组，收到 '+schemaTypeName(v);
+      if(isObj(spec.items)&&spec.items.type==='string'&&
+         v.some(function(x){return typeof x!=='string'}))
+        return label+' 参数 '+k+' 须为字符串数组';
+    }
+    if(t==='object'&&!isObj(v))
+      return label+' 参数 '+k+' 须为对象，收到 '+schemaTypeName(v);
+  }
+  return '';
+}
+function validateToolArgs(name,args){
+  if(!isObj(args))return '工具 '+name+' 参数须为对象，已拒绝未执行';
+  if(name.indexOf('mcp__')===0){
+    var entry=(typeof mcpTools!=='undefined')?mcpTools[name]:null;
+    if(!entry)return ''; // 不存在由 callMcpTool 报错
+    return validateAgainstSchema(entry.tool.inputSchema,args,'MCP 工具 '+entry.tool.name);
+  }
+  var tool=null;
+  (typeof AGENT_TOOLS_V26!=='undefined'?AGENT_TOOLS_V26:[]).forEach(function(t){
+    if(t.function&&t.function.name===name)tool=t});
+  if(!tool)return '';
+  var err=validateAgainstSchema(tool.function.parameters,args,'工具 '+name);
+  if(err)return err;
+  var nonEmpty={path:1,from:1,to:1,cmd:1,keyword:1,old:1,pkg:1};
+  if(name==='arsc_strings')delete nonEmpty.keyword;
+  for(var k in nonEmpty)
+    if(args[k]!==undefined&&typeof args[k]==='string'&&!args[k].trim())
+      return '工具 '+name+' 参数 '+k+' 不能为空';
+  if(name==='dex_search'&&args.mode!==undefined&&
+     ['strings','classes','methods','all'].indexOf(args.mode)<0)
+    return '工具 dex_search 参数 mode 须为 strings/classes/methods';
+  if(name==='run_command'&&args.timeout_sec!==undefined&&
+     (args.timeout_sec<1||args.timeout_sec>3600))
+    return '工具 run_command 参数 timeout_sec 须为 1..3600';
+  if(name==='manifest_edit'&&args.exported!==undefined){
+    for(var c in args.exported)
+      if(typeof args.exported[c]!=='boolean')
+        return '工具 manifest_edit 参数 exported.'+c+' 须为布尔 true/false，收到 '+
+          JSON.stringify(args.exported[c])+'，已拒绝未执行';
+  }
+  if(name==='todo_write'&&args.items.length>100)
+    return '工具 todo_write 参数 items 最多 100 项';
+  return '';
+}
+var CONFIRM_TOOLS={write_file:1,run_command:1,delete_file:1,copy_file:1,move_file:1,
+  pack_apk:1,manifest_edit:1,dex_replace_string:1,arsc_replace_string:1,
+  install_apk:1,merge_splits:1,force_stop:1};
+function confirmToolIfNeeded(name,args){
+  if(!confirmExecOn())return true;
+  if(name.indexOf('mcp__')!==0&&!CONFIRM_TOOLS[name])return true;
+  return confirm('AI 要执行 '+name+'：'+JSON.stringify(args).slice(0,500)+
+    '\n（这是参数预览，不是 diff）\n确定执行？');
+}
 function runToolAsync(name,args,run){
   return new Promise(function(resolve){
     try{
       name=String(name||'');
-      if(!args||typeof args!=='object'||Array.isArray(args))args={};
+      if(!isObj(args)){resolve('ERROR: 工具 '+name+' 参数须为对象，已拒绝未执行');return}
+      var verr=validateToolArgs(name,args);
+      if(verr){resolve('ERROR: '+verr);return}
+      if(!confirmToolIfNeeded(name,args)){resolve('用户拒绝');return}
       if(name.indexOf('mcp__')===0){
         // MCP 拒绝/抛错走 ERROR 回传，Promise 必须 settle（旧版无 catch 会挂死 Agent）
         Promise.resolve().then(function(){return callMcpTool(name,args,run)})
           .then(resolve,function(e){resolve('ERROR: MCP 调用失败：'+((e&&e.message)||e))});
         return}
-      if(name==='todo_write'){$('todoList').innerHTML=(args.items||[]).map(function(x){return '<div class="queue-item">☐ '+esc(x)+'</div>'}).join('');resolve('清单已更新');return}
-      if(name==='analyze'){resolve(report&&reportForWs===wsPath?trunc(JSON.stringify(report),6000):'ERROR: 当前工作区暂无报告（未打开或报告未生成完），不要用旧报告');return}
-      if(confirmExecOn()&&['write_file','run_command','delete_file','pack_apk','manifest_edit','dex_replace_string','arsc_replace_string','install_apk'].indexOf(name)>=0){
-        if(!confirm('AI 要执行 '+name+'：'+JSON.stringify(args).slice(0,500)+'\n确定执行？')){resolve('用户拒绝');return}
-      }
+      if(name==='todo_write'){$('todoList').innerHTML=args.items.slice(0,50).map(function(x){return '<div class="queue-item">☐ '+esc(x)+'</div>'}).join('')+(args.items.length>50?'<div class="queue-item">…共 '+args.items.length+' 项，只显示前 50</div>':'');resolve('清单已更新');return}
+      if(name==='analyze'){resolve(report&&reportForWs===wsPath?(reportRestored?'⚠️ 这是恢复的旧报告，可能已过期\n':'')+trunc(JSON.stringify(report),6000):'ERROR: 当前工作区暂无报告（未打开或报告未生成完），不要用旧报告');return}
       var call=null;
-      if(name==='list_dir')call=bridgeCall('listDir',[args.path||wsPath],run);
+      if(name==='list_dir')call=bridgeCall('listDir',[args.path||wsPath],run)
+        .then(function(r){
+          if(String(r).indexOf('ERROR')===0)return r;
+          try{var arr=JSON.parse(r);
+            if(!Array.isArray(arr))return 'ERROR: list_dir 结果结构不合法';
+            var lines=arr.filter(function(f){return isObj(f)}).map(function(f){
+              return (f.dir?'[dir] ':'')+strOr(f.path||f.name)+(f.dir?'':' '+fmtSize(+f.size||0))+
+                (f.modified?' [已改]':'')});
+            return lines.slice(0,500).join('\n')+
+              (lines.length>500?'\n…（共 '+lines.length+' 项，只显示前 500，已截断）':'')||'（空目录）';
+          }catch(e){return String(r)}});
       else if(name==='read_file'){
         var rfOff=args.offset===undefined?0:args.offset;
         if(!Number.isInteger(rfOff)||rfOff<0){resolve('ERROR: read_file offset 须为非负整数');return}
         var rfLen=Math.max(1,Math.min(args.length||4000,4000));
         call=bridgeCall('readFileRange',[args.path,rfOff,rfLen],run)
-        .then(function(r){if(r.indexOf('ERROR')===0)return r;var d;try{d=JSON.parse(r)}catch(e){return r}
-          var actual=(d.offset===undefined?rfOff:d.offset);
+        .then(function(r){if(String(r).indexOf('ERROR')===0)return r;
+          var d;try{d=JSON.parse(r)}catch(e){return 'ERROR: read_file 结果解析失败'}
+          var bad=validRange(d,d.offset===undefined?rfOff:+d.offset);
+          if(bad)return 'ERROR: 工具错误：read_file '+bad;
+          var actual=(d.offset===undefined?rfOff:+d.offset);
           return '[read_file 本段实际起始字节 offset='+actual+
             (actual!==rfOff?'（请求 '+rfOff+'，UTF-8 边界对齐后移）':'')+
             '，到字节 '+d.next+'，共 '+d.total+' 字节]\n'+d.content+
@@ -1730,20 +2653,46 @@ function runToolAsync(name,args,run){
       else if(name==='search_workspace'){
         if(args.regex){var badRe=dangerousRegex(args.keyword||'');
           if(badRe){resolve('ERROR: '+badRe);return}}
-        call=bridgeCall('searchWorkspaceEx',[wsPath,args.keyword,!!args.regex,args.exts||''],run);
+        call=bridgeCall('searchWorkspaceEx',[wsPath,args.keyword,args.regex===true,args.exts||''],run)
+          .then(function(r){
+            if(String(r).indexOf('ERROR')===0)return r;
+            try{var d=JSON.parse(r);
+              if(!isObj(d)||!Array.isArray(d.hits))return 'ERROR: search_workspace 结果结构不合法';
+              var hits=d.hits.filter(function(h){return typeof h==='string'});
+              return '共 '+hits.length+' 条命中'+((d.truncated||hits.length>=200)?
+                '（已截断：达上限 200，可能还有更多）':'')+'\n'+hits.join('\n');
+            }catch(e){return String(r)}});
       }
       else if(name==='dex_search')call=bridgeCall('dexSearch',[wsPath||(current&&current.path),args.keyword,args.mode||'strings'],run)
-        .then(function(r){if(r.indexOf('ERROR')===0)return r;
-          var d;try{d=JSON.parse(r)}catch(e){return r}
-          return dexResultHead(d,args.mode||'strings')+'\n'+(d.hits||[]).join('\n')});
+        .then(function(r){if(String(r).indexOf('ERROR')===0)return r;
+          var d;try{d=JSON.parse(r)}catch(e){return 'ERROR: dex_search 结果解析失败'}
+          if(!isObj(d)||!Array.isArray(d.hits))return 'ERROR: dex_search 结果结构不合法';
+          d.hits=d.hits.filter(function(h){return typeof h==='string'});
+          return dexResultHead(d,args.mode||'strings')+'\n'+d.hits.join('\n')});
       else if(name==='write_file')call=bridgeCall('readFile',[args.path],run).then(function(old){
         if(run&&run.stopped)return 'ERROR: 已取消';
+        var oldStr=String(old==null?'':old);
+        var oldErr=oldStr.indexOf('ERROR')===0?oldStr:'';
+        // 读不到旧文件（不存在/二进制/过大）时 diff 无从比对：明示不可比，
+        // 不把新内容整表当新增行冒充 diff
         return bridgeCall('writeFile',[args.path,args.content],run).then(function(r){
-          if(r==='OK')showDiff(args.path,String(old).indexOf('ERROR')===0?'':old,args.content);
+          if(r==='OK'){
+            if(oldErr)chatSink.html='<details class="diff"><summary>📝 '+esc(args.path)+
+              '（已写入；旧内容不可读，diff 不可比：'+esc(oldErr.slice(0,120))+'）</summary></details>';
+            else showDiff(args.path,oldStr,args.content);
+            if(editPath===args.path)markEditorStale('Agent 已写入当前打开文件');
+            renderFiles();
+          }
           return r})});
-      else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,!!args.root,args.timeout_sec||toolTimeoutSec()],run);
-      else if(name==='grab_logcat')call=bridgeCall('logcat',[current?current.pkg:'',2000],run)
-        .then(function(r){return crashExtract(r,current?current.pkg:'')});
+      else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run);
+      else if(name==='grab_logcat'){
+        var logPkg=knownPkg();
+        call=bridgeCall('logcat',[logPkg,2000],run)
+          .then(function(r){
+            if(String(r).indexOf('ERROR')===0)return r;
+            return (logPkg?'':'⚠️ 当前包名未知，以下为未按包名过滤的日志，不要当目标应用日志\n')+
+              crashExtract(r,logPkg)});
+      }
       else if(name==='pack_apk'){
         if(!wsPath){resolve('ERROR: 未选择分析应用/工作区');return}
         if(args.new_version_code!==undefined&&args.new_version_code!==0&&
@@ -1756,14 +2705,24 @@ function runToolAsync(name,args,run){
             var pr=parseResult(r);
             var m=pr.message.match(/产物路径: (.+)/);
             var text=formatResult(pr);
-            if(m&&pr.status!=='failed'){lastPackPath=m[1].trim();
+            var packPath=m?m[1].trim():'';
+            if(packPath&&/\.apk$/i.test(packPath)&&packPath.indexOf('…')<0&&pr.status!=='failed'){
+              lastPackPath=packPath;
               $('packResult').textContent=text;$('packActions').style.display='flex';
               text+='\n（打包卡片上有 安装/安装并启动/分享 按钮）';}
             return text;});
       }
-      else if(name==='copy_file')call=bridgeCall('fileOp',['copy',args.from,args.to],run);
-      else if(name==='move_file')call=bridgeCall('fileOp',['move',args.from,args.to],run);
-      else if(name==='delete_file')call=bridgeCall('fileOp',['delete',args.path,''],run);
+      else if(name==='copy_file')call=bridgeCall('fileOp',['copy',args.from,args.to],run)
+        .then(function(r){if(String(r).indexOf('OK')===0){renderFiles();
+          if(editPath===args.to)markEditorStale('Agent 已覆盖当前打开文件')}return r});
+      else if(name==='move_file')call=bridgeCall('fileOp',['move',args.from,args.to],run)
+        .then(function(r){if(String(r).indexOf('OK')===0){renderFiles();
+          if(editPath===args.from||editPath.indexOf(args.from+'/')===0)
+            markEditorStale('Agent 已移动当前打开文件到 '+args.to)}return r});
+      else if(name==='delete_file')call=bridgeCall('fileOp',['delete',args.path,''],run)
+        .then(function(r){if(String(r).indexOf('OK')===0){renderFiles();
+          if(editPath===args.path||editPath.indexOf(args.path+'/')===0)
+            markEditorStale('Agent 已删除当前打开文件')}return r});
       else if(name==='manifest_info')call=bridgeCall('manifestInfo',[wsPath],run)
         .then(function(r){var w=manifestWarningsOf(r);
           return (w.length?'⚠️ '+w.join('\n⚠️ ')+'\n':'')+r});
@@ -1773,13 +2732,15 @@ function runToolAsync(name,args,run){
         call=bridgeCall('manifestEdit',[wsPath,JSON.stringify(args)],run)
           .then(function(r){return formatManifestResult(r)});
       }
-      else if(name==='dex_replace_string')call=bridgeCall(args.force?'dexReplaceForce':'dexReplace',[wsPath,args.old,args.new],run).then(function(r){return formatResult(r)});
+      else if(name==='dex_replace_string')call=bridgeCall(args.force===true?'dexReplaceForce':'dexReplace',[wsPath,args.old,args.new],run).then(function(r){return formatResult(r)});
       else if(name==='arsc_strings')call=bridgeCall('arscStrings',[wsPath,args.keyword||'',300],run)
-        .then(function(r){if(r.indexOf('ERROR')===0)return r;
-          var d;try{d=JSON.parse(r)}catch(e){return r}
+        .then(function(r){if(String(r).indexOf('ERROR')===0)return r;
+          var d;try{d=JSON.parse(r)}catch(e){return 'ERROR: arsc_strings 结果解析失败'}
+          if(!isObj(d)||!Array.isArray(d.hits))return 'ERROR: arsc_strings 结果结构不合法';
+          var hits=d.hits.filter(function(h){return typeof h==='string'});
           var total=(d.total===undefined?'未知（后端未返回）':d.total);
-          return 'arsc 共 '+total+' 条，显示 '+(d.hits||[]).length+' 条'+
-            (d.truncated?'（已截断）':'')+'\n'+(d.hits||[]).join('\n')});
+          return 'arsc 共 '+total+' 条，显示 '+hits.length+' 条'+
+            (d.truncated?'（已截断）':'')+'\n'+hits.join('\n')});
       else if(name==='arsc_replace_string')call=bridgeCall('arscReplace',[wsPath,args.old,args.new],run).then(function(r){return formatResult(r)});
       else if(name==='read_hex'){
         var hxOff=args.offset===undefined?0:args.offset;
@@ -1790,7 +2751,7 @@ function runToolAsync(name,args,run){
             var fi=r.lastIndexOf('\n[共');
             return r.slice(0,5500)+'\n…(hex 段过长已截断显示，用 offset 翻页)'+(fi>=0?r.slice(fi):'')});
       }
-      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||(current?current.pkg:''),!!args.uninstall_first],run).then(function(r){return formatResult(r)});
+      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true],run).then(function(r){return formatResult(r)});
       else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg],run).then(function(r){return formatResult(r)});
       else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,''],run);
       else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath],run);
