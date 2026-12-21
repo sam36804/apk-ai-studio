@@ -1643,6 +1643,13 @@ test('v310', 'MIUI风默认浅色：无存储主题时body带light不带dark', a
   assert(!ctx.sandbox.document.body.classList.contains('dark'),'默认误带dark');
 });
 
+test('v311', '底栏五等分与输入按钮不撑圆', async () => {
+  const fs=require('fs');const css=fs.readFileSync('app/web/style.css','utf8');
+  assert(/grid-template-columns:repeat\(5,minmax\(0,1fr\)\)/.test(css),'底栏非五等分');
+  assert(/nav button\{min-width:0/.test(css),'底栏按钮未允许收缩');
+  assert(/#composer button\{[^}]*white-space:nowrap/.test(css),'输入按钮会换行撑圆');
+  assert(/nav\{[^}]*background:var\(--panel\)/.test(css),'底栏非不透明');
+});
 
 (async () => {
   console.log('目标: ' + htmlPath);
