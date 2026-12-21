@@ -115,10 +115,39 @@ public class Axml {
         public Map<String, Boolean> exported;
     }
 
-    /** editWithReport 的结果：新字节 + 警告（如权限已存在未重复添加、versionCodeMajor 保留）。 */
+    /**
+     * editWithReport 的结果：新字节 + 警告（如权限已存在未重复添加、
+     * versionCodeMajor 保留、ns/resmap 已补、启动器 label 一并改）。
+     * data/warnings 永不为 null（无变更时 data 为重建字节、warnings 可能为空）。
+     * 调用方应优先用 editWithReport 并把 warnings 明示给用户，不要用 edit() 吞掉。
+     */
     public static class EditResult {
         public byte[] data;
         public List<String> warnings = new ArrayList<String>();
+        /** 输出字节与输入是否不同（string pool 重建本身也可能造成字节差异）。 */
+        public boolean changed;
+    }
+
+    /** 校验 versionCodeMajor 取值（桥层传 long 时先过这里）：必须 0..Integer.MAX_VALUE。 */
+    public static int checkVersionCodeMajor(long v) {
+        if (v < 0) throw new IllegalArgumentException("versionCodeMajor 不能为负: " + v);
+        if (v > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("versionCodeMajor 超出 int 范围: " + v);
+        }
+        return (int) v;
+    }
+
+    /**
+     * 有效 versionCode（long）：major&lt;&lt;32 | (versionCode &amp; 0xffffffff)；
+     * versionCode 与 versionCodeMajor 都未声明时返回 -1。未声明的 major 按 0 算，
+     * 未声明的 versionCode 按 0 算（只要 major 已声明）。
+     */
+    public static long effectiveVersionCode(Info info) {
+        if (info == null) throw new IllegalArgumentException("info is null");
+        if (info.versionCode < 0 && info.versionCodeMajor < 0) return -1;
+        long major = info.versionCodeMajor < 0 ? 0 : info.versionCodeMajor;
+        long minor = info.versionCode < 0 ? 0 : (info.versionCode & 0xffffffffL);
+        return (major << 32) | minor;
     }
 
     /** 校验 versionCode 取值（桥层传 long 时先过这里）：必须 1..Integer.MAX_VALUE。 */
@@ -289,9 +318,8 @@ public class Axml {
             throw new IllegalArgumentException("label 不能为空");
         }
         if (edit.versionCode != null) checkVersionCode(edit.versionCode.longValue());
-        if (edit.versionCodeMajor != null && edit.versionCodeMajor.intValue() < 0) {
-            throw new IllegalArgumentException("versionCodeMajor 不能为负: "
-                    + edit.versionCodeMajor);
+        if (edit.versionCodeMajor != null) {
+            checkVersionCodeMajor(edit.versionCodeMajor.longValue());
         }
         List<String> addPerms = cleanPermList(edit.addPerms, "addPerms");
         List<String> removePerms = cleanPermList(edit.removePerms, "removePerms");
@@ -315,6 +343,9 @@ public class Axml {
         if (mayAddAndroidAttr) ed.ensureAndroidNamespaceChunk();
 
         for (String perm : removePerms) {
+            if (addPerms.contains(perm)) {
+                ed.warnings.add("权限同时出现在 addPerms 与 removePerms，按先删后加处理: " + perm);
+            }
             if (!ed.removePermission(perm)) {
                 ed.warnings.add("权限不存在，未删除: " + perm);
             }
@@ -346,19 +377,18 @@ public class Axml {
             if (ci < 0) throw new IllegalArgumentException("no <manifest> element");
             ed.setIntAttr(ci, "versionCodeMajor", RES_VERSION_CODE_MAJOR,
                     edit.versionCodeMajor.intValue());
+            if (edit.versionCode == null && info.versionCode < 0) {
+                ed.warnings.add("已设置 versionCodeMajor=" + edit.versionCodeMajor
+                        + "，但清单未声明 versionCode，有效 versionCode = major<<32");
+            }
         }
         if (edit.label != null) {
             int ci = ed.findElement("application");
             if (ci < 0) throw new IllegalArgumentException("no <application> element for label");
             ed.setStringAttr(ci, "label", RES_LABEL, edit.label);
-            // 启动器组件自带 label 时一并改，否则桌面显示的还是旧名
-            for (int li : ed.findLauncherComponents()) {
-                if (ed.findAttrIn(ed.chunks.get(li), "label") >= 0) {
-                    ed.setStringAttr(li, "label", RES_LABEL, edit.label);
-                    ed.warnings.add("启动器组件 label 一并改为新应用名: "
-                            + ed.attrStringOf(ed.chunks.get(li), "name"));
-                }
-            }
+            // 启动器组件自带 label 时一并改；alias 无 label 时桌面显示的是
+            // targetActivity 的 label，须改 target，否则桌面还是旧名。
+            ed.changeLauncherLabels(edit.label, info.pkg);
         }
         if (edit.exported != null) {
             for (Map.Entry<String, Boolean> e : edit.exported.entrySet()) {
@@ -383,7 +413,8 @@ public class Axml {
         }
         EditResult r = new EditResult();
         r.data = ed.build();
-        r.warnings = ed.warnings;
+        r.warnings = new ArrayList<String>(ed.warnings);
+        r.changed = !java.util.Arrays.equals(data, r.data);
         return r;
     }
 
@@ -465,14 +496,19 @@ public class Axml {
          * 取得带 resource id 的属性名字符串索引：map 里已有该 id 且字符串吻合则复用；
          * 否则用（或追加）名字字符串并在该索引处写入 id。
          * 不覆盖已有自定义 id：名字字符串已被占用为别的 id 时追加一条同名新串单独挂 id，
-         * 原条目原样保留。原文件无 resource map 时新建 map 只写需要的这一条，
-         * 其余填 0，不把无关同名字符串"激活"成 android 属性。
+         * 原条目原样保留。名字字符串被共用（同时作元素名/属性值/其它命名空间属性名等）
+         * 且原 id=0 时也不把 id 挂到共用条目上（会误挂到那些共用处），而是追加同名新串
+         * 挂 id，并把已有的 android/无命名空间同名属性改指向新串。
+         * 原文件无 resource map 时新建 map：除需要的这一条外，把已在清单中作为
+         * android 属性名使用的已知属性一并填 id，避免新 map 把原有属性"洗成"0；
+         * 未作为属性名使用的同名字符串不激活。
          */
         int ensureAttrName(String name, int resId) {
             if (resmap == null) {
                 resmap = new ArrayList<Integer>();
                 for (int i = 0; i < strings.size(); i++) resmap.add(0);
                 resmapDirty = true;
+                populateResmapFromExistingAttrs();
             }
             for (int i = 0; i < resmap.size() && i < strings.size(); i++) {
                 if (resmap.get(i).intValue() == resId && name.equals(strings.get(i))) return i;
@@ -484,6 +520,10 @@ public class Axml {
                 int curId = idx < resmap.size() ? resmap.get(idx).intValue() : 0;
                 if (curId != 0 && curId != resId) {
                     idx = appendString(name); // 不覆盖自定义 id，另起一条
+                } else if (curId == 0 && isSharedString(idx, name)) {
+                    int oldIdx = idx;
+                    idx = appendString(name); // 共用串不误挂 id，另起一条
+                    retargetAttrName(oldIdx, idx, name);
                 }
             } else {
                 idx = intern(name);
@@ -494,6 +534,89 @@ public class Axml {
                 resmapDirty = true;
             }
             return idx;
+        }
+
+        /** 新建 resmap 时，按清单中已有的 android/无命名空间属性名填已知 id。 */
+        private void populateResmapFromExistingAttrs() {
+            for (Chunk c : chunks) {
+                if (c.type != CHUNK_START_ELEMENT || c.bytes.length < 36) continue;
+                int count = u16(c.bytes, 28);
+                for (int i = 0; i < count; i++) {
+                    int off = attrOff(c, i);
+                    if (off + 20 > c.bytes.length) break;
+                    int nsIdx = (int) u32(c.bytes, off);
+                    boolean android = nsIdx == NO_INDEX
+                            || (nsIdx >= 0 && nsIdx < strings.size()
+                                    && ANDROID_NS.equals(strings.get(nsIdx)));
+                    if (!android) continue;
+                    int nameIdx = (int) u32(c.bytes, off + 4);
+                    if (nameIdx < 0 || nameIdx >= strings.size()) continue;
+                    int known = knownAttrId(strings.get(nameIdx));
+                    if (known == 0) continue;
+                    while (resmap.size() <= nameIdx) resmap.add(0);
+                    if (resmap.get(nameIdx).intValue() == 0) {
+                        resmap.set(nameIdx, known);
+                    }
+                }
+            }
+        }
+
+        /**
+         * 字符串 idx 是否被"android 属性名"以外的用途共用：元素名、命名空间
+         * prefix/uri、属性值（raw 或 typed string）、其它命名空间的同名属性、
+         * CDATA 文本。任一命中即共用，id 不能挂到这条上。
+         */
+        private boolean isSharedString(int idx, String name) {
+            for (Chunk c : chunks) {
+                if (c.type == CHUNK_START_ELEMENT && c.bytes.length >= 36) {
+                    if ((int) u32(c.bytes, 20) == idx) return true; // 元素名
+                    int count = u16(c.bytes, 28);
+                    for (int i = 0; i < count; i++) {
+                        int off = attrOff(c, i);
+                        if (off + 20 > c.bytes.length) break;
+                        int nameIdx = (int) u32(c.bytes, off + 4);
+                        if (nameIdx == idx) {
+                            int nsIdx = (int) u32(c.bytes, off);
+                            boolean intended = nsIdx == NO_INDEX
+                                    || (nsIdx >= 0 && nsIdx < strings.size()
+                                            && ANDROID_NS.equals(strings.get(nsIdx)));
+                            if (!intended) return true; // 其它命名空间同名属性
+                        }
+                        if ((int) u32(c.bytes, off + 8) == idx) return true; // rawValue
+                        int dt = c.bytes[off + 15] & 0xff;
+                        if (dt == TYPE_STRING && (int) u32(c.bytes, off + 16) == idx) {
+                            return true; // typed string 值
+                        }
+                    }
+                } else if (c.type == CHUNK_END_ELEMENT && c.bytes.length >= 24) {
+                    if ((int) u32(c.bytes, 20) == idx) return true;
+                } else if ((c.type == CHUNK_START_NAMESPACE
+                        || c.type == CHUNK_END_NAMESPACE) && c.bytes.length >= 24) {
+                    if ((int) u32(c.bytes, 16) == idx
+                            || (int) u32(c.bytes, 20) == idx) return true;
+                } else if (c.type == 0x0104 && c.bytes.length >= 20) { // CDATA
+                    if ((int) u32(c.bytes, 16) == idx) return true;
+                }
+            }
+            return false;
+        }
+
+        /** 把已有的 android/无命名空间同名属性从 oldIdx 改指向 newIdx（共用串拆分时）。 */
+        private void retargetAttrName(int oldIdx, int newIdx, String name) {
+            for (Chunk c : chunks) {
+                if (c.type != CHUNK_START_ELEMENT || c.bytes.length < 36) continue;
+                int count = u16(c.bytes, 28);
+                for (int i = 0; i < count; i++) {
+                    int off = attrOff(c, i);
+                    if (off + 20 > c.bytes.length) break;
+                    if ((int) u32(c.bytes, off + 4) != oldIdx) continue;
+                    int nsIdx = (int) u32(c.bytes, off);
+                    boolean intended = nsIdx == NO_INDEX
+                            || (nsIdx >= 0 && nsIdx < strings.size()
+                                    && ANDROID_NS.equals(strings.get(nsIdx)));
+                    if (intended) put32(c.bytes, off + 4, newIdx);
+                }
+            }
         }
 
         /**
@@ -600,6 +723,39 @@ public class Axml {
             return out;
         }
 
+        /**
+         * 改应用名时同步启动器显示名：启动器 activity/alias 自带 label 就改它；
+         * alias 无 label 时桌面显示 targetActivity 的 label，改 target 的 label；
+         * 两者都无 label 时靠继承 application，不新增属性。
+         */
+        void changeLauncherLabels(String label, String pkg) {
+            for (int li : findLauncherComponents()) {
+                Chunk c = chunks.get(li);
+                if (findAttrIn(c, "label") >= 0) {
+                    setStringAttr(li, "label", RES_LABEL, label);
+                    warnings.add("启动器组件 label 一并改为新应用名: "
+                            + attrStringOf(chunks.get(li), "name"));
+                } else if ("activity-alias".equals(elemName(c))) {
+                    String target = attrStringOf(c, "targetActivity");
+                    if (target == null) continue;
+                    for (int i = 0; i < chunks.size(); i++) {
+                        Chunk t = chunks.get(i);
+                        if (t.type != CHUNK_START_ELEMENT
+                                || !"activity".equals(elemName(t))) continue;
+                        String n = attrStringOf(t, "name");
+                        if (n == null || !nameMatches(n, target, pkg)) continue;
+                        if (findAttrIn(t, "label") >= 0) {
+                            setStringAttr(i, "label", RES_LABEL, label);
+                            warnings.add("启动器 alias " + attrStringOf(c, "name")
+                                    + " 无 label，已改其 targetActivity " + n
+                                    + " 的 label 为新应用名");
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         String elemName(Chunk c) {
             int idx = (int) u32(c.bytes, 20);
             return idx >= 0 && idx < strings.size() ? strings.get(idx) : null;
@@ -666,11 +822,66 @@ public class Axml {
             return null;
         }
 
+        /**
+         * 找可修改的 android 属性：android 命名空间同名属性，或 ns=-1 且
+         * resmap id 为 0/正好是目标 id 的同名属性（可修复，见 repairAttrIdentity）。
+         * ns=-1 但 resmap 挂着别的 id 的同名属性不是这个 android 属性，不命中。
+         */
+        int findAttrFor(Chunk c, String attrName, int resId) {
+            int count = u16(c.bytes, 28);
+            int fallback = -1;
+            for (int i = 0; i < count; i++) {
+                int off = attrOff(c, i);
+                if (off + 20 > c.bytes.length) break;
+                int nameIdx = (int) u32(c.bytes, off + 4);
+                if (nameIdx < 0 || nameIdx >= strings.size()) continue;
+                if (!attrName.equals(strings.get(nameIdx))) continue;
+                int nsIdx = (int) u32(c.bytes, off);
+                if (nsIdx >= 0 && nsIdx < strings.size()
+                        && ANDROID_NS.equals(strings.get(nsIdx))) {
+                    return i;
+                }
+                if (nsIdx == NO_INDEX && fallback < 0) {
+                    int curId = resmap != null && nameIdx < resmap.size()
+                            ? resmap.get(nameIdx).intValue() : 0;
+                    if (curId == 0 || curId == resId) fallback = i;
+                }
+            }
+            return fallback;
+        }
+
+        /**
+         * 已有属性 ns=-1 或 resmap id 缺失/不对时补齐 android 命名空间与
+         * resource id，否则只改值是假成功（系统侧识别不了这个 android 属性）。
+         * 命名空间 chunk 由 editWithReport 的 ensureAndroidNamespaceChunk 先行补齐。
+         */
+        void repairAttrIdentity(Chunk c, int ai, String attrName, int resId) {
+            int off = attrOff(c, ai);
+            int nsIdx = (int) u32(c.bytes, off);
+            int nameIdx = (int) u32(c.bytes, off + 4);
+            boolean nsOk = nsIdx >= 0 && nsIdx < strings.size()
+                    && ANDROID_NS.equals(strings.get(nsIdx));
+            int curId = resmap != null && nameIdx >= 0 && nameIdx < resmap.size()
+                    ? resmap.get(nameIdx).intValue() : 0;
+            if (nsOk && curId == resId) {
+                androidNsIdx = nsIdx;
+                return;
+            }
+            int newNameIdx = ensureAttrName(attrName, resId);
+            put32(c.bytes, off, androidNs());
+            put32(c.bytes, off + 4, newNameIdx);
+            warnings.add("属性 android:" + attrName + " 原命名空间/resmap 不完整（ns="
+                    + (nsOk ? "android" : String.valueOf(nsIdx)) + ", resId=0x"
+                    + Integer.toHexString(curId) + "），已补 android 命名空间与 resource id 0x"
+                    + Integer.toHexString(resId));
+        }
+
         void setStringAttr(int chunkIdx, String attrName, int resId, String value) {
             Chunk c = chunks.get(chunkIdx);
             int vIdx = intern(value);
-            int ai = findAttr(c, attrName, strings);
+            int ai = findAttrFor(c, attrName, resId);
             if (ai >= 0) {
+                repairAttrIdentity(c, ai, attrName, resId);
                 int off = attrOff(c, ai);
                 put32(c.bytes, off + 8, vIdx);          // rawValue
                 put16(c.bytes, off + 12, 8);            // typedValue.size
@@ -685,8 +896,9 @@ public class Axml {
 
         void setIntAttr(int chunkIdx, String attrName, int resId, int value) {
             Chunk c = chunks.get(chunkIdx);
-            int ai = findAttr(c, attrName, strings);
+            int ai = findAttrFor(c, attrName, resId);
             if (ai >= 0) {
+                repairAttrIdentity(c, ai, attrName, resId);
                 int off = attrOff(c, ai);
                 put32(c.bytes, off + 8, NO_INDEX);
                 put16(c.bytes, off + 12, 8);
@@ -701,9 +913,10 @@ public class Axml {
 
         void setBoolAttr(int chunkIdx, String attrName, int resId, boolean value) {
             Chunk c = chunks.get(chunkIdx);
-            int ai = findAttr(c, attrName, strings);
+            int ai = findAttrFor(c, attrName, resId);
             int data = value ? -1 : 0;
             if (ai >= 0) {
+                repairAttrIdentity(c, ai, attrName, resId);
                 int off = attrOff(c, ai);
                 put32(c.bytes, off + 8, NO_INDEX);
                 put16(c.bytes, off + 12, 8);
@@ -831,8 +1044,10 @@ public class Axml {
         }
 
         /**
-         * 按 resource id 排序插入新属性（aapt 产物即此序：id 升序、无 id 属性在最后），
-         * 并修正 idIndex/classIndex/styleIndex（1-based，插入点在其之前时 +1）。
+         * 按 resource id 无符号升序插入新属性（aapt 产物即此序：已知 id 升序、
+         * 无 id 属性如 package 在已知 id 之后）。id 必须无符号比较：0x80000000
+         * 以上的 id 有符号比较会变负数排到最前。已有属性本身乱序时取第一个
+         * 更大/无 id 的位置，尽量贴近 aapt 序。并修正 id/class/style 索引。
          */
         byte[] addAttrSorted(Chunk c, int resId, int ns, int nameIdx, int raw,
                              int dataType, int data) {
@@ -840,7 +1055,10 @@ public class Axml {
             int insertIndex = count;
             for (int i = 0; i < count; i++) {
                 int rid = attrResId(c, i);
-                if (rid == 0 || rid > resId) { insertIndex = i; break; }
+                if (rid == 0 || Integer.compareUnsigned(rid, resId) > 0) {
+                    insertIndex = i;
+                    break;
+                }
             }
             return addAttr(c.bytes, insertIndex, ns, nameIdx, raw, dataType, data);
         }
@@ -855,6 +1073,9 @@ public class Axml {
             }
             if (nameIdx >= 0 && nameIdx < strings.size()) {
                 int nsIdx = (int) u32(c.bytes, off);
+                // package 是无命名空间、无 resource id 的属性，排序时按无 id 处理
+                // （在已知 android id 之后，与 aapt 产物一致），不要推断成 android 属性。
+                if (nsIdx == NO_INDEX && "package".equals(strings.get(nameIdx))) return 0;
                 boolean android = nsIdx == NO_INDEX
                         || (nsIdx >= 0 && nsIdx < strings.size()
                                 && ANDROID_NS.equals(strings.get(nsIdx)));
@@ -906,6 +1127,8 @@ public class Axml {
 
     /**
      * 在 start element chunk 的 insertIndex 处插入一个属性，返回新 chunk 字节。
+     * attributeStart 是相对 attrExt 起点（chunk+16）的偏移，正常为 20，
+     * 大于 20 的填充原样保留、属性区按 16+attributeStart 定位；
      * 严格校验 attributeStart/attributeSize/属性区边界，畸形直接抛异常不硬写；
      * 插入点在 id/class/style 属性之前时同步修正其 1-based 索引。
      */
@@ -1013,6 +1236,29 @@ public class Axml {
         if ("maxSdkVersion".equals(name)) return RES_MAX_SDK;
         if ("targetActivity".equals(name)) return RES_TARGET_ACTIVITY;
         if ("versionCodeMajor".equals(name)) return RES_VERSION_CODE_MAJOR;
+        if ("enabled".equals(name)) return 0x0101000e;
+        if ("hasCode".equals(name)) return 0x0101000c;
+        if ("persistent".equals(name)) return 0x0101000d;
+        if ("authorities".equals(name)) return 0x01010018;
+        if ("screenOrientation".equals(name)) return 0x0101001e;
+        if ("configChanges".equals(name)) return 0x0101001f;
+        if ("taskAffinity".equals(name)) return 0x01010012;
+        if ("multiprocess".equals(name)) return 0x01010013;
+        if ("grantUriPermissions".equals(name)) return 0x0101001b;
+        if ("initOrder".equals(name)) return 0x0101001a;
+        if ("syncable".equals(name)) return 0x01010019;
+        if ("readPermission".equals(name)) return 0x01010007;
+        if ("writePermission".equals(name)) return 0x01010008;
+        if ("protectionLevel".equals(name)) return 0x01010009;
+        if ("description".equals(name)) return 0x01010020;
+        if ("backupAgent".equals(name)) return 0x01010024;
+        if ("hardwareAccelerated".equals(name)) return 0x010102d3;
+        if ("largeHeap".equals(name)) return 0x0101035a;
+        if ("usesCleartextTraffic".equals(name)) return 0x010104ec;
+        if ("networkSecurityConfig".equals(name)) return 0x01010527;
+        if ("roundIcon".equals(name)) return 0x0101052c;
+        if ("compileSdkVersion".equals(name)) return 0x01010572;
+        if ("compileSdkVersionCodename".equals(name)) return 0x01010573;
         return 0;
     }
 
@@ -1263,12 +1509,16 @@ public class Axml {
             }
             byte[][] encoded = new byte[count][];
             int[] offsets = new int[count];
-            int pos = 0;
+            long posLong = 0;
             for (int i = 0; i < count; i++) {
                 encoded[i] = encode(newStrings.get(i), useUtf8);
-                offsets[i] = pos;
-                pos += encoded[i].length;
+                if (posLong > Integer.MAX_VALUE - encoded[i].length) {
+                    throw new IllegalArgumentException("string pool too large");
+                }
+                offsets[i] = (int) posLong;
+                posLong += encoded[i].length;
             }
+            int pos = (int) posLong;
             int stylesStart = 0;
             int total = stringsStart + pos;
             if (styleCount > 0) {
@@ -1314,18 +1564,24 @@ public class Axml {
                 return decodeUtf8(b, cur[0], byteLen);
             } else {
                 if (pos + 2 > b.length) throw new IllegalArgumentException("utf16 string out of bounds");
-                int len = u16(b, pos);
+                long len = u16(b, pos);
                 pos += 2;
                 if ((len & 0x8000) != 0) {
                     if (pos + 2 > b.length) throw new IllegalArgumentException("utf16 string out of bounds");
+                    // 畸形长度可达约 2^31：必须用 long 算字节数，int 的 len*2
+                    // 会溢出成负数绕过边界检查，再按 len 预分配 StringBuilder 直接 OOM。
                     len = ((len & 0x7fff) << 16) | u16(b, pos);
                     pos += 2;
                 }
-                if (len < 0 || pos + len * 2 + 2 > b.length) {
+                if (len < 0 || (long) pos + len * 2 + 2 > b.length) {
                     throw new IllegalArgumentException("utf16 string out of bounds len=" + len);
                 }
-                StringBuilder sb = new StringBuilder(len);
-                for (int i = 0; i < len; i++) sb.append((char) u16(b, pos + i * 2));
+                int n = (int) len;
+                if (u16(b, pos + n * 2) != 0) {
+                    throw new IllegalArgumentException("utf16 string not terminated");
+                }
+                StringBuilder sb = new StringBuilder(Math.min(n, 8192));
+                for (int i = 0; i < n; i++) sb.append((char) u16(b, pos + i * 2));
                 return sb.toString();
             }
         }
@@ -1464,14 +1720,17 @@ public class Axml {
         return out.toByteArray();
     }
 
-    /** CESU-8 编码：每个 UTF-16 code unit 独立编码（代理对 = 3+3 字节），池内 UTF-8 用此形式。 */
+    /**
+     * CESU-8 编码：每个 UTF-16 code unit 独立编码（代理对 = 3+3 字节），池内 UTF-8 用此形式。
+     * NUL 必须写 C0 80（与 MUTF-8 一致），写裸 0x00 会被当作字符串终止符截断。
+     */
     static byte[] encodeUtf8Cesu(String s) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (int i = 0; i < s.length(); i++) {
             int cp = s.charAt(i);
-            if (cp < 0x80) {
+            if (cp >= 0x01 && cp < 0x80) {
                 out.write(cp);
-            } else if (cp < 0x800) {
+            } else if (cp < 0x800) { // 含 NUL -> C0 80
                 out.write(0xc0 | (cp >> 6));
                 out.write(0x80 | (cp & 0x3f));
             } else {

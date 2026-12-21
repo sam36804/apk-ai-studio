@@ -49,7 +49,10 @@ import java.util.TreeMap;
  * meta 与 captured 都走临时文件+重命名原子写；begin 先在临时目录写完再整体改名，
  * 中途崩溃不会留下半个快照。校验（#end 计数/哈希、行格式）失败时整快照报错，
  * list 标损坏、clean 跳过不删，绝不按残缺清单回滚或误删。
- * 旧 v1 meta（无 mtime/dir/link/#end）仍可读。
+ * 旧 v1 meta（无 mtime/dir/link/#end）明确拒绝（标损坏、clean 不删），不按残缺清单回滚。
+ * captured.txt 末尾带 #end 计数+SHA256 校验（旧格式无 #end 时做结构校验：缺文件/
+ * 重复记录/未知类型/排除路径一律判损坏）。begin 时清理上次崩溃残留的 .begin-* 临时目录；
+ * clean/cleanLimits 不删损坏快照与 .begin-*，可传 protectId 保护当前 active 快照。
  *
  * 排除范围（begin/changes/capture 一致，顶层）：out/、.snapshots/、_splits/、
  * .orig_hashes、.opened、.git/。符号链接不跟随（只记录链接本身），避免指到工作区外；
@@ -79,10 +82,23 @@ public class Snapshot {
     /** 建快照，返回 id（时间戳，字典序即时间序）。 */
     public static synchronized String begin(File ws, String label) {
         File root = requireWs(ws);
+        String stage = "扫描工作区";
+        try {
         Map<String, Entry> hint = latestHint(root);
         Scan scan = scan(root, hint);
+        stage = "创建快照目录";
         File snapRoot = new File(root, SNAP_DIR);
+        if (lexists(snapRoot) && !snapRoot.isDirectory()) {
+            throw new RuntimeException(".snapshots 不是目录（是文件或链接），无法建快照: "
+                    + snapRoot);
+        }
         mkdirs(snapRoot);
+        // 清理上次崩溃残留的 .begin-*：begin 全程 synchronized，正常完成必改名/删除，
+        // 此刻存在的 .begin-* 只能是崩溃残留。只删目录本身，不跟随符号链接。
+        File[] stale = snapRoot.listFiles();
+        if (stale != null) for (File f : stale) {
+            if (f.getName().startsWith(".begin-")) deleteTree(f);
+        }
         String base = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
                 .format(new Date());
         String id = base;
@@ -91,6 +107,7 @@ public class Snapshot {
         // 先写临时目录，全部写完再改名成正式 id：崩溃不留半个快照
         File tmpDir = new File(snapRoot, ".begin-" + id + "-" + System.nanoTime());
         mkdirs(new File(tmpDir, FILES));
+        stage = "写入快照清单";
         try {
             long now = System.currentTimeMillis();
             StringBuilder sb = new StringBuilder();
@@ -118,16 +135,26 @@ public class Snapshot {
             String body = sb.toString();
             sb.append("#end\t").append(count).append('\t')
                     .append(sha256Text(body)).append('\n');
-            writeTextAtomic(new File(tmpDir, CAPTURED), "");
+            writeCaptured(tmpDir, new LinkedHashMap<String, String>());
             writeTextAtomic(new File(tmpDir, META), sb.toString());
+            stage = "快照落盘";
             File dir = new File(snapRoot, id);
             if (dir.exists() || !tmpDir.renameTo(dir)) {
-                throw new RuntimeException("快照落盘失败（改名）: " + id);
+                throw new RuntimeException("快照落盘失败（改名）: " + id
+                        + "，临时目录已清理，未留下半个快照");
             }
             return id;
         } catch (RuntimeException e) {
             deleteTree(tmpDir);
-            throw e;
+            throw new RuntimeException("快照创建失败[" + stage + "]: "
+                    + e.getMessage(), e);
+        }
+        } catch (RuntimeException e) {
+            // 扫描/建目录阶段失败也给明确阶段，不留半个快照、不冒充成功
+            if (e.getMessage() != null && e.getMessage().startsWith("快照创建失败["))
+                throw e;
+            throw new RuntimeException("快照创建失败[" + stage + "]: "
+                    + e.getMessage(), e);
         }
     }
 
@@ -172,7 +199,9 @@ public class Snapshot {
      *   "A\t<rel>\t可回滚" 新增（回滚即删除；目录 rel 以 / 结尾）
      *   "D\t<rel>\t可回滚/不可回滚" 删除（文件已捕获旧内容才可回滚；目录/链接按 meta 可回滚）
      *   "M\t<rel>\t可回滚/不可回滚" 修改（同上；链接目标变化也算 M）
-     * rel 中的 Tab/换行/反斜杠做转义（\\ \t \n \r），普通路径原样。
+     * rel 输出原始路径（不转义）：空格/反斜杠等原样，调用方把原始 rel 传给
+     * rollbackFile 即可。含 Tab/换行的文件名会使行格式本身含该字符，解析方须
+     * 按首个 Tab 与末个 Tab 切分，不能简单 split。
      */
     public static synchronized List<String> changes(File ws, String snapId) {
         File root = requireWs(ws);
@@ -181,7 +210,7 @@ public class Snapshot {
         Map<String, String> captured = readCaptured(dir);
         List<String> out = new ArrayList<String>();
         for (Change ch : computeChanges(root, dir, meta, captured)) {
-            String rel = escape(ch.rel) + ("dir".equals(ch.type) ? "/" : "");
+            String rel = ch.rel + ("dir".equals(ch.type) ? "/" : ""); // 原始路径，不转义
             out.add(ch.kind + "\t" + rel + "\t" + (ch.rollbackable ? "可回滚" : "不可回滚"));
         }
         return out;
@@ -248,6 +277,11 @@ public class Snapshot {
         List<Change> ordered = new ArrayList<Change>(added);
         ordered.addAll(restore);
         for (Change ch : ordered) {
+            if (Thread.currentThread().isInterrupted()) {
+                failed.add("已取消，剩余 " + (ordered.size() - restored - deleted
+                        - failed.size()) + " 项未回滚");
+                break;
+            }
             try {
                 String r = rollbackChange(root, dir, meta, captured, ch);
                 if (r.startsWith("OK")) {
@@ -303,6 +337,14 @@ public class Snapshot {
      * 返回 "OK freed=<释放字节> removed=<删了几个> kept=<保留几个>[ skippedCorrupt=<n>]"。
      */
     public static synchronized String clean(File ws, int keep) {
+        return clean(ws, keep, null);
+    }
+
+    /**
+     * 同 clean，但 protectId（当前 active 快照）永不删：保留最近 keep 个完好快照
+     * 之外再额外保留它。损坏快照与 .begin-* 临时目录不删。
+     */
+    public static synchronized String clean(File ws, int keep, String protectId) {
         File root = requireWs(ws);
         if (keep < 0) keep = 0;
         List<String> valid = new ArrayList<String>();
@@ -310,17 +352,26 @@ public class Snapshot {
         for (String id : snapshotIds(root)) {
             if (isValidSnapshot(root, id)) valid.add(id); else corrupt++;
         }
-        int removeCount = Math.max(0, valid.size() - keep);
+        java.util.Set<String> keepSet = new java.util.HashSet<String>();
+        for (int i = Math.max(0, valid.size() - keep); i < valid.size(); i++)
+            keepSet.add(valid.get(i));
+        boolean protectedKept = protectId != null && valid.contains(protectId)
+                && !keepSet.contains(protectId);
+        if (protectId != null) keepSet.add(protectId);
         long freed = 0;
-        int removed = 0;
-        for (int i = 0; i < removeCount; i++) {
-            File dir = new File(new File(root, SNAP_DIR), valid.get(i));
+        int removed = 0, failed = 0;
+        for (String id : valid) {
+            if (keepSet.contains(id)) continue;
+            File dir = new File(new File(root, SNAP_DIR), id);
             long size = dirSize(dir);
-            if (deleteTree(dir)) { freed += size; removed++; }
+            if (deleteTree(dir)) { freed += size; removed++; } else failed++;
         }
-        String r = "OK freed=" + freed + " removed=" + removed
+        String r = (failed > 0 ? "PARTIAL" : "OK") + " freed=" + freed
+                + " removed=" + removed
                 + " kept=" + (valid.size() - removed);
         if (corrupt > 0) r += " skippedCorrupt=" + corrupt;
+        if (protectedKept) r += " protectedActive=" + protectId;
+        if (failed > 0) r += " deleteFailed=" + failed;
         return r;
     }
 
@@ -332,6 +383,13 @@ public class Snapshot {
      */
     public static synchronized String cleanLimits(File ws, int maxCount,
                                                   long maxTotalBytes, long maxAgeMillis) {
+        return cleanLimits(ws, maxCount, maxTotalBytes, maxAgeMillis, null);
+    }
+
+    /** 同 cleanLimits，但 protectId（当前 active 快照）永不删（计入占用但跳过删除）。 */
+    public static synchronized String cleanLimits(File ws, int maxCount,
+                                                  long maxTotalBytes, long maxAgeMillis,
+                                                  String protectId) {
         File root = requireWs(ws);
         List<String> valid = new ArrayList<String>();
         Map<String, Long> sizes = new LinkedHashMap<String, Long>();
@@ -348,30 +406,48 @@ public class Snapshot {
                 corrupt++;
             }
         }
+        // protect 不在最近 maxCount 个里时额外保留（与 clean 的 keep+protect 一致）
+        int countLimit = maxCount;
+        if (maxCount >= 0 && protectId != null && valid.contains(protectId)
+                && valid.indexOf(protectId) < valid.size() - maxCount)
+            countLimit = maxCount + 1;
         long total = 0;
         for (long v : sizes.values()) total += v;
         long now = System.currentTimeMillis();
         long freed = 0;
         int removed = 0;
+        boolean deleteFailed = false;
         while (!valid.isEmpty()) {
-            boolean overCount = maxCount >= 0 && valid.size() > maxCount;
+            // 最旧的非保护快照；只剩保护快照时停（超限也如实保留）
+            String oldest = null;
+            for (String id : valid) {
+                if (!id.equals(protectId)) { oldest = id; break; }
+            }
+            if (oldest == null) break;
+            boolean overCount = maxCount >= 0 && valid.size() > countLimit;
             boolean overBytes = maxTotalBytes > 0 && total > maxTotalBytes;
             boolean overAge = maxAgeMillis > 0
-                    && now - times.get(valid.get(0)) > maxAgeMillis;
+                    && now - times.get(oldest) > maxAgeMillis;
             if (!overCount && !overBytes && !overAge) break;
-            String id = valid.remove(0);
-            File dir = new File(new File(root, SNAP_DIR), id);
-            long size = sizes.get(id);
+            valid.remove(oldest);
+            File dir = new File(new File(root, SNAP_DIR), oldest);
+            long size = sizes.get(oldest);
             if (deleteTree(dir)) {
                 freed += size;
                 total -= size;
                 removed++;
             } else {
+                valid.add(0, oldest);
+                deleteFailed = true;
                 break; // 删不掉就停，不死循环
             }
         }
-        String r = "OK freed=" + freed + " removed=" + removed + " kept=" + valid.size();
+        String r = (deleteFailed ? "PARTIAL" : "OK") + " freed=" + freed
+                + " removed=" + removed + " kept=" + valid.size();
         if (corrupt > 0) r += " skippedCorrupt=" + corrupt;
+        if (protectId != null && valid.contains(protectId))
+            r += " protectedActive=" + protectId;
+        if (deleteFailed) r += " deleteFailed=1";
         return r;
     }
 
@@ -675,6 +751,8 @@ public class Snapshot {
             throw new RuntimeException("扫描目录失败（无法列出）: " + dir);
         }
         for (File f : kids) {
+            if (Thread.currentThread().isInterrupted())
+                throw new RuntimeException("已取消（扫描中断，未完成）");
             String rel = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
             if (isExcluded(rel)) continue;
             if (isSymlink(f)) {
@@ -703,12 +781,16 @@ public class Snapshot {
         File f = new File(dir, META);
         if (!f.isFile()) throw new RuntimeException("快照不存在或已损坏: " + dir);
         List<String> lines = readLines(f);
-        if (lines.isEmpty()
-                || !("#snapshot v1".equals(lines.get(0))
-                        || "#snapshot v2".equals(lines.get(0)))) {
+        if (!lines.isEmpty() && "#snapshot v1".equals(lines.get(0))) {
+            // 旧 v1 无 mtime/dir/link/#end 完整性校验：明确拒绝，不按残缺清单回滚；
+            // clean/cleanLimits 会把它算损坏跳过、不误删，可人工处理。
+            throw new RuntimeException("快照 meta 为旧 v1 格式，已拒绝（不回滚、"
+                    + "清理时不自动删除）: " + dir);
+        }
+        if (lines.isEmpty() || !"#snapshot v2".equals(lines.get(0))) {
             throw new RuntimeException("快照 meta 损坏（头不对）: " + dir);
         }
-        boolean v2 = "#snapshot v2".equals(lines.get(0));
+        boolean v2 = true;
         Meta m = new Meta();
         int entryCount = 0;
         boolean sawEnd = false;
@@ -774,19 +856,28 @@ public class Snapshot {
                 if (rel == null) throw corrupt(dir, line);
                 entryCount++;
                 if (isExcluded(rel)) continue; // 旧快照含现已排除的路径：忽略不报错
+                if (m.dirs.contains(rel) || m.links.containsKey(rel))
+                    throw corrupt(dir, line);
                 if (m.files.put(rel, e) != null) throw corrupt(dir, line);
             } else if (line.startsWith("dir\t")) {
                 String rel = cleanRel(unescape(line.substring(4)));
                 if (rel == null) throw corrupt(dir, line);
                 entryCount++;
-                if (!isExcluded(rel)) m.dirs.add(rel);
+                if (!isExcluded(rel)) {
+                    if (m.files.containsKey(rel) || m.links.containsKey(rel)
+                            || !m.dirs.add(rel)) throw corrupt(dir, line);
+                }
             } else if (line.startsWith("link\t")) {
                 String[] p = line.split("\t", -1);
                 if (p.length != 3) throw corrupt(dir, line);
                 String rel = cleanRel(unescape(p[1]));
                 if (rel == null) throw corrupt(dir, line);
                 entryCount++;
-                if (!isExcluded(rel)) m.links.put(rel, unescape(p[2]));
+                if (!isExcluded(rel)) {
+                    if (m.files.containsKey(rel) || m.dirs.contains(rel)
+                            || m.links.put(rel, unescape(p[2])) != null)
+                        throw corrupt(dir, line);
+                }
             } else if (!line.isEmpty()) {
                 throw corrupt(dir, line);
             }
@@ -806,22 +897,50 @@ public class Snapshot {
     private static Map<String, String> readCaptured(File dir) {
         Map<String, String> map = new LinkedHashMap<String, String>();
         File f = new File(dir, CAPTURED);
-        if (!f.isFile()) return map;
-        for (String line : readLines(f)) {
-            if (line.isEmpty()) continue;
-            int tab = line.indexOf('\t');
-            if (tab <= 0) {
-                throw new RuntimeException("快照 captured 记录损坏: " + dir);
+        // begin 必建 captured.txt；缺失即损坏，不能当"什么都没捕获"继续回滚/清理
+        if (!f.isFile()) {
+            throw new RuntimeException("快照 captured 记录缺失（已损坏，未自动删除）: "
+                    + dir);
+        }
+        List<String> lines = readLines(f);
+        boolean sawEnd = false;
+        for (int li = 0; li < lines.size(); li++) {
+            String line = lines.get(li);
+            if (line.startsWith("#end\t")) {
+                if (li != lines.size() - 1) throw capturedCorrupt(dir);
+                String[] p = line.split("\t", -1);
+                if (p.length != 3) throw capturedCorrupt(dir);
+                long declared;
+                try { declared = Long.parseLong(p[1]); }
+                catch (NumberFormatException e) { throw capturedCorrupt(dir); }
+                if (declared != map.size()) throw capturedCorrupt(dir);
+                StringBuilder body = new StringBuilder();
+                for (int i = 0; i < li; i++) body.append(lines.get(i)).append('\n');
+                if (!sha256Text(body.toString()).equals(p[2]))
+                    throw capturedCorrupt(dir);
+                sawEnd = true;
+                continue;
             }
+            if (line.isEmpty()) throw capturedCorrupt(dir);
+            int tab = line.indexOf('\t');
+            if (tab <= 0) throw capturedCorrupt(dir);
             String type = line.substring(0, tab);
             String rel = cleanRel(unescape(line.substring(tab + 1)));
-            if (rel == null || !("C".equals(type) || "A".equals(type)
+            if (rel == null || isExcluded(rel)
+                    || !("C".equals(type) || "A".equals(type)
                     || "X".equals(type) || "L".equals(type) || "D".equals(type))) {
-                throw new RuntimeException("快照 captured 记录损坏: " + dir);
+                throw capturedCorrupt(dir);
             }
-            if (!map.containsKey(rel)) map.put(rel, type);
+            // 重复记录说明记录被改坏/并发写坏：判损坏，不取第一条冒充
+            if (map.put(rel, type) != null) throw capturedCorrupt(dir);
         }
+        // 无 #end 的是旧格式 captured：结构校验已做，接受；新写入一律带 #end。
         return map;
+    }
+
+    private static RuntimeException capturedCorrupt(File dir) {
+        return new RuntimeException("快照 captured 记录损坏（校验失败，未自动删除）: "
+                + dir);
     }
 
     private static void writeCaptured(File dir, Map<String, String> captured) {
@@ -830,6 +949,9 @@ public class Snapshot {
             sb.append(e.getValue()).append('\t')
                     .append(escape(e.getKey())).append('\n');
         }
+        String body = sb.toString();
+        sb.append("#end\t").append(captured.size()).append('\t')
+                .append(sha256Text(body)).append('\n');
         writeTextAtomic(new File(dir, CAPTURED), sb.toString());
     }
 
@@ -1032,6 +1154,10 @@ public class Snapshot {
     }
 
     private static void copyFile(File src, File dst) {
+        // dst 是符号链接时先删链接本身，绝不跟随写穿到链接目标
+        if (isSymlink(dst) && !dst.delete()) {
+            throw new RuntimeException("复制目标是符号链接且删不掉，拒绝写穿: " + dst);
+        }
         try {
             FileInputStream in = new FileInputStream(src);
             try {
@@ -1085,15 +1211,23 @@ public class Snapshot {
             throw new RuntimeException("写文件失败: " + f + " " + e.getMessage(), e);
         }
         if (!tmp.renameTo(f)) {
-            // 个别文件系统不允许覆盖重命名：删目标再改名（非原子，兜底）
-            if (f.exists() && !f.delete()) {
+            // 个别文件系统不允许覆盖重命名：原文件先改名备份，换入失败再恢复，
+            // 不出现删了原文件又换不进来的半截状态
+            File bak = new File(parent, f.getName() + ".bak-" + System.nanoTime());
+            boolean backedUp = lexists(f) && f.renameTo(bak);
+            if (lexists(f) && !backedUp) {
                 tmp.delete();
-                throw new RuntimeException("写文件失败（无法替换）: " + f);
+                throw new RuntimeException("写文件失败（无法替换，原文件未动）: " + f);
             }
             if (!tmp.renameTo(f)) {
                 tmp.delete();
-                throw new RuntimeException("写文件失败（无法改名）: " + f);
+                if (backedUp && !bak.renameTo(f)) {
+                    throw new RuntimeException("写文件失败且原文件恢复失败，备份在: "
+                            + bak);
+                }
+                throw new RuntimeException("写文件失败（无法改名，原文件已恢复）: " + f);
             }
+            if (backedUp) bak.delete();
         }
     }
 
@@ -1116,9 +1250,14 @@ public class Snapshot {
     }
 
     private static boolean deleteTree(File f) {
-        if (f.isDirectory() && !isSymlink(f)) {
+        // 符号链接只删链接本身，绝不跟随删目标内容
+        if (isSymlink(f)) return f.delete() || !lexists(f);
+        if (f.isDirectory()) {
             File[] kids = f.listFiles();
-            if (kids != null) for (File k : kids) deleteTree(k);
+            if (kids == null) return false; // 列不出目录：不假装删干净
+            boolean ok = true;
+            for (File k : kids) if (!deleteTree(k)) ok = false;
+            return f.delete() && ok || !lexists(f);
         }
         return f.delete() || !lexists(f);
     }

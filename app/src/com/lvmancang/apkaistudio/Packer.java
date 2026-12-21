@@ -84,27 +84,50 @@ public class Packer {
         return "OK";
     }
 
-    /** 同目录临时文件+重命名写回，失败不留半截文件。 */
+    /**
+     * 同目录临时文件+重命名写回。rename 失败绝不退回直接写目标（那会截断原文件、
+     * 失败留半截）；覆盖重命名不被支持时原文件先改名备份、换入失败恢复备份。
+     */
     private static void writeBack(File target, byte[] data) throws Exception {
         File parent = target.getAbsoluteFile().getParentFile();
         File tmp = new File(parent, target.getName() + ".tmp-"
                 + System.nanoTime());
-        FileOutputStream fos = new FileOutputStream(tmp);
         try {
-            fos.write(data);
-        } finally {
-            fos.close();
+            FileOutputStream fos = new FileOutputStream(tmp);
+            try {
+                fos.write(data);
+                fos.getFD().sync();
+            } finally {
+                fos.close();
+            }
+            renameReplace(tmp, target);
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
+    /** tmp 改名覆盖 target；失败抛异常且 target 原内容保持（备份恢复），不半截。 */
+    static void renameReplace(File tmp, File target) throws Exception {
+        if (tmp.renameTo(target)) return;
+        File parent = target.getAbsoluteFile().getParentFile();
+        File bak = new File(parent, target.getName() + ".bak-"
+                + System.nanoTime());
+        boolean backedUp = (target.exists()
+                || java.nio.file.Files.isSymbolicLink(target.toPath()))
+                && target.renameTo(bak);
+        if ((target.exists()
+                || java.nio.file.Files.isSymbolicLink(target.toPath()))
+                && !backedUp) {
+            throw new IOException("重命名替换失败（原文件未动）: " + target);
         }
         if (!tmp.renameTo(target)) {
-            // 个别文件系统不允许覆盖重命名：退回直接写
-            FileOutputStream direct = new FileOutputStream(target);
-            try {
-                direct.write(data);
-            } finally {
-                direct.close();
+            if (backedUp && !bak.renameTo(target)) {
+                throw new IOException("重命名替换失败且原文件恢复失败，备份在: " + bak);
             }
-            tmp.delete();
+            throw new IOException("重命名替换失败（原文件已恢复）: " + target);
         }
+        if (backedUp) bak.delete();
     }
 
     /**
@@ -362,7 +385,8 @@ public class Packer {
 
     /**
      * 不打进 base 包的路径：
-     * 顶层：.opened、.orig_hashes、out/、.snapshots/、_splits/、.git/、report.md；
+     * 顶层：.opened、.orig_hashes、out/、.snapshots/、_splits/、.git/、report.md、
+     * terminal-output.txt、chat-export.md（工坊导出的终端/聊天记录，不进包）；
      * 任意层级：.git 目录、*.tmp / *.tmp-* 临时文件、.DS_Store。
      * （assets/report.md、assets/*.tmp 之外的正常资源不受影响——*.tmp 在 assets 里
      * 也排除，临时文件不该进包。）
@@ -373,7 +397,8 @@ public class Packer {
         if (top.equals(".opened") || top.equals(".orig_hashes")
                 || top.equals("out") || top.equals(".snapshots")
                 || top.equals("_splits") || top.equals(".git")) return true;
-        if (rel.equals("report.md")) return true;
+        if (rel.equals("report.md") || rel.equals("terminal-output.txt")
+                || rel.equals("chat-export.md")) return true;
         String name = slash < 0 ? rel : rel.substring(rel.lastIndexOf('/') + 1);
         if (name.equals(".git") || name.equals(".DS_Store")) return true;
         String lower = name.toLowerCase(Locale.US);
@@ -403,6 +428,8 @@ public class Packer {
         }
         java.util.Arrays.sort(files);
         for (File f : files) {
+            if (Thread.currentThread().isInterrupted())
+                throw new IOException("已取消（压缩中断，产物不完整）");
             String rel = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
             if (isExcludedFromZip(rel)) continue;
             if (java.nio.file.Files.isSymbolicLink(f.toPath())) {
@@ -650,21 +677,37 @@ public class Packer {
     private static void doSign(File unsigned, File signed, String signerName,
                                PrivateKey key, List<X509Certificate> certs)
             throws Exception {
+        if (unsigned == null || !unsigned.isFile() || unsigned.length() == 0)
+            throw new IOException("未签名包不存在或为空: " + unsigned);
         File parent = signed.getAbsoluteFile().getParentFile();
         if (parent != null && !parent.isDirectory()) parent.mkdirs();
-        // uniqueFile 的空占位先删掉，apksig 才能创建输出
-        if (signed.isFile() && signed.length() == 0) signed.delete();
-        ApkSigner.SignerConfig config = new ApkSigner.SignerConfig.Builder(
-                signerName, key, certs).build();
-        new ApkSigner.Builder(Collections.singletonList(config))
-                .setInputApk(unsigned)
-                .setOutputApk(signed)
-                .setMinSdkVersion(26)
-                .setV1SigningEnabled(true)
-                .setV2SigningEnabled(true)
-                .setV3SigningEnabled(true)
-                .build()
-                .sign();
+        // 不删 uniqueFile 的空占位（删了就失去名字预留，并发打包可能抢同名）：
+        // 先签到同目录唯一临时文件，成功后再改名覆盖占位；失败占位仍在、
+        // 不留半截签名产物，临时文件清理。
+        File tmpSigned = uniqueTempFile(parent, ".signed", ".apk");
+        // apksig 要求输出不存在：删的是我们刚建的随机名临时占位，不是产物占位
+        if (!tmpSigned.delete()) {
+            throw new IOException("无法准备签名临时文件: " + tmpSigned);
+        }
+        try {
+            ApkSigner.SignerConfig config = new ApkSigner.SignerConfig.Builder(
+                    signerName, key, certs).build();
+            new ApkSigner.Builder(Collections.singletonList(config))
+                    .setInputApk(unsigned)
+                    .setOutputApk(tmpSigned)
+                    .setMinSdkVersion(26)
+                    .setV1SigningEnabled(true)
+                    .setV2SigningEnabled(true)
+                    .setV3SigningEnabled(true)
+                    .build()
+                    .sign();
+            if (!tmpSigned.isFile() || tmpSigned.length() == 0)
+                throw new IOException("签名产物为空");
+            renameReplace(tmpSigned, signed);
+        } catch (Exception e) {
+            tmpSigned.delete();
+            throw e;
+        }
     }
 
     private static byte[] readAll(File f) throws Exception {

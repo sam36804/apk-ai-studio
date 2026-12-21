@@ -284,7 +284,7 @@ public class MainActivity extends Activity {
     private static final String[] SU_PATHS = {"su", "/system/bin/su",
             "/system/xbin/su", "/sbin/su", "/data/adb/magisk/su",
             "/debug_ramdisk/su"};
-    private String workingSu = null;
+    private volatile String workingSu = null;
     private String suProbeLog = "";
     private long suProbeFailedAt = 0;
 
@@ -294,8 +294,8 @@ public class MainActivity extends Activity {
     private final ThreadLocal<String> currentCallKind = new ThreadLocal<String>();
     private final ConcurrentHashMap<String, Boolean> cancelledCallIds =
             new ConcurrentHashMap<String, Boolean>();
-    private final ConcurrentHashMap<String, Boolean> runningCallIds =
-            new ConcurrentHashMap<String, Boolean>();
+    // callAsync 状态机（Bridge 内 callLock 保护）：QUEUED/RUNNING，DONE 即删条目。
+    // cancelledCallIds 只含在途调用，回调发出时一并清理，不泄漏、不误伤复用 id。
     private void checkInterrupted() throws InterruptedException {
         String cid = currentCallId.get();
         if (Thread.currentThread().isInterrupted()
@@ -313,6 +313,10 @@ public class MainActivity extends Activity {
         int exit = -1;
         boolean timeout = false;
         boolean truncated = false;
+        /** 被取消中断：out/err 为已输出部分，调用方必须如实报告而非丢弃。 */
+        boolean cancelled = false;
+        /** 超时/取消后进程树已确认终止（waitFor 返回且子孙进程不在）。 */
+        boolean killedConfirmed = false;
     }
     private static final int CMD_OUT_CAP = 1000000;
     private static String setsidPath() {
@@ -386,8 +390,10 @@ public class MainActivity extends Activity {
         int pgid = -1;
         if (pid > 0) { int[] st = procStat(pid); if (st != null) pgid = st[1]; }
         int myPgid = -1;
-        int[] self = procStat(android.os.Process.myPid());
-        if (self != null) myPgid = self[1];
+        try {
+            int[] self = procStat(android.os.Process.myPid());
+            if (self != null) myPgid = self[1];
+        } catch (Exception ignored) {}
         for (int d : desc) {
             try { android.os.Process.sendSignal(d, 9); } catch (Exception ignored) {}
         }
@@ -422,6 +428,44 @@ public class MainActivity extends Activity {
                 }
             }
         }).start();
+    }
+    private static boolean procAlive(int pid) {
+        try {
+            String st = new String(java.nio.file.Files.readAllBytes(
+                    new File("/proc/" + pid + "/stat").toPath()), "UTF-8");
+            int rp = st.lastIndexOf(')');
+            if (rp < 0 || rp + 2 >= st.length()) return false;
+            return st.charAt(rp + 2) != 'Z' && st.charAt(rp + 2) != 'X';
+        } catch (Exception e) { return false; }
+    }
+    /** 杀进程树并等待确认终止；返回 true 表示主进程已退出且子孙进程均不在。 */
+    private boolean killAndConfirm(Process p, long timeoutMs) {
+        if (p == null) return true;
+        int pid = processPid(p);
+        java.util.List<Integer> desc = pid > 0
+                ? descendantPids(pid) : new ArrayList<Integer>();
+        killProcessTree(p);
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        boolean mainDead = false;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                if (p.waitFor(100, TimeUnit.MILLISECONDS)) { mainDead = true; break; }
+            } catch (InterruptedException ie) {
+                // 确认等待被再次中断：继续短等，不放弃确认
+                if (!p.isAlive()) { mainDead = true; break; }
+            } catch (Exception e) { break; }
+        }
+        if (!mainDead) mainDead = !p.isAlive();
+        if (!mainDead) return false;
+        // 子孙进程可能被 init 收养后继续跑：逐个确认不在（僵尸不算存活）
+        while (System.currentTimeMillis() < deadline) {
+            boolean anyAlive = false;
+            for (int d : desc) if (procAlive(d)) { anyAlive = true; break; }
+            if (!anyAlive) return true;
+            try { Thread.sleep(80); } catch (InterruptedException ie) { /* 继续确认 */ }
+        }
+        for (int d : desc) if (procAlive(d)) return false;
+        return true;
     }
     private void pumpStream(InputStream in, final StringBuilder shared,
                             final boolean[] truncFlag) {
@@ -463,25 +507,34 @@ public class MainActivity extends Activity {
         try {
             t1.start(); t2.start();
             try { p.getOutputStream().close(); } catch (Exception ignored) {}
-            boolean done;
+            boolean done = false;
             try {
                 done = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
             } catch (InterruptedException ie) {
-                killProcessTree(p);
-                throw ie;
+                // 取消：杀进程树并确认，保留已输出部分返回（不抛掉输出），
+                // 由调用方报告"已停止+已输出+kill 是否确认"。
+                r.cancelled = true;
+                r.killedConfirmed = killAndConfirm(p, 2500);
+                Thread.currentThread().interrupt();
             }
-            if (!done) {
+            if (!r.cancelled && !done) {
                 r.timeout = true;
-                killProcessTree(p);
-                try { p.waitFor(2000, TimeUnit.MILLISECONDS); }
-                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            } else {
+                r.killedConfirmed = killAndConfirm(p, 2500);
+            } else if (done) {
                 r.exit = p.exitValue();
             }
-            long joinMs = Thread.currentThread().isInterrupted() ? 300 : 2000;
-            try { t1.join(joinMs); t2.join(joinMs); }
-            catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            if (r.timeout || isCancelledCall()) killProcessTree(p);
+            // 等泵线程把已输出读完（总上限约 1.5 秒，子进程霸占管道不无限等）
+            long joinDeadline = System.currentTimeMillis() + 1500;
+            for (Thread t : new Thread[]{t1, t2}) {
+                long left = joinDeadline - System.currentTimeMillis();
+                if (left <= 0) break;
+                try { t.join(left); }
+                catch (InterruptedException ie) {
+                    r.cancelled = true;
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
         } finally {
             if (cid != null) runningProcs.remove(cid, p);
             try { p.getInputStream().close(); } catch (Exception ignored) {}
@@ -490,11 +543,10 @@ public class MainActivity extends Activity {
         }
         synchronized (out) { r.out = out.toString(); }
         synchronized (err) { r.err = err.toString(); }
+        // 截断只记标志，不往 out 里塞提示文字污染调用方解析（pid/JSON/Success 行）
         r.truncated = trunc[0];
-        if (r.truncated) r.out += "\n[输出过长，已截断保存部分]";
         return r;
     }
-
 
     // 逐个 su 路径实测 id，必须 uid=0 才算可用；记录每个路径失败原因
     private synchronized String findSu() { return findSu(false); }
@@ -509,6 +561,7 @@ public class MainActivity extends Activity {
         for (String path : SU_PATHS) {
             try {
                 CmdResult r = runCmd(new String[]{path, "-c", "id"}, 8000);
+                if (r.cancelled) throw new RuntimeException("已取消");
                 if (!r.timeout && r.out.contains("uid=0")) {
                     workingSu = path;
                     suProbeLog = log.toString();
@@ -530,6 +583,9 @@ public class MainActivity extends Activity {
         suProbeFailedAt = System.currentTimeMillis();
         return null;
     }
+
+    /** 只看已确认的 su，不探测：logcat tail/轮询用，无 root 时不阻塞几十秒逐路径探测。 */
+    private String peekSu() { return workingSu; }
 
     private CmdResult runSu(String cmd, long timeoutMs) throws Exception {
         String su = findSu();
@@ -568,7 +624,8 @@ public class MainActivity extends Activity {
             if (room > 0) sb.append(buf, 0, Math.min(room, n));
             if (n > room) { trunc = true; break; }
         }
-        if (trunc) sb.append("\n[响应过长，已截断]");
+        // 不往响应体里塞截断提示：JSON 响应会被污染成解析失败；截断即截断，
+        // 调用方按解析失败/长度如实处理。
         return sb.toString();
     }
     private String readLineLimited(BufferedReader r, int maxChars) throws Exception {
@@ -584,7 +641,7 @@ public class MainActivity extends Activity {
         if (!any) return null;
         String s = sb.toString();
         if (s.endsWith("\r")) s = s.substring(0, s.length() - 1);
-        return trunc ? s + "[行过长已截断]" : s;
+        return s; // 同上：SSE 行不塞提示文字污染 JSON
     }
 
 
@@ -593,6 +650,9 @@ public class MainActivity extends Activity {
                 new ConcurrentHashMap<String, HttpURLConnection>();
         private final ConcurrentHashMap<String, Boolean> httpCancelled =
                 new ConcurrentHashMap<String, Boolean>();
+        private final java.util.Set<String> activeHttpIds =
+                java.util.Collections.newSetFromMap(
+                        new ConcurrentHashMap<String, Boolean>());
 
         private void jsCallback(final String js) {
             runOnUiThread(new Runnable() {
@@ -606,12 +666,18 @@ public class MainActivity extends Activity {
         // 终端停止用 cancelCall(终端自己的 id)。旧三参 callAsync 按 ui 处理，
         // JS 侧 Agent 工具需改走四参 callAsync(id,method,args,"agent")。
         private final ExecutorService executor = Executors.newCachedThreadPool();
+        /** 同一工作区打包串行锁（防并发改 Manifest/压缩互相踩），可中断等待。 */
+        private final ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>
+                packLocks = new ConcurrentHashMap<String,
+                        java.util.concurrent.locks.ReentrantLock>();
         private final ConcurrentHashMap<String, Future<?>> asyncTasks =
                 new ConcurrentHashMap<String, Future<?>>();
         private final ConcurrentHashMap<String, String> callKinds =
                 new ConcurrentHashMap<String, String>();
-        private final ConcurrentHashMap<String, Boolean> callbackSent =
-                new ConcurrentHashMap<String, Boolean>();
+        private final Object callLock = new Object();
+        /** id -> QUEUED/RUNNING；回调发出即删，callback-once 由状态转移保证。 */
+        private final java.util.Map<String, String> callStates =
+                new java.util.HashMap<String, String>();
         private volatile String activeSnapWs = "", activeSnapId = "";
         private volatile String shellCapturedSnapId = "";
 
@@ -645,6 +711,37 @@ public class MainActivity extends Activity {
         // 改文件前捕获。无 active 快照或路径在工作区外时无事可做；
         // 捕获失败必须抛错让调用方放弃修改，绝不静默继续（假可回滚）。
         private void captureChecked(String path) throws Exception {
+            if (activeSnapId.isEmpty() || activeSnapWs.isEmpty() || path == null)
+                return;
+            // 词法在工作区内、canonical 却在工作区外 = 经符号链接写穿：
+            // 拒绝并回报，绝不静默改工作区外文件还假装可回滚。
+            // 目标本身是链接时 canonical 指向目标，也按写穿拒绝（改链接本身请用 fileOp）。
+            try {
+                String wsLex = new File(activeSnapWs).getAbsoluteFile()
+                        .toPath().normalize().toString();
+                String pLex = new File(path).getAbsoluteFile()
+                        .toPath().normalize().toString();
+                boolean lexInside = pLex.equals(wsLex)
+                        || pLex.startsWith(wsLex + File.separator);
+                if (lexInside && !pLex.equals(wsLex)
+                        && java.nio.file.Files.isSymbolicLink(
+                                new File(path).toPath())) {
+                    // 目标本身是链接：捕获链接本身，调用方一律原子替换/删除链接、
+                    // 不跟随写穿目标，回滚可恢复链接。
+                    Snapshot.captureBefore(new File(activeSnapWs),
+                            activeSnapId, new File(path));
+                    return;
+                }
+                if (lexInside && !insideActiveWs(path)) {
+                    throw new Exception("路径经符号链接指向工作区外，拒绝修改"
+                            + "（写穿内容不在快照内）: " + path);
+                }
+            } catch (Exception e) {
+                if (e.getMessage() != null
+                        && e.getMessage().startsWith("路径经符号链接")) throw e;
+                throw new Exception("快照捕获失败，未做修改: " + path
+                        + "（" + e.getMessage() + "）");
+            }
             if (!insideActiveWs(path)) return;
             try {
                 Snapshot.captureBefore(new File(activeSnapWs),
@@ -673,28 +770,97 @@ public class MainActivity extends Activity {
                         + e.getMessage());
             }
             shellCapturedSnapId = activeSnapId;
-            int unrecoverable = 0;
+            int unrecoverable = 0, links = 0;
             try {
                 File cap = new File(ws, ".snapshots/" + activeSnapId + "/captured.txt");
                 if (cap.isFile()) {
                     String t = new String(java.nio.file.Files.readAllBytes(
                             cap.toPath()), "UTF-8");
-                    for (String line : t.split("\n"))
+                    for (String line : t.split("\n")) {
                         if (line.startsWith("X\t")) unrecoverable++;
+                        else if (line.startsWith("L\t")) links++;
+                    }
                 }
             } catch (Exception ignored) {}
             return "[快照] 执行前已捕获工作区，shell 改动可回滚"
                     + (unrecoverable > 0
                         ? "（其中 " + unrecoverable + " 个文件在捕获前已被改动、不可回滚）"
+                        : "")
+                    + (links > 0
+                        ? "（工作区含 " + links + " 个符号链接：只记录链接本身，"
+                          + "shell 经链接写穿到目标的内容不在快照内、不可回滚）"
                         : "");
         }
 
-        private void sendBridgeCallbackOnce(String id, String result) {
-            if (callbackSent.putIfAbsent(id, Boolean.TRUE) != null) return;
-            if (callbackSent.size() > 1000) callbackSent.clear();
+        /**
+         * 原子写文件：同目录临时文件写完+sync 后改名覆盖。rename 失败不退回
+         * 直接写目标（截断原文件留半截），由 Packer.renameReplace 备份恢复。
+         * 目标是符号链接时改名替换链接本身，不跟随写穿。取消在改名前检查：
+         * 已取消则删临时文件、原文件不动（不落盘）。
+         */
+        private void writeBytesAtomic(File target, byte[] data) throws Exception {
+            File parent = target.getAbsoluteFile().getParentFile();
+            if (parent != null && !parent.isDirectory()) parent.mkdirs();
+            File tmp = new File(parent, target.getName() + ".tmp-"
+                    + System.nanoTime());
+            try {
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try {
+                    fos.write(data);
+                    fos.getFD().sync();
+                } finally { fos.close(); }
+                checkInterrupted();
+                Packer.renameReplace(tmp, target);
+            } catch (Exception e) {
+                tmp.delete();
+                throw e;
+            }
+        }
+        private boolean lexists(File f) {
+            return f.exists() || java.nio.file.Files.isSymbolicLink(f.toPath());
+        }
+        private boolean isSymlink(File f) {
+            return java.nio.file.Files.isSymbolicLink(f.toPath());
+        }
+        /** zip 条目落盘：临时文件+改名，目标是链接时替换链接不写穿，取消不留半截。 */
+        private void extractEntry(InputStream in, File out) throws Exception {
+            if (out.getParentFile() != null) out.getParentFile().mkdirs();
+            File tmp = new File(out.getParentFile(),
+                    out.getName() + ".tmp-" + System.nanoTime());
+            try {
+                FileOutputStream fos = new FileOutputStream(tmp);
+                try {
+                    byte[] buf = new byte[65536]; int n; long done = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        fos.write(buf, 0, n); done += n;
+                        if (done % (8L * 1024 * 1024) < 65536)
+                            checkInterrupted();
+                    }
+                } finally { fos.close(); }
+                checkInterrupted();
+                Packer.renameReplace(tmp, out);
+            } catch (Exception e) {
+                tmp.delete();
+                throw e;
+            }
+        }
+
+        /**
+         * 终结一个调用并回调（只回调一次）：状态转移在 callLock 内完成，
+         * 谁先转移谁回调，另一方（取消/任务完成）看到条目已删直接放弃。
+         * 所有登记集合随终结一并清理，不泄漏。
+         */
+        private boolean finishCall(String id, String result) {
+            synchronized (callLock) {
+                if (callStates.remove(id) == null) return false;
+                asyncTasks.remove(id);
+                callKinds.remove(id);
+                cancelledCallIds.remove(id);
+            }
             jsCallback("window.__bridgeCallback && window.__bridgeCallback("
                     + JSONObject.quote(id) + ","
                     + JSONObject.quote(result == null ? "" : result) + ")");
+            return true;
         }
 
         @JavascriptInterface
@@ -706,11 +872,15 @@ public class MainActivity extends Activity {
         public void callAsync(final String id, final String method,
                               final String argsJson, final String kind) {
             final String k = "agent".equals(kind) ? "agent" : "ui";
-            // 先登记占位再提交：提交后立刻 cancel 也能找到任务
+            if (id == null || id.isEmpty()) return;
             java.util.concurrent.FutureTask<Void> ft =
                     new java.util.concurrent.FutureTask<Void>(new Runnable() {
                 public void run() {
-                    runningCallIds.put(id, Boolean.TRUE);
+                    synchronized (callLock) {
+                        // 排队时已被取消终结：不再执行、不再回调
+                        if (!"QUEUED".equals(callStates.get(id))) return;
+                        callStates.put(id, "RUNNING");
+                    }
                     currentCallId.set(id);
                     currentCallKind.set(k);
                     String result;
@@ -718,6 +888,9 @@ public class MainActivity extends Activity {
                         checkInterrupted();
                         JSONArray a = new JSONArray(argsJson == null ? "[]" : argsJson);
                         result = dispatch(method, a);
+                        // 非进程工具可能吞掉中断照常完成：已落盘的如实回报结果，
+                        // 不假装"已取消什么都没发生"；未落盘的由各工具自己
+                        // checkInterrupted/报告 PARTIAL。
                     } catch (InterruptedException e) {
                         result = "ERROR: 已取消";
                     } catch (Exception e) {
@@ -727,55 +900,54 @@ public class MainActivity extends Activity {
                     } finally {
                         currentCallId.remove();
                         currentCallKind.remove();
-                        runningCallIds.remove(id);
-                        asyncTasks.remove(id);
-                        callKinds.remove(id);
-                        cancelledCallIds.remove(id);
+                        Thread.interrupted(); // 清中断标志，不污染线程池下一任务
                     }
-                    sendBridgeCallbackOnce(id, result);
+                    finishCall(id, result);
                 }
             }, null);
-            asyncTasks.put(id, ft);
-            callKinds.put(id, k);
-            if (cancelledCallIds.containsKey(id)) {
-                asyncTasks.remove(id);
-                callKinds.remove(id);
-                cancelledCallIds.remove(id);
-                sendBridgeCallbackOnce(id, "ERROR: 已取消");
-                return;
+            synchronized (callLock) {
+                if (callStates.containsKey(id)) {
+                    // id 必须唯一（JS 以 seq+时间戳生成）；重复 id 拒绝第二个，
+                    // 不覆盖第一个的登记导致回调串话/泄漏。
+                    jsCallback("window.__bridgeCallback && window.__bridgeCallback("
+                            + JSONObject.quote(id) + ","
+                            + JSONObject.quote("ERROR: 重复的调用 id，已拒绝: " + id)
+                            + ")");
+                    return;
+                }
+                callStates.put(id, "QUEUED");
+                asyncTasks.put(id, ft);
+                callKinds.put(id, k);
             }
             try {
                 executor.execute(ft);
             } catch (Exception e) {
-                asyncTasks.remove(id);
-                callKinds.remove(id);
-                sendBridgeCallbackOnce(id, "ERROR: 任务提交失败: " + e.getMessage());
+                finishCall(id, "ERROR: 任务提交失败: " + e.getMessage());
             }
         }
 
         @JavascriptInterface
         public void cancelCall(String id) {
             if (id == null) return;
-            cancelledCallIds.put(id, Boolean.TRUE);
-            Process p = runningProcs.get(id);
-            if (p != null) killProcessTree(p);
-            httpCancel(id);
-            Future<?> f = asyncTasks.get(id);
-            if (f != null) {
-                boolean wasRunning = runningCallIds.containsKey(id);
-                f.cancel(true);
-                if (!wasRunning) {
-                    // 还在排队：Runnable 不会再跑，必须在这里回回调，
-                    // 否则 JS 的 Promise 永远不 resolve。
-                    asyncTasks.remove(id);
-                    callKinds.remove(id);
-                    cancelledCallIds.remove(id);
-                    sendBridgeCallbackOnce(id, "ERROR: 已取消");
-                }
-                // 正在跑：中断+杀进程后由 Runnable 自己回回调（只回一次）
+            Future<?> f;
+            boolean queued;
+            synchronized (callLock) {
+                String state = callStates.get(id);
+                if (state == null) return; // 已完成/不存在：不留取消标记泄漏
+                queued = "QUEUED".equals(state);
+                cancelledCallIds.put(id, Boolean.TRUE);
+                f = asyncTasks.get(id);
             }
-            // f==null：可能 cancel 先于 callAsync 到达，保留 cancelled 标记，
-            // callAsync 登记时直接回取消；也可能是已完成，重复回调被 once 挡住。
+            Process proc = runningProcs.get(id);
+            if (proc != null) killProcessTree(proc);
+            if (f != null) f.cancel(true);
+            if (queued) {
+                // 还在排队：FutureTask 已取消、Runnable 不会执行（即使刚被
+                // 线程取走，run() 开头状态检查也会放弃），在这里终结回调。
+                finishCall(id, "ERROR: 已取消");
+            }
+            // 正在跑：中断+杀进程后由 Runnable 自己终结回调（只回一次），
+            // 已输出/部分落盘由工具在结果里如实报告。
         }
 
         // 只取消 Agent 工具调用，不碰界面/终端调用
@@ -783,18 +955,27 @@ public class MainActivity extends Activity {
         public void cancelAgentCalls() { cancelCallsByKind("agent"); }
         @JavascriptInterface
         public void cancelCallsByKind(String kind) {
-            for (java.util.Map.Entry<String, String> e : callKinds.entrySet())
-                if (e.getValue().equals(kind)) cancelCall(e.getKey());
+            java.util.List<String> ids = new ArrayList<String>();
+            synchronized (callLock) {
+                for (java.util.Map.Entry<String, String> e : callKinds.entrySet())
+                    if (e.getValue().equals(kind)) ids.add(e.getKey());
+            }
+            for (String id : ids) cancelCall(id);
         }
 
         void shutdown() {
             try { stopLogTail(); } catch (Exception ignored) {}
-            for (String id : new ArrayList<String>(asyncTasks.keySet()))
-                cancelCall(id);
+            java.util.List<String> ids;
+            synchronized (callLock) {
+                ids = new ArrayList<String>(callStates.keySet());
+            }
+            for (String id : ids) cancelCall(id);
             for (HttpURLConnection c : httpConns.values()) {
                 try { c.disconnect(); } catch (Exception ignored) {}
             }
             httpConns.clear();
+            httpCancelled.clear();
+            activeHttpIds.clear();
             executor.shutdownNow();
         }
 
@@ -811,6 +992,7 @@ public class MainActivity extends Activity {
             if ("packVersion".equals(m)) return packVersion(a.optString(0), a.optString(1), a.optString(2), a.optInt(3));
             if ("logcat".equals(m)) return logcat(a.optString(0), a.optInt(1, 2000));
             if ("analyzeApk".equals(m)) return analyzeApk(a.optString(0));
+            if ("analyzeWorkspace".equals(m)) return analyzeWorkspace(a.optString(0));
             if ("openWorkspace".equals(m)) return openWorkspace(a.optString(0), a.optString(1));
             if ("reopenWorkspace".equals(m)) return reopenWorkspace(a.optString(0), a.optString(1));
             if ("openWorkspaceSplits".equals(m)) return openWorkspaceSplits(a.optString(0), a.optString(1), a.optString(2), a.optBoolean(3));
@@ -827,7 +1009,8 @@ public class MainActivity extends Activity {
             if ("manifestEdit".equals(m)) return manifestEdit(a.optString(0), a.optString(1));
             if ("arscStrings".equals(m)) return arscStrings(a.optString(0), a.optString(1), a.optInt(2, 200));
             if ("arscReplace".equals(m)) return arscReplace(a.optString(0), a.optString(1), a.optString(2));
-            if ("dexReplace".equals(m)) return dexReplace(a.optString(0), a.optString(1), a.optString(2));
+            if ("dexReplace".equals(m)) return dexReplace(a.optString(0), a.optString(1), a.optString(2), false);
+            if ("dexReplaceForce".equals(m)) return dexReplace(a.optString(0), a.optString(1), a.optString(2), true);
             if ("dexContext".equals(m)) return dexContext(a.optString(0), a.optString(1));
             if ("replaceIcon".equals(m)) return replaceIcon(a.optString(0), a.optString(1));
             if ("installApk".equals(m)) return installApk(a.optString(0), a.optString(1), a.optBoolean(2));
@@ -837,6 +1020,7 @@ public class MainActivity extends Activity {
             if ("snapshotRollback".equals(m)) return snapshotRollback(a.optString(0), a.optString(1), a.optString(2));
             if ("snapshotList".equals(m)) return snapshotList(a.optString(0));
             if ("snapshotClean".equals(m)) return snapshotClean(a.optString(0), a.optInt(1, 5));
+            if ("snapshotCleanLimits".equals(m)) return snapshotCleanLimits(a.optString(0), a.optInt(1, 10), a.optLong(2), a.optLong(3));
             if ("mergeSplits".equals(m)) return mergeSplits(a.optString(0));
             if ("readHex".equals(m)) return readHex(a.optString(0), a.optLong(1), a.optInt(2, 4096));
             if ("rootCheck".equals(m)) return rootCheck();
@@ -847,6 +1031,8 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void httpCancel(String id) {
+            // 只取消在途 HTTP：已完成/不存在的 id 不留标记（防集合泄漏与误伤复用）
+            if (id == null || !activeHttpIds.contains(id)) return;
             httpCancelled.put(id, Boolean.TRUE);
             HttpURLConnection c = httpConns.get(id);
             if (c != null) c.disconnect();
@@ -858,13 +1044,20 @@ public class MainActivity extends Activity {
         public void httpPostStream(final String url, final String headersJson,
                                    final String body, final String id) {
             httpCancelled.remove(id);
+            activeHttpIds.add(id);
             new Thread(new Runnable() {
                 public void run() {
                     int status = 0;
                     try {
+                        if (Boolean.TRUE.equals(httpCancelled.get(id)))
+                            throw new Exception("已取消");
                         HttpURLConnection c = (HttpURLConnection)
                                 new URL(url).openConnection();
                         httpConns.put(id, c);
+                        if (Boolean.TRUE.equals(httpCancelled.get(id))) {
+                            c.disconnect();
+                            throw new Exception("已取消");
+                        }
                         c.setRequestMethod("POST");
                         c.setDoOutput(true);
                         c.setConnectTimeout(30000);
@@ -926,6 +1119,7 @@ public class MainActivity extends Activity {
                     } finally {
                         httpConns.remove(id);
                         httpCancelled.remove(id);
+                        activeHttpIds.remove(id);
                     }
                 }
             }).start();
@@ -1097,15 +1291,29 @@ public class MainActivity extends Activity {
                             } catch (Exception e) { levels.put(perm, "unknown"); }
                         }
                     o.put("permissionLevels", levels);
-                    // splits 取 APK 文件本身（archive 信息），不能拿已安装应用的
-                    // split 列表冒充——分析的是另一个文件时会报错数据。
+                    // splits 来源：先 APK 本身（archive），为空时用同包名已安装
+                    // 应用兜底并标明来源（已装版本可能与分析文件不同，不冒充）。
                     JSONArray sp = new JSONArray();
+                    String splitsSource = "none";
                     if (pi.applicationInfo != null
-                            && pi.applicationInfo.splitSourceDirs != null)
+                            && pi.applicationInfo.splitSourceDirs != null
+                            && pi.applicationInfo.splitSourceDirs.length > 0) {
                         for (String x : pi.applicationInfo.splitSourceDirs) sp.put(x);
+                        splitsSource = "archive";
+                    } else {
+                        String[] installed = installedSplits(pi.packageName);
+                        if (installed.length > 0) {
+                            for (String x : installed) sp.put(x);
+                            splitsSource = "installed";
+                        }
+                    }
                     o.put("splits", sp);
+                    o.put("splitsSource", splitsSource);
+                    boolean manifestSplit = manifestIndicatesSplit(new File(path));
+                    o.put("manifestSplit", manifestSplit);
                     String fn = new File(path).getName().toLowerCase();
-                    o.put("isSplitApk", fn.startsWith("split_")
+                    o.put("isSplitApk", manifestSplit
+                            || fn.startsWith("split_")
                             || fn.contains(".split.") || fn.endsWith("_split.apk"));
                 }
                 // zip 内容统计
@@ -1229,6 +1437,76 @@ public class MainActivity extends Activity {
         }
 
 
+        @JavascriptInterface
+        public String analyzeWorkspace(String ws) {
+            try {
+                File root = new File(ws);
+                if (!root.isDirectory()) return "{\"error\":\"工作区不存在\"}";
+                JSONObject o = new JSONObject();
+                String mi = manifestInfo(ws);
+                if (!mi.startsWith("ERROR")) {
+                    JSONObject m = new JSONObject(mi);
+                    Iterator<String> ks = m.keys();
+                    while (ks.hasNext()) { String k = ks.next(); o.put(k, m.get(k)); }
+                }
+                int dex = 0, so = 0, assets = 0, res = 0, total = 0;
+                long uncompressed = 0;
+                JSONArray dexList = new JSONArray(), soList = new JSONArray(), assetList = new JSONArray();
+                java.util.TreeSet<String> abiSet = new java.util.TreeSet<String>();
+                String framework = "原生", packer = "";
+                JSONArray packerEvidence = new JSONArray();
+                java.util.ArrayDeque<File> stack = new java.util.ArrayDeque<File>();
+                stack.push(root);
+                while (!stack.isEmpty()) {
+                    checkInterrupted();
+                    File cur = stack.pop();
+                    File[] fs = cur.listFiles();
+                    if (fs == null) continue;
+                    for (File f : fs) {
+                        String rel = root.toPath().relativize(f.toPath()).toString().replace('\\', '/');
+                        if (rel.startsWith(".snapshots") || rel.startsWith("out/") || rel.equals("out")
+                                || rel.startsWith("_splits")) continue;
+                        if (f.isDirectory()) { stack.push(f); continue; }
+                        total++; uncompressed += f.length();
+                        String ln = rel.toLowerCase(java.util.Locale.ROOT);
+                        if (rel.startsWith("lib/")) { String[] pp = rel.split("/"); if (pp.length > 2) abiSet.add(pp[1]); }
+                        if (ln.endsWith(".dex")) { dex++; JSONObject d = new JSONObject(); d.put("name", rel); d.put("size", f.length()); dexList.put(d); }
+                        String mp = packerForEntry(ln);
+                        if (mp != null) { if (packer.isEmpty()) packer = mp;
+                            if (mp.equals(packer) && packerEvidence.length() < 10) packerEvidence.put(rel); }
+                        if (ln.endsWith(".so")) { so++; if (soList.length() < 50) soList.put(rel);
+                            if (ln.contains("libflutter")) framework = "Flutter";
+                            else if (ln.contains("libunity") || ln.contains("libil2cpp")) framework = "Unity";
+                            else if (ln.contains("libreactnative") || ln.contains("libhermes")) framework = "React Native";
+                            else if (ln.contains("libmonodroid") || ln.contains("libxamarin")) framework = "Xamarin/.NET";
+                            else if (ln.contains("libcocos2d")) framework = "Cocos";
+                        } else if (rel.startsWith("assets/")) { assets++; if (assetList.length() < 50) assetList.put(rel); }
+                        else if (rel.startsWith("res/")) res++;
+                    }
+                }
+                o.put("workspace", ws); o.put("entries", total); o.put("dexCount", dex);
+                o.put("soCount", so); o.put("soList", soList); o.put("assetsCount", assets);
+                o.put("assetList", assetList); o.put("resCount", res); o.put("framework", framework);
+                o.put("packer", packer); o.put("packerEvidence", packerEvidence); o.put("dexList", dexList);
+                o.put("uncompressedSize", uncompressed);
+                JSONArray abiList = new JSONArray(); for (String a : abiSet) abiList.put(a);
+                o.put("abiList", abiList);
+                File splitsDir = new File(root, "_splits");
+                JSONArray sp = new JSONArray();
+                File[] sfs = splitsDir.listFiles();
+                if (sfs != null) for (File f : sfs) if (f.isDirectory()) sp.put(f.getName());
+                o.put("splits", sp); o.put("splitsSource", sp.length() > 0 ? "workspace" : "none");
+                JSONArray warns = new JSONArray();
+                warns.put("报告由当前工作区文件重新分析（Manifest/dex/so/assets/res/框架/加固）；证书与已安装 splits 不在此列");
+                o.put("warnings", warns);
+                return o.toString();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) {
+                try { JSONObject err = new JSONObject(); err.put("error", String.valueOf(e.getMessage())); return err.toString(); }
+                catch (Exception e2) { return "{\"error\":\"analyzeWorkspace failed\"}"; }
+            }
+        }
+
         private File workspaceRoot() {
             File root = new File(storageRoot(), "projects");
             root.mkdirs();
@@ -1262,8 +1540,7 @@ public class MainActivity extends Activity {
                     if (old.equals(stamp)) return dir.getAbsolutePath();
                     if (!old.contains("\n") && old.equals(apkPath)) {
                         // 旧版标记只有路径且相同：升级标记，不重解包以保留修改
-                        FileOutputStream mf = new FileOutputStream(marker);
-                        mf.write(stamp.getBytes("UTF-8")); mf.close();
+                        writeBytesAtomic(marker, stamp.getBytes("UTF-8"));
                         return dir.getAbsolutePath();
                     }
                     return "STALE\n" + dir.getAbsolutePath()
@@ -1283,19 +1560,18 @@ public class MainActivity extends Activity {
                             && !out.getCanonicalPath().startsWith(
                                     dirCanon + File.separator)) continue;
                     if (e.isDirectory()) { out.mkdirs(); continue; }
-                    out.getParentFile().mkdirs();
                     InputStream in = zip.getInputStream(e);
-                    FileOutputStream fos = new FileOutputStream(out);
-                    int n;
-                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                    fos.close(); in.close();
+                    try { extractEntry(in, out); } finally { in.close(); }
                 }
                 zip.close();
                 writeOrigHashes(dir);
-                FileOutputStream mf = new FileOutputStream(marker);
-                mf.write(stamp.getBytes("UTF-8")); mf.close();
+                writeBytesAtomic(marker, stamp.getBytes("UTF-8"));
                 return dir.getAbsolutePath();
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（工作区可能只解包了一部分，标记未更新）";
             } catch (Exception e) {
+                if (isCancelledCall())
+                    return "ERROR: 已取消（工作区可能只解包了一部分，标记未更新）";
                 return "ERROR: " + e.getMessage();
             }
         }
@@ -1304,40 +1580,56 @@ public class MainActivity extends Activity {
             try {
                 StringBuilder sb = new StringBuilder();
                 collectHashes(dir, dir, sb);
-                FileOutputStream fos = new FileOutputStream(new File(dir, ".orig_hashes"));
-                fos.write(sb.toString().getBytes("UTF-8"));
-                fos.close();
-            } catch (Exception ignored) {}
+                writeBytesAtomic(new File(dir, ".orig_hashes"),
+                        sb.toString().getBytes("UTF-8"));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("已取消");
+            } catch (Exception ignored) {
+                // 基线写失败不冒充：删掉可能残缺的旧基线，listDir 会标未知/已改
+                new File(dir, ".orig_hashes").delete();
+            }
+        }
+        private String escapeHashRel(String rel) {
+            return rel.replace("\\", "\\\\").replace("\t", "\\t")
+                    .replace("\n", "\\n").replace("\r", "\\r");
+        }
+        private String unescapeHashRel(String rel) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < rel.length(); i++) {
+                char c = rel.charAt(i);
+                if (c == '\\' && i + 1 < rel.length()) {
+                    char n = rel.charAt(++i);
+                    sb.append(n == 't' ? '\t' : n == 'n' ? '\n'
+                            : n == 'r' ? '\r' : n);
+                } else sb.append(c);
+            }
+            return sb.toString();
         }
         private void collectHashes(File root, File dir, StringBuilder sb,
                                    java.util.Map<String, String> map) throws Exception {
             File[] fs = dir.listFiles();
-            if (fs == null) return;
+            if (fs == null) throw new java.io.IOException(
+                    "无法列出目录，基线哈希不完整，已中止: " + dir);
+            java.util.Arrays.sort(fs);
             for (File f : fs) {
                 checkInterrupted();
                 String rel = root.toURI().relativize(f.toURI()).getPath();
                 if (rel.equals(".opened") || rel.equals(".orig_hashes")
                         || rel.startsWith("out/") || rel.startsWith(".snapshots/")
                         || rel.startsWith("_splits/")) continue;
+                if (isSymlink(f)) continue; // 链接不跟随、不进基线（防成环/指到区外）
                 if (f.isDirectory()) collectHashes(root, f, sb, map);
-                else {
+                else if (f.isFile()) {
                     String h = sha256(f);
-                    sb.append(rel).append('\t').append(h).append('\n');
+                    sb.append(escapeHashRel(rel)).append('\t').append(h)
+                            .append('\t').append(f.length()).append('\n');
                     if (map != null) map.put(rel, h);
                 }
             }
         }
         private void collectHashes(File root, File dir, StringBuilder sb) throws Exception {
-            File[] fs = dir.listFiles();
-            if (fs == null) return;
-            for (File f : fs) {
-                String rel = root.toURI().relativize(f.toURI()).getPath();
-                if (rel.equals(".opened") || rel.equals(".orig_hashes")
-                        || rel.startsWith("out/") || rel.startsWith(".snapshots/")
-                        || rel.startsWith("_splits/")) continue;
-                if (f.isDirectory()) collectHashes(root, f, sb);
-                else sb.append(rel).append('\t').append(sha256(f)).append('\n');
-            }
+            collectHashes(root, dir, sb, null);
         }
         private String sha256(File f) throws Exception {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -1352,28 +1644,47 @@ public class MainActivity extends Activity {
         private final ConcurrentHashMap<String, Object[]> origHashCache =
                 new ConcurrentHashMap<String, Object[]>();
         private java.util.Map<String, String> origHashes(File dir) {
+            Object[] c = origHashData(dir);
+            return (java.util.Map<String, String>) c[2];
+        }
+        private java.util.Map<String, Long> origSizes(File dir) {
+            Object[] c = origHashData(dir);
+            return (java.util.Map<String, Long>) c[3];
+        }
+        /** 返回 {mtime,length,hashMap,sizeMap}，带缓存；旧两字段格式 size 缺失。 */
+        private Object[] origHashData(File dir) {
             File hf0 = new File(dir, ".orig_hashes");
             String cacheKey = dir.getAbsolutePath();
             Object[] cached = origHashCache.get(cacheKey);
             if (cached != null && hf0.exists()
                     && ((Long) cached[0]).longValue() == hf0.lastModified()
                     && ((Long) cached[1]).longValue() == hf0.length())
-                return (java.util.Map<String, String>) cached[2];
+                return cached;
             java.util.Map<String, String> map = new java.util.HashMap<String, String>();
+            java.util.Map<String, Long> sizes = new java.util.HashMap<String, Long>();
             try {
-                File hf = hf0;
-                if (!hf.exists()) return map;
-                for (String line : new String(java.nio.file.Files.readAllBytes(
-                        hf.toPath()), "UTF-8").split("\n")) {
-                    int t = line.indexOf('\t');
-                    if (t > 0) map.put(line.substring(0, t), line.substring(t + 1).trim());
+                if (hf0.exists()) {
+                    for (String line : new String(java.nio.file.Files.readAllBytes(
+                            hf0.toPath()), "UTF-8").split("\n")) {
+                        String[] parts = line.split("\t", -1);
+                        if (parts.length >= 2 && !parts[0].isEmpty()) {
+                            String rel = unescapeHashRel(parts[0]);
+                            map.put(rel, parts[1].trim());
+                            if (parts.length >= 3) {
+                                try { sizes.put(rel, Long.valueOf(
+                                        Long.parseLong(parts[2].trim()))); }
+                                catch (Exception ignored) {}
+                            }
+                        }
+                    }
                 }
-                origHashCache.put(cacheKey, new Object[]{
-                        Long.valueOf(hf.lastModified()), Long.valueOf(hf.length()), map});
             } catch (Exception ignored) {}
-            return map;
+            Object[] data = new Object[]{Long.valueOf(hf0.lastModified()),
+                    Long.valueOf(hf0.length()), map, sizes};
+            if (origHashCache.size() > 200) origHashCache.clear();
+            origHashCache.put(cacheKey, data);
+            return data;
         }
-
         @JavascriptInterface
         public String openWorkspaceSplits(String apkPath, String pkg,
                                           String splitsJson, boolean force) {
@@ -1381,11 +1692,22 @@ public class MainActivity extends Activity {
             if (r.startsWith("ERROR") || r.startsWith("STALE")) return r;
             try {
                 JSONArray arr = new JSONArray(splitsJson == null ? "[]" : splitsJson);
-                if (arr.length() == 0) return r;
+                if (arr.length() == 0) {
+                    // 来源兜底：调用方没给 split 列表时，若 Manifest 声明 split
+                    // 依赖或已安装应用确有 split，用已安装 split 解包到 _splits。
+                    String[] installed = installedSplits(pkg);
+                    if (installed.length == 0
+                            || !manifestIndicatesSplit(new File(apkPath)))
+                        return r;
+                    arr = new JSONArray();
+                    for (String x : installed) arr.put(x);
+                }
                 File ws = new File(r);
+                java.util.Set<String> usedNames = new java.util.HashSet<String>();
                 for (int i = 0; i < arr.length(); i++) {
                     String sp = arr.optString(i);
                     String name = new File(sp).getName().replaceAll("(?i)\\.apk$", "");
+                    if (!usedNames.add(name)) name = name + "-" + i;
                     File dir = new File(ws, "_splits/" + name);
                     if (dir.exists() && !force) continue;
                     if (force && dir.exists()) deleteRec(dir);
@@ -1400,15 +1722,14 @@ public class MainActivity extends Activity {
                         File out = new File(dir, e.getName());
                         if (!out.getCanonicalPath().startsWith(canon + File.separator)) continue;
                         if (e.isDirectory()) { out.mkdirs(); continue; }
-                        out.getParentFile().mkdirs();
                         InputStream in = zip.getInputStream(e);
-                        FileOutputStream fos = new FileOutputStream(out);
-                        int n; while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                        fos.close(); in.close();
+                        try { extractEntry(in, out); } finally { in.close(); }
                     }
                     zip.close();
                 }
                 return r;
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（split 可能只解包了一部分，_splits 不完整）";
             } catch (Exception e) { return "ERROR: split 解包失败: " + e.getMessage(); }
         }
 
@@ -1416,14 +1737,18 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String reopenMerge(String apkPath, String pkg) {
             File tmp = null;
+            int updated = 0, kept = 0, removed = 0, keptDeleted = 0;
+            int userDeleted = 0, userCreatedKept = 0, conflicts = 0;
+            boolean started = false;
             try {
                 String safePkg = pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
+                if (safePkg.isEmpty() || safePkg.contains(".."))
+                    return "ERROR: 包名不合法";
                 File dir = new File(workspaceRoot(), safePkg);
                 java.util.Map<String, String> orig = origHashes(dir);
-                // 合并会批量覆盖/删除：先整区捕获（无 active 快照时无操作，失败则中止）
                 captureChecked(dir.getAbsolutePath());
-                tmp = new File(workspaceRoot(), safePkg + ".tmp-merge");
-                deleteRec(tmp);
+                tmp = new File(workspaceRoot(), safePkg + ".tmp-merge-"
+                        + System.nanoTime());
                 tmp.mkdirs();
                 ZipFile zip = new ZipFile(apkPath);
                 try {
@@ -1436,11 +1761,8 @@ public class MainActivity extends Activity {
                         File out = new File(tmp, e.getName());
                         if (!out.getCanonicalPath().startsWith(canon + File.separator)) continue;
                         if (e.isDirectory()) { out.mkdirs(); continue; }
-                        out.getParentFile().mkdirs();
                         InputStream in = zip.getInputStream(e);
-                        FileOutputStream fos = new FileOutputStream(out);
-                        int n; while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-                        fos.close(); in.close();
+                        try { extractEntry(in, out); } finally { in.close(); }
                     }
                 } finally { zip.close(); }
                 // 新版基线哈希取自新 APK 解包结果，绝不能对合并后的工作区
@@ -1448,57 +1770,148 @@ public class MainActivity extends Activity {
                 java.util.Map<String, String> newHashes =
                         new java.util.HashMap<String, String>();
                 collectHashes(tmp, tmp, new StringBuilder(), newHashes);
-                int updated = 0, kept = 0, removed = 0, keptDeleted = 0;
-                for (java.util.Map.Entry<String, String> e : newHashes.entrySet()) {
+                java.util.Map<String, String> baseline =
+                        new java.util.HashMap<String, String>(newHashes);
+                java.util.List<String> newRels =
+                        new ArrayList<String>(newHashes.keySet());
+                java.util.Collections.sort(newRels);
+                started = true;
+                for (String rel : newRels) {
                     checkInterrupted();
-                    String rel = e.getKey();
                     File srcF = new File(tmp, rel);
                     File dst = new File(dir, rel);
                     String oldHash = orig.get(rel);
-                    boolean modified = dst.exists() && oldHash != null
-                            && !oldHash.equals(sha256(dst));
-                    if (modified) { kept++; continue; }
-                    dst.getParentFile().mkdirs();
+                    String newHash = newHashes.get(rel);
+                    if (!lexists(dst)) {
+                        if (oldHash != null) {
+                            // 用户删掉的文件：不恢复，基线记新版哈希，
+                            // 下次合并仍识别为用户删除。
+                            userDeleted++;
+                            continue;
+                        }
+                        if (!ensureParentDirs(dir, rel, orig, newHashes)) {
+                            conflicts++; kept++;
+                            continue;
+                        }
+                        copyRec(srcF, dst);
+                        updated++;
+                        continue;
+                    }
+                    if (isSymlink(dst)) { kept++; conflicts++; continue; }
+                    if (dst.isDirectory()) {
+                        // 文件↔目录互换：目录非空（含用户内容）不整删覆盖
+                        String[] kids = dst.list();
+                        if (kids != null && kids.length == 0
+                                && oldHash != null) {
+                            dst.delete();
+                            copyRec(srcF, dst);
+                            updated++;
+                        } else { kept++; conflicts++; }
+                        continue;
+                    }
+                    String dstHash = sha256(dst);
+                    if (dstHash.equals(newHash)) continue; // 已是新版内容
+                    if (oldHash == null) {
+                        // 用户新建文件与新版同路径：不覆盖，保留用户文件
+                        userCreatedKept++; kept++;
+                        continue;
+                    }
+                    if (!oldHash.equals(dstHash)) { kept++; continue; }
+                    if (!ensureParentDirs(dir, rel, orig, newHashes)) {
+                        conflicts++; kept++;
+                        continue;
+                    }
                     copyRec(srcF, dst);
                     updated++;
                 }
-                // 新版已删除的文件：未改的清掉，改过的保留并继续以旧哈希为基线
-                java.util.Map<String, String> baseline =
-                        new java.util.HashMap<String, String>(newHashes);
+                // 新版已删除的文件：未改的清掉，改过/换成目录或链接的保留
                 for (java.util.Map.Entry<String, String> e : orig.entrySet()) {
+                    checkInterrupted();
                     String rel = e.getKey();
                     if (newHashes.containsKey(rel)) continue;
                     File dst = new File(dir, rel);
-                    if (!dst.exists()) continue;
+                    if (!lexists(dst)) continue;
+                    if (isSymlink(dst) || dst.isDirectory()) {
+                        baseline.put(rel, e.getValue());
+                        keptDeleted++;
+                        continue;
+                    }
                     if (e.getValue().equals(sha256(dst))) {
-                        deleteRec(dst);
-                        removed++;
+                        if (deleteRecChecked(dst)) removed++;
+                        else { baseline.put(rel, e.getValue()); keptDeleted++; }
                     } else {
                         baseline.put(rel, e.getValue());
                         keptDeleted++;
                     }
                 }
-                // 写基线（新版哈希 + 保留的已删文件旧哈希），不含用户修改哈希
                 StringBuilder hb = new StringBuilder();
                 java.util.List<String> keys = new ArrayList<String>(baseline.keySet());
                 java.util.Collections.sort(keys);
-                for (String rel : keys)
-                    hb.append(rel).append('\t').append(baseline.get(rel)).append('\n');
-                FileOutputStream hf = new FileOutputStream(new File(dir, ".orig_hashes"));
-                hf.write(hb.toString().getBytes("UTF-8")); hf.close();
+                for (String rel : keys) {
+                    File bf = new File(tmp, rel);
+                    long sz = bf.isFile() ? bf.length()
+                            : new File(dir, rel).length();
+                    hb.append(escapeHashRel(rel)).append('\t')
+                            .append(baseline.get(rel)).append('\t')
+                            .append(sz).append('\n');
+                }
+                writeBytesAtomic(new File(dir, ".orig_hashes"),
+                        hb.toString().getBytes("UTF-8"));
                 origHashCache.remove(dir.getAbsolutePath());
                 File apk = new File(apkPath);
-                FileOutputStream mf = new FileOutputStream(new File(dir, ".opened"));
-                mf.write((apkPath + "\n" + apk.length() + "\n" + apk.lastModified())
-                        .getBytes("UTF-8"));
-                mf.close();
+                writeBytesAtomic(new File(dir, ".opened"),
+                        (apkPath + "\n" + apk.length() + "\n" + apk.lastModified())
+                                .getBytes("UTF-8"));
                 return dir.getAbsolutePath() + "\n合并完成：更新未改文件 " + updated
                         + " 个，保留你的修改 " + kept + " 个，清理新版已删文件 "
                         + removed + " 个"
-                        + (keptDeleted > 0 ? "，新版已删但你改过而保留 " + keptDeleted + " 个" : "");
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
-            catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                        + (userDeleted > 0 ? "，你删掉的文件未恢复 " + userDeleted + " 个" : "")
+                        + (userCreatedKept > 0 ? "，你新建的同路径文件未覆盖 " + userCreatedKept + " 个" : "")
+                        + (keptDeleted > 0 ? "，新版已删但你改过而保留 " + keptDeleted + " 个" : "")
+                        + (conflicts > 0 ? "，文件/目录互换等冲突保留 " + conflicts + " 个" : "");
+            } catch (InterruptedException e) {
+                return started
+                        ? "PARTIAL 已取消：已更新 " + updated + " 个文件，基线未更新，可重新合并（你的修改/删除仍会被识别）"
+                        : "ERROR: 已取消（未开始合并）";
+            }
+            catch (Exception e) {
+                return started
+                        ? "PARTIAL 合并中断：" + e.getMessage() + "（已更新 "
+                                + updated + " 个文件，基线未更新，可重新合并）"
+                        : "ERROR: " + e.getMessage();
+            }
             finally { if (tmp != null) deleteRec(tmp); }
+        }
+
+        /**
+         * 确保 rel 的父目录链是目录。祖先是文件时：该文件是旧版未改文件且
+         * 新版已无此文件（文件→目录互换）才删掉建目录；用户改过/新建的
+         * 祖先文件不删，返回 false 让调用方记冲突保留。
+         */
+        private boolean ensureParentDirs(File dir, String rel,
+                                         java.util.Map<String, String> orig,
+                                         java.util.Map<String, String> newHashes)
+                throws Exception {
+            String[] parts = rel.split("/");
+            File cur = dir;
+            StringBuilder curRel = new StringBuilder();
+            for (int i = 0; i < parts.length - 1; i++) {
+                if (curRel.length() > 0) curRel.append('/');
+                curRel.append(parts[i]);
+                cur = new File(cur, parts[i]);
+                if (isSymlink(cur)) return false;
+                if (cur.isDirectory()) continue;
+                if (lexists(cur)) {
+                    String aRel = curRel.toString();
+                    String oh = orig.get(aRel);
+                    if (oh == null || newHashes.containsKey(aRel)
+                            || !oh.equals(sha256(cur)))
+                        return false;
+                    if (!deleteRecChecked(cur)) return false;
+                }
+                if (!cur.mkdirs() && !cur.isDirectory()) return false;
+            }
+            return true;
         }
 
 
@@ -1542,26 +1955,57 @@ public class MainActivity extends Activity {
                         if (new File(probe, ".orig_hashes").exists()) { wsRoot = probe; break; }
                         probe = probe.getParentFile();
                     }
-                    if (wsRoot != null) orig = origHashes(wsRoot);
+                    java.util.Map<String, Long> origSz = null;
+                    if (wsRoot != null) {
+                        orig = origHashes(wsRoot);
+                        origSz = origSizes(wsRoot);
+                    }
+                    // 列目录哈希预算：大文件/多文件不卡死界面，超预算标未知不猜
+                    long hashBudget = 32L * 1024 * 1024;
+                    int shown = 0;
                     for (File f : files) {
                         checkInterrupted();
                         if (f.getName().equals(".opened")
                                 || f.getName().equals(".orig_hashes")) continue;
+                        if (shown >= 2000) {
+                            // 截断仍保持合法 JSON 数组，末尾放标记项不污染结构
+                            JSONObject t = new JSONObject();
+                            t.put("name", "…(已截断，共 " + files.length + " 项)");
+                            t.put("path", dir.getAbsolutePath());
+                            t.put("dir", false); t.put("size", 0);
+                            t.put("mtime", 0); t.put("modified", false);
+                            t.put("modifiedUnknown", true);
+                            t.put("truncated", true);
+                            arr.put(t);
+                            break;
+                        }
+                        shown++;
                         JSONObject o = new JSONObject();
                         o.put("name", f.getName());
                         o.put("path", f.getAbsolutePath());
                         o.put("dir", f.isDirectory());
+                        o.put("symlink", isSymlink(f));
                         o.put("size", f.isDirectory() ? 0 : f.length());
                         o.put("mtime", f.lastModified());
                         boolean modified = false, modifiedUnknown = false;
-                        if (orig != null && !f.isDirectory()) {
+                        if (orig != null && !f.isDirectory() && !isSymlink(f)) {
                             String rel = wsRoot.toURI().relativize(f.toURI()).getPath();
                             String oh = orig.get(rel);
+                            Long osz = origSz == null ? null : origSz.get(rel);
                             if (oh == null) modified = true;
-                            else if (f.length() > 64L * 1024 * 1024
-                                    && shaCache.get(f.getAbsolutePath()) == null)
-                                modifiedUnknown = true;
-                            else modified = !oh.equals(sha256Cached(f));
+                            else if (osz != null && osz.longValue() != f.length())
+                                modified = true; // 大小已变，不用哈希
+                            else if (shaCache.get(f.getAbsolutePath()) != null)
+                                modified = !oh.equals(sha256Cached(f));
+                            else if (f.length() > 16L * 1024 * 1024
+                                    || f.length() > hashBudget)
+                                modifiedUnknown = true; // 大文件列目录不现算哈希
+                            else {
+                                hashBudget -= f.length();
+                                modified = !oh.equals(sha256Cached(f));
+                            }
+                        } else if (orig != null && isSymlink(f)) {
+                            modifiedUnknown = true;
                         }
                         o.put("modified", modified);
                         o.put("modifiedUnknown", modifiedUnknown);
@@ -1598,26 +2042,17 @@ public class MainActivity extends Activity {
             try {
                 checkInterrupted();
                 File target = new File(path);
-                if (target.isDirectory()) return "ERROR: 目标是目录: " + path;
+                if (target.isDirectory() && !isSymlink(target))
+                    return "ERROR: 目标是目录: " + path;
                 captureChecked(path);
-                if (target.getParentFile() != null) target.getParentFile().mkdirs();
-                // 临时文件+重命名，写一半被杀不留半截文件
-                File tmp = new File(target.getParentFile(),
-                        target.getName() + ".tmp-" + System.nanoTime());
-                FileOutputStream fos = new FileOutputStream(tmp);
-                fos.write((content == null ? "" : content).getBytes("UTF-8"));
-                fos.close();
-                if (!tmp.renameTo(target)) {
-                    FileOutputStream direct = new FileOutputStream(target);
-                    direct.write((content == null ? "" : content).getBytes("UTF-8"));
-                    direct.close();
-                    tmp.delete();
-                }
+                writeBytesAtomic(target,
+                        (content == null ? "" : content).getBytes("UTF-8"));
                 return "OK";
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（未落盘，原文件未动）";
+            }
             catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
-
 
         @JavascriptInterface
         public String listProjects() {
@@ -1632,7 +2067,11 @@ public class MainActivity extends Activity {
                     o.put("size", dirSize(d));
                     File snaps = new File(d, ".snapshots");
                     File[] sf = snaps.listFiles();
-                    o.put("snapshots", sf == null ? 0 : sf.length);
+                    int snapCount = 0;
+                    if (sf != null) for (File x : sf)
+                        if (x.isDirectory() && !isSymlink(x)
+                                && !x.getName().startsWith(".")) snapCount++;
+                    o.put("snapshots", snapCount);
                     arr.put(o);
                 }
                 return arr.toString();
@@ -1642,18 +2081,109 @@ public class MainActivity extends Activity {
         }
 
         private long dirSize(File d) {
+            if (isSymlink(d)) return 0; // 不跟随，防成环
             long total = 0;
             File[] fs = d.listFiles();
-            if (fs == null) return 0;
-            for (File f : fs) total += f.isDirectory() ? dirSize(f) : f.length();
+            if (fs == null) return d.isFile() ? d.length() : 0;
+            for (File f : fs) {
+                if (isSymlink(f)) continue;
+                total += f.isDirectory() ? dirSize(f) : f.length();
+            }
             return total;
         }
 
 
+        /**
+         * Manifest 是否声明 split 依赖：二进制 Manifest 字符串池含
+         * splitName/isSplitRequired/requiredSplitTypes 等属性名即判定。
+         * 入参可为工作区 Manifest 文件或 APK 路径（读 zip 内 Manifest）。
+         */
+        private boolean manifestIndicatesSplit(File mfOrApk) {
+            try {
+                byte[] data;
+                if (mfOrApk.getName().toLowerCase().endsWith(".apk")) {
+                    ZipFile zip = new ZipFile(mfOrApk);
+                    try {
+                        ZipEntry e = zip.getEntry("AndroidManifest.xml");
+                        if (e == null) return false;
+                        InputStream in = zip.getInputStream(e);
+                        java.io.ByteArrayOutputStream bos =
+                                new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                        in.close();
+                        data = bos.toByteArray();
+                    } finally { zip.close(); }
+                } else {
+                    if (!mfOrApk.isFile()) return false;
+                    data = java.nio.file.Files.readAllBytes(mfOrApk.toPath());
+                }
+                String[] markers = {"splitName", "isSplitRequired",
+                        "requiredSplitTypes", "splitTypes", "configForSplit"};
+                for (String marker : markers) {
+                    if (containsBytes(data, marker.getBytes("UTF-8"))
+                            || containsBytes(data, marker.getBytes("UTF-16LE")))
+                        return true;
+                }
+                return false;
+            } catch (Exception e) { return false; }
+        }
+        private boolean containsBytes(byte[] hay, byte[] needle) {
+            if (needle.length == 0) return true;
+            outer:
+            for (int i = 0; i + needle.length <= hay.length; i++) {
+                for (int j = 0; j < needle.length; j++)
+                    if (hay[i + j] != needle[j]) continue outer;
+                return true;
+            }
+            return false;
+        }
+        /** 已安装应用的 split 路径（兜底来源），无/未装返回空数组。 */
+        private String[] installedSplits(String pkg) {
+            try {
+                if (pkg == null || pkg.trim().isEmpty()) return new String[0];
+                ApplicationInfo ai = getPackageManager()
+                        .getApplicationInfo(pkg.trim(), 0);
+                return ai.splitSourceDirs == null
+                        ? new String[0] : ai.splitSourceDirs;
+            } catch (Exception e) { return new String[0]; }
+        }
+
         // 统一打包：packApk/packApkEx/packVersion/packApkOld 全部走这里，
-        // 行为一致：产物不覆盖旧文件、改版本前捕获、失败恢复工作区
-        // Manifest 并清理残产物。只传 version_code（newName 空）也可用。
+        // 行为一致：产物统一在工作区 out/、不覆盖旧文件、改版本前捕获、
+        // 失败恢复工作区 Manifest 并清理残产物。只传 version_code 也可用。
         private String packInternal(String wsPath, String outputName,
+                                    String newName, int newCode,
+                                    String ksPath, String ksPass,
+                                    String alias, String keyPass,
+                                    boolean toStorageOutput) {
+            String lockKey;
+            try {
+                lockKey = new File(wsPath == null ? "" : wsPath)
+                        .getCanonicalPath();
+            } catch (Exception e) { lockKey = String.valueOf(wsPath); }
+            java.util.concurrent.locks.ReentrantLock lock = packLocks.get(lockKey);
+            if (lock == null) {
+                java.util.concurrent.locks.ReentrantLock fresh =
+                        new java.util.concurrent.locks.ReentrantLock();
+                lock = packLocks.putIfAbsent(lockKey, fresh);
+                if (lock == null) lock = fresh;
+            }
+            try {
+                lock.lockInterruptibly();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 打包已取消（等待同工作区打包锁时取消，未做修改）";
+            }
+            try {
+                return packInternalLocked(wsPath, outputName, newName, newCode,
+                        ksPath, ksPass, alias, keyPass, toStorageOutput);
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        private String packInternalLocked(String wsPath, String outputName,
                                     String newName, int newCode,
                                     String ksPath, String ksPass,
                                     String alias, String keyPass,
@@ -1663,6 +2193,7 @@ public class MainActivity extends Activity {
             File manifest = null;
             byte[] manifestBackup = null;
             boolean manifestPatched = false;
+            StringBuilder manifestWarnings = new StringBuilder();
             try {
                 checkInterrupted();
                 File ws = new File(wsPath == null ? "" : wsPath);
@@ -1671,8 +2202,11 @@ public class MainActivity extends Activity {
                 if (newCode < 0) return "ERROR: 打包失败[版本号] versionCode 不能为负数";
                 if (isRefString(vn))
                     return "ERROR: 打包失败[版本号] versionName 不能是资源引用 " + vn;
-                if (vn.matches(".*[\\x00-\\x1f].*"))
-                    return "ERROR: 打包失败[版本号] versionName 含控制字符";
+                // packVersion/打包统一格式校验：字母数字开头，只含 . _ + -
+                if (!vn.isEmpty() && !vn.matches(
+                        "[0-9A-Za-z][0-9A-Za-z._+-]*"))
+                    return "ERROR: 打包失败[版本号] versionName 格式不合法: " + vn
+                            + "（只能字母数字开头，含 . _ + -，不能有空格/斜杠）";
                 String pre = Packer.precheck(ws);
                 if (!"OK".equals(pre)) return "ERROR: 打包失败[" + stage + "] " + pre;
                 if (!vn.isEmpty() || newCode > 0) {
@@ -1680,21 +2214,21 @@ public class MainActivity extends Activity {
                     manifest = new File(ws, "AndroidManifest.xml");
                     manifestBackup = java.nio.file.Files.readAllBytes(manifest.toPath());
                     Axml.Info cur = Axml.parse(manifestBackup);
+                    if (newCode > 0 && cur.versionCode > 0
+                            && newCode < cur.versionCode)
+                        return "ERROR: 打包失败[版本号] versionCode 不能倒退：当前 "
+                                + cur.versionCode + "，传了 " + newCode
+                                + "，未做任何修改";
                     Axml.Edit ed = new Axml.Edit();
                     if (!vn.isEmpty() && !vn.equals(cur.versionName)) ed.versionName = vn;
                     if (newCode > 0 && newCode != cur.versionCode)
                         ed.versionCode = Integer.valueOf(newCode);
                     if (ed.versionName != null || ed.versionCode != null) {
                         captureChecked(manifest.getAbsolutePath());
-                        byte[] out = Axml.edit(manifestBackup, ed);
-                        File tmp = new File(ws, "AndroidManifest.xml.tmp-"
-                                + System.nanoTime());
-                        FileOutputStream fos = new FileOutputStream(tmp);
-                        fos.write(out); fos.close();
-                        if (!tmp.renameTo(manifest)) {
-                            FileOutputStream d = new FileOutputStream(manifest);
-                            d.write(out); d.close(); tmp.delete();
-                        }
+                        Axml.EditResult er = Axml.editWithReport(manifestBackup, ed);
+                        for (String w : er.warnings)
+                            manifestWarnings.append("\n警告: ").append(w);
+                        writeBytesAtomic(manifest, er.data);
                         manifestPatched = true;
                         String pre2 = Packer.precheck(ws);
                         if (!"OK".equals(pre2))
@@ -1719,35 +2253,71 @@ public class MainActivity extends Activity {
                 Packer.zipWorkspace(ws, unsigned);
                 checkInterrupted();
                 stage = "签名";
+                Packer.SignResult signResult;
                 if (ksPath != null && !ksPath.trim().isEmpty())
-                    Packer.signCustom(unsigned, signed, ksPath.trim(),
-                            ksPass == null ? "" : ksPass, alias, keyPass);
-                else Packer.sign(MainActivity.this, unsigned, signed);
+                    signResult = Packer.signCustomWithResult(unsigned, signed,
+                            ksPath.trim(), ksPass == null ? "" : ksPass,
+                            alias, keyPass);
+                else signResult = Packer.signWithResult(
+                        MainActivity.this, unsigned, signed);
+                checkInterrupted();
                 long size = signed.length();
                 if (size <= 0) throw new Exception("签名产物为空");
                 boolean splitLeft = new File(ws, "_splits").isDirectory()
                         && !new File(ws, "_splits/.merged").exists();
+                boolean manifestSplit = manifestIndicatesSplit(
+                        new File(ws, "AndroidManifest.xml"));
+                String unsignedNote = "";
+                if (unsigned != null && unsigned.exists()
+                        && !unsigned.delete())
+                    unsignedNote = "\n警告：未签名临时包删除失败: "
+                            + unsigned.getAbsolutePath();
+                unsigned = null;
                 return "OK 打包完成\n产物路径: " + signed.getAbsolutePath()
                         + "\n大小: " + size + " 字节"
+                        + "\n签名别名: " + signResult.alias
+                        + "\n证书 SHA-256 指纹: " + signResult.certSha256
+                        + (signResult.certSubject == null ? ""
+                            : "\n证书主题: " + signResult.certSubject)
                         + (ksPath != null && !ksPath.trim().isEmpty()
                             ? "\n已用自定义 keystore 签名。" : "\n测试签名与原版不同，安装前先卸载原版。")
-                        + (splitLeft ? "\n注意：这是单 base 包，split 资源/lib 在 _splits/ 未打入；需要完整包先合并 split。" : "");
+                        + manifestWarnings
+                        + unsignedNote
+                        + (splitLeft ? "\n注意：这是单 base 包，split 资源/lib 在 _splits/ 未打入；需要完整包先合并 split。" : "")
+                        + (manifestSplit && splitLeft
+                            ? "\n注意：Manifest 声明了 split 依赖，单 base 包安装可能报 INSTALL_FAILED_MISSING_SPLIT（缺少 split 分包）。"
+                            : "");
             } catch (Exception e) {
-                // 失败：恢复工作区 Manifest、删残产物，不留假成功状态
+                // 失败：恢复工作区 Manifest、删残产物；恢复/删除失败如实报告，
+                // 不假装已恢复。
+                String restoreNote = "";
                 if (manifestPatched && manifest != null && manifestBackup != null) {
+                    boolean wasInterrupted = Thread.interrupted();
                     try {
-                        FileOutputStream fos = new FileOutputStream(manifest);
-                        fos.write(manifestBackup); fos.close();
-                    } catch (Exception ignored) {}
+                        writeBytesAtomic(manifest, manifestBackup);
+                        restoreNote = "（工作区 Manifest 已恢复原样）";
+                    } catch (Exception re) {
+                        restoreNote = "（警告：工作区 Manifest 恢复失败: "
+                                + re.getMessage()
+                                + "，当前 Manifest 可能是改过的版本号，请用快照回滚）";
+                    } finally {
+                        if (wasInterrupted) Thread.currentThread().interrupt();
+                    }
                 }
-                if (signed != null && signed.exists()) signed.delete();
-                if (e instanceof InterruptedException) return "ERROR: 打包已取消（工作区 Manifest 已恢复）";
+                String cleanupNote = "";
+                if (signed != null && signed.exists() && !signed.delete())
+                    cleanupNote += "（警告：残产物删除失败: "
+                            + signed.getAbsolutePath() + "）";
+                if (unsigned != null && unsigned.exists() && !unsigned.delete())
+                    cleanupNote += "（警告：未签名临时包删除失败: "
+                            + unsigned.getAbsolutePath() + "）";
+                if (e instanceof InterruptedException
+                        || isCancelledCall())
+                    return "ERROR: 打包已取消" + restoreNote + cleanupNote;
                 String m = e.getMessage();
                 return "ERROR: 打包失败[" + stage + "] "
                         + (m == null ? e.getClass().getSimpleName() : m)
-                        + (manifestPatched ? "（工作区 Manifest 已恢复原样）" : "");
-            } finally {
-                if (unsigned != null && unsigned.exists()) unsigned.delete();
+                        + restoreNote + cleanupNote;
             }
         }
 
@@ -1756,7 +2326,8 @@ public class MainActivity extends Activity {
                                   String newName, int newCode) {
             if ((newName == null || newName.trim().isEmpty()) && newCode <= 0)
                 return "ERROR: 填新 versionName 或 versionCode";
-            return packInternal(wsPath, "", newName, newCode, "", "", "", "", true);
+            // 旧入口与 packApk/packApkEx 统一：产物都在工作区 out/
+            return packInternal(wsPath, "", newName, newCode, "", "", "", "", false);
         }
 
 
@@ -1782,18 +2353,25 @@ public class MainActivity extends Activity {
             try { checkInterrupted(); }
             catch (InterruptedException e) { return "ERROR: 已取消"; }
             if (pkg == null) pkg = "";
-            if (!pkg.isEmpty() && !pkg.matches("[A-Za-z0-9_.]+"))
+            if (!pkg.isEmpty() && !isValidPkg(pkg))
                 return "ERROR: 包名不合法，已拒绝拼接命令";
             int n = Math.max(100, Math.min(5000, lines));
+            // 包名精确 token：com.example 不匹配 com.example2
             String pattern = pkg.isEmpty() ? "AndroidRuntime|FATAL"
-                    : pkg.replace(".", "\\.") + "|AndroidRuntime|FATAL";
+                    : pkg.replace(".", "\\.")
+                            + "([^A-Za-z0-9_.]|$)|AndroidRuntime|FATAL";
             String cmd = "logcat -d -t " + n + " | grep -i -E '" + pattern
                     + "' | tail -n 200";
             try {
                 CmdResult r = runSu(cmd, 30000);
-                if (!r.out.trim().isEmpty()) return r.out;
-                return r.err.trim().isEmpty() ? "" : "ERROR: " + r.err.trim();
+                if (r.cancelled) return "ERROR: 已取消"
+                        + (r.out.trim().isEmpty() ? "" : "\n" + r.out);
+                String note = (r.timeout ? "（logcat 超时，以下为已输出部分）\n" : "")
+                        + (r.truncated ? "（输出过长已截断）\n" : "");
+                if (!r.out.trim().isEmpty()) return note + r.out;
+                return r.err.trim().isEmpty() ? note : "ERROR: " + r.err.trim();
             } catch (Exception e) {
+                if (isCancelledCall()) return "ERROR: 已取消";
                 // 无 root 时退回普通 logcat（只能看本应用相关日志）
                 try {
                     CmdResult r = runCmd(new String[]{"sh", "-c", cmd}, 30000);
@@ -1805,7 +2383,6 @@ public class MainActivity extends Activity {
                 }
             }
         }
-
 
         @JavascriptInterface
         public String deviceInfo() {
@@ -1941,7 +2518,8 @@ public class MainActivity extends Activity {
                 searchDir(new File(ws),keyword.toLowerCase(),hits);
                 JSONObject o=new JSONObject();o.put("hits",hits);
                 o.put("truncated",hits.length()>=200);return o.toString();
-            }catch(Exception e){return "ERROR: "+e.getMessage();}
+            }catch(InterruptedException e){return "ERROR: 已取消";}
+            catch(Exception e){return "ERROR: "+e.getMessage();}
         }
         private void searchDir(File dir,String kw,JSONArray hits)throws Exception{
             checkInterrupted();
@@ -1952,6 +2530,7 @@ public class MainActivity extends Activity {
                 if(hits.length()>=200)return;
                 String dn=f.getName();
                 if(dn.equals(".snapshots")||dn.equals("out")||dn.equals("_splits"))continue;
+                if(isSymlink(f))continue;
                 if(f.isDirectory()){searchDir(f,kw,hits);continue;}
                 if(f.length()>512*1024)continue;
                 String n=f.getName().toLowerCase();
@@ -1971,75 +2550,151 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String fileOp(String op,String path,String arg){
+            boolean mutating = false;
             try{
                 checkInterrupted();
                 File f=new File(path);
                 if("create".equals(op)){
+                    if(lexists(f))return "ERROR: 已存在: "+path;
                     captureChecked(path);
                     if(f.getParentFile()!=null)f.getParentFile().mkdirs();
-                    return f.createNewFile()?"OK":"ERROR: 已存在或创建失败";}
+                    return f.createNewFile()?"OK":"ERROR: 创建失败";}
                 if("mkdir".equals(op)){
+                    if(lexists(f))return "ERROR: 已存在: "+path;
                     captureChecked(path);
-                    return f.mkdirs()?"OK":"ERROR: 创建失败";}
+                    return f.mkdirs()&&f.isDirectory()?"OK":"ERROR: 创建失败";}
                 if("delete".equals(op)){
+                    if(!lexists(f))return "ERROR: 不存在: "+path;
                     captureChecked(path);
-                    return deleteRec(f)?"OK":"ERROR: 删除失败";}
+                    mutating=true;
+                    return deleteRecChecked(f)?"OK"
+                            :"PARTIAL 删除未完成（部分文件可能已删）: "+path;}
                 if("copy".equals(op)||"move".equals(op)){
                     if(arg==null||arg.trim().isEmpty())return "ERROR: 目标路径为空";
-                    if(!f.exists())return "ERROR: 源不存在: "+path;
+                    if(!lexists(f))return "ERROR: 源不存在: "+path;
                     File dst=new File(arg);
-                    String srcC=f.getCanonicalPath(), dstC=dst.getCanonicalPath();
-                    if(srcC.equals(dstC))return "ERROR: 源与目标相同";
-                    if(f.isDirectory()&&(dstC+File.separator).startsWith(srcC+File.separator))
+                    String srcLex=f.getAbsoluteFile().toPath().normalize().toString();
+                    String dstLex=dst.getAbsoluteFile().toPath().normalize().toString();
+                    if(srcLex.equals(dstLex))return "ERROR: 源与目标相同";
+                    if(f.isDirectory()&&!isSymlink(f)
+                            &&(dstLex+File.separator).startsWith(srcLex+File.separator))
                         return "ERROR: 不能复制/移动到自己的子目录";
+                    if(lexists(dst)&&!isSymlink(dst)&&!isSymlink(f)
+                            &&f.isDirectory()!=dst.isDirectory())
+                        return "ERROR: 源与目标类型不同（文件/目录），未覆盖";
                     // 覆盖目标与移动源都先捕获，捕获失败不执行
                     captureChecked(arg);
                     if("move".equals(op))captureChecked(path);
-                    if(dst.exists()&&f.isDirectory()!=dst.isDirectory())
-                        return "ERROR: 源与目标类型不同（文件/目录），未覆盖";
                     if(dst.getParentFile()!=null)dst.getParentFile().mkdirs();
-                    if("move".equals(op)&&!dst.exists()&&f.renameTo(dst))
+                    mutating=true;
+                    if("move".equals(op)&&!lexists(dst)&&f.renameTo(dst))
                         return "OK 已移动到 "+dst.getAbsolutePath();
                     copyRec(f,dst);
-                    if("move".equals(op))deleteRec(f);
+                    if("move".equals(op)&&!deleteRecChecked(f))
+                        return "PARTIAL 已复制到 "+dst.getAbsolutePath()
+                                +"，但源删除失败（源仍在）: "+path;
                     return "OK 已"+("move".equals(op)?"移动":"复制")+"到 "+dst.getAbsolutePath();}
                 if("rename".equals(op)){
-                    if(arg==null||arg.contains("/")||arg.contains("..")
+                    if(arg==null||arg.contains("/")||arg.contains("\\")
+                            ||arg.equals(".")||arg.equals("..")
                             ||arg.trim().isEmpty())return "ERROR: 新名不合法";
-                    if(!f.exists())return "ERROR: 源不存在: "+path;
+                    if(!lexists(f))return "ERROR: 源不存在: "+path;
                     File dst=new File(f.getParentFile(),arg);
-                    if(f.getCanonicalPath().equals(dst.getCanonicalPath()))
+                    if(f.getAbsoluteFile().toPath().normalize().equals(
+                            dst.getAbsoluteFile().toPath().normalize()))
                         return "ERROR: 新名与原名相同";
-                    // 覆盖已有目标前先捕获目标（及源），否则被覆盖文件不可回滚
                     captureChecked(dst.getAbsolutePath());
                     captureChecked(path);
-                    if(dst.exists()&&!deleteRec(dst))
-                        return "ERROR: 目标已存在且删除失败: "+arg;
+                    mutating=true;
+                    if(lexists(dst)&&!deleteRecChecked(dst))
+                        return "ERROR: 目标已存在且删除失败，未改名: "+arg;
                     if(f.renameTo(dst))return "OK";
                     copyRec(f,dst);
-                    deleteRec(f);
+                    if(!deleteRecChecked(f))
+                        return "PARTIAL 已复制为新名 "+arg+"，但源删除失败（源仍在）";
                     return "OK";}
                 return "ERROR: 未知操作";
-            }catch(InterruptedException e){return "ERROR: 已取消";}
+            }catch(InterruptedException e){
+                return mutating
+                    ? "PARTIAL 已取消（已复制/删除的部分保留，未完成；源未在复制完成前删除）"
+                    : "ERROR: 已取消（未做修改）";}
             catch(Exception e){return "ERROR: "+e.getMessage();}
         }
 
+        /**
+         * 递归复制：符号链接复制链接本身（不跟随目标）；目标是链接时先删链接
+         * 再写（不写穿）；目录 listFiles 为 null 明确抛错（调用方 move 时
+         * 因此不会删源）；单文件走临时文件+改名，取消/失败不留半截目标文件。
+         */
         private void copyRec(File src,File dst)throws Exception{
+            checkInterrupted();
+            if(isSymlink(src)){
+                java.nio.file.Path target=java.nio.file.Files.readSymbolicLink(src.toPath());
+                if(lexists(dst)&&!deleteRec(dst))
+                    throw new java.io.IOException("目标已存在且删不掉，未复制链接: "+dst);
+                if(dst.getParentFile()!=null)dst.getParentFile().mkdirs();
+                java.nio.file.Files.createSymbolicLink(dst.toPath(),target);
+                return;
+            }
             if(src.isDirectory()){
+                if(lexists(dst)&&!dst.isDirectory())
+                    throw new java.io.IOException("目标是文件、源是目录，类型冲突未覆盖: "+dst);
                 dst.mkdirs();
+                if(!dst.isDirectory())
+                    throw new java.io.IOException("建目录失败: "+dst);
                 File[] c=src.listFiles();
-                if(c!=null)for(File x:c)copyRec(x,new File(dst,x.getName()));
+                if(c==null)throw new java.io.IOException(
+                        "无法列出目录，复制中止（源未删）: "+src);
+                java.util.Arrays.sort(c);
+                for(File x:c)copyRec(x,new File(dst,x.getName()));
+            }else if(src.isFile()){
+                if(lexists(dst)&&dst.isDirectory()&&!isSymlink(dst))
+                    throw new java.io.IOException("目标是目录、源是文件，类型冲突未覆盖: "+dst);
+                File parent=dst.getAbsoluteFile().getParentFile();
+                if(parent!=null)parent.mkdirs();
+                File tmp=new File(parent,dst.getName()+".copy-tmp-"+System.nanoTime());
+                try{
+                    FileInputStream in=new FileInputStream(src);
+                    try{
+                        FileOutputStream out=new FileOutputStream(tmp);
+                        try{
+                            byte[] buf=new byte[65536];int n;long done=0;
+                            while((n=in.read(buf))>0){
+                                out.write(buf,0,n);done+=n;
+                                if(done%(8L*1024*1024)<65536)checkInterrupted();
+                            }
+                        }finally{out.close();}
+                    }finally{in.close();}
+                    checkInterrupted();
+                    Packer.renameReplace(tmp,dst);
+                }catch(Exception e){tmp.delete();throw e;}
             }else{
-                FileInputStream in=new FileInputStream(src);
-                FileOutputStream out=new FileOutputStream(dst);
-                byte[] buf=new byte[65536];int n;
-                while((n=in.read(buf))>0)out.write(buf,0,n);
-                in.close();out.close();
+                throw new java.io.IOException("源不存在或不是普通文件/目录/链接: "+src);
             }
         }
+        /** 删除：符号链接只删链接本身，绝不跟随删目标；列不出目录返回 false 不假装。 */
         private boolean deleteRec(File f){
-            if(f.isDirectory()){File[] c=f.listFiles();if(c!=null)for(File x:c)deleteRec(x);}
-            return f.delete();
+            if(isSymlink(f))return f.delete()||!lexists(f);
+            if(f.isDirectory()){
+                File[] c=f.listFiles();
+                if(c==null)return false;
+                boolean ok=true;
+                for(File x:c)if(!deleteRec(x))ok=false;
+                return f.delete()&&ok||!lexists(f);
+            }
+            return f.delete()||!lexists(f);
+        }
+        private boolean deleteRecChecked(File f)throws Exception{
+            checkInterrupted();
+            if(isSymlink(f))return f.delete()||!lexists(f);
+            if(f.isDirectory()){
+                File[] c=f.listFiles();
+                if(c==null)return false;
+                boolean ok=true;
+                for(File x:c)if(!deleteRecChecked(x))ok=false;
+                return f.delete()&&ok||!lexists(f);
+            }
+            return f.delete()||!lexists(f);
         }
 
         // 应用操作：launch/forceStop/clearData/install
@@ -2049,12 +2704,16 @@ public class MainActivity extends Activity {
             try{
                 checkInterrupted();
                 if("launch".equals(action))return launchApp(pkg);
-                if(pkg==null||!pkg.matches("[A-Za-z0-9_.]+"))return "ERROR: 包名不合法";
+                if(!isValidPkg(pkg))return "ERROR: 包名不合法";
                 if("forceStop".equals(action)||"clearData".equals(action)){
                     String cmd="forceStop".equals(action)
                             ? "am force-stop "+pkg : "pm clear "+pkg;
                     CmdResult r=runSu(cmd,30000);
                     String out=(r.out+r.err).trim();
+                    if(r.cancelled)return "PARTIAL 已取消，命令可能已执行: "+cmd
+                            +(out.isEmpty()?"":"\n"+out);
+                    if(r.timeout)return "PARTIAL 命令超时，结果未知: "+cmd
+                            +(out.isEmpty()?"":"\n"+out);
                     if("clearData".equals(action)&&!out.contains("Success"))
                         return "ERROR: 清除数据失败\n"+out;
                     return "OK "+cmd+(out.isEmpty()?"":"\n"+out);
@@ -2088,8 +2747,7 @@ public class MainActivity extends Activity {
             }catch(Exception e){return "ERROR: "+e.getMessage();}
         }
         private void writeText(File f,String t)throws Exception{
-            FileOutputStream fos=new FileOutputStream(f);
-            fos.write(t.getBytes("UTF-8"));fos.close();
+            writeBytesAtomic(f,t.getBytes("UTF-8"));
         }
 
 
@@ -2105,13 +2763,36 @@ public class MainActivity extends Activity {
                 int s = Math.max(1, Math.min(3600, sec));
                 CmdResult r = root ? runSu(cmd, s * 1000L)
                         : runCmd(new String[]{"sh", "-c", cmd}, s * 1000L);
-                String out = r.out + (r.err.trim().isEmpty() ? "" : "\n[stderr]\n" + r.err);
-                if (r.timeout) out += "\n[超时 " + s + " 秒已终止，以上为已输出部分]";
-                out += "\n[exit=" + r.exit + "]";
-                if (snapNote != null) out += "\n" + snapNote;
-                return out.length() > 30000
-                        ? out.substring(0, 30000) + "\n…(截断，共 " + out.length() + " 字)" : out;
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+                StringBuilder body = new StringBuilder(r.out);
+                if (!r.err.trim().isEmpty())
+                    body.append("\n[stderr]\n").append(r.err);
+                StringBuilder footer = new StringBuilder();
+                if (r.cancelled)
+                    footer.append("\n[已停止：以上为已输出部分，进程树")
+                            .append(r.killedConfirmed
+                                    ? "已确认终止" : "终止未确认（可能仍有子进程）")
+                            .append("]");
+                if (r.timeout)
+                    footer.append("\n[超时 ").append(s)
+                            .append(" 秒已终止，以上为已输出部分，进程树")
+                            .append(r.killedConfirmed
+                                    ? "已确认终止" : "终止未确认（可能仍有子进程）")
+                            .append("]");
+                if (r.truncated)
+                    footer.append("\n[输出过长，保存部分已截断]");
+                footer.append("\n[exit=").append(r.exit).append("]");
+                if (snapNote != null) footer.append("\n").append(snapNote);
+                // 头尾保留 + exit 结论永远在末尾可见，不被截断吃掉
+                final int CAP = 30000;
+                String b = body.toString(), f = footer.toString();
+                if (b.length() + f.length() <= CAP) return b + f;
+                int keep = Math.max(0, CAP - f.length());
+                int head = keep * 2 / 3, tail = keep - head;
+                return b.substring(0, head)
+                        + "\n…(截断，共 " + b.length() + " 字，省略 "
+                        + (b.length() - keep) + " 字)…\n"
+                        + b.substring(b.length() - tail) + f;
+            } catch (InterruptedException e) { return "ERROR: 已取消（命令未执行）"; }
             catch (Exception e) {
                 String m = e.getMessage();
                 return "ERROR: " + (m == null ? e.getClass().getSimpleName() : m);
@@ -2291,7 +2972,21 @@ public class MainActivity extends Activity {
         public String manifestEdit(String ws, String json) {
             try {
                 checkInterrupted();
-                JSONObject j = new JSONObject(json == null ? "{}" : json);
+                // 严格类型校验：错类型明确报错未修改，绝不 optString/optBoolean
+                // 把数字 versionName 转字符串、"yes" 转 false、非对象/数组静默忽略。
+                JSONObject j = new JSONObject(json == null || json.trim().isEmpty()
+                        ? "{}" : json);
+                java.util.Set<String> allowed = new java.util.HashSet<String>(
+                        java.util.Arrays.asList("versionName", "versionCode", "versionCodeMajor",
+                                "label", "addPerms", "removePerms", "exported"));
+                Iterator<String> allKeys = j.keys();
+                while (allKeys.hasNext()) {
+                    String key = allKeys.next();
+                    if (!allowed.contains(key))
+                        return "ERROR: 未知字段 " + key + "，未修改（可用字段: "
+                                + "versionName/versionCode/versionCodeMajor/label/addPerms/"
+                                + "removePerms/exported）";
+                }
                 File mf = wsManifest(ws);
                 if (!mf.isFile()) return "ERROR: 工作区无 AndroidManifest.xml";
                 byte[] orig = java.nio.file.Files.readAllBytes(mf.toPath());
@@ -2299,10 +2994,13 @@ public class MainActivity extends Activity {
                 Axml.Edit ed = new Axml.Edit();
                 boolean anyEdit = false;
                 if (j.has("versionName") && !j.isNull("versionName")) {
-                    String vn = j.optString("versionName").trim();
+                    Object v = j.get("versionName");
+                    if (!(v instanceof String))
+                        return "ERROR: versionName 必须是字符串（传了 "
+                                + v.getClass().getSimpleName() + "），未修改";
+                    String vn = ((String) v).trim();
                     if (vn.isEmpty()) return "ERROR: versionName 不能为空，未修改";
                     if (isRefString(vn)) {
-                        // 界面把引用原样回填时不能把它写成字面字符串毁掉引用
                         if (!(versionNameIsRef(cur) && vn.equals(cur.versionName)))
                             return "ERROR: versionName 是资源引用 " + vn
                                     + "，不能直接保存为字面值，未修改";
@@ -2312,9 +3010,14 @@ public class MainActivity extends Activity {
                 }
                 if (j.has("versionCode") && !j.isNull("versionCode")) {
                     Object vcObj = j.get("versionCode");
-                    long vc;
-                    try { vc = Long.parseLong(String.valueOf(vcObj).trim()); }
-                    catch (Exception e) { return "ERROR: versionCode 不是整数，未修改"; }
+                    if (!(vcObj instanceof Number))
+                        return "ERROR: versionCode 必须是整数（传了 "
+                                + vcObj.getClass().getSimpleName() + "），未修改";
+                    double dv = ((Number) vcObj).doubleValue();
+                    long vc = ((Number) vcObj).longValue();
+                    if (dv != vc)
+                        return "ERROR: versionCode 必须是整数（传了 " + vcObj
+                                + "），未修改";
                     if (vc <= 0 || vc > Integer.MAX_VALUE)
                         return "ERROR: versionCode 必须为正整数（当前传了 " + vc
                                 + "，-1 表示未声明不能保存），未修改";
@@ -2323,7 +3026,11 @@ public class MainActivity extends Activity {
                     }
                 }
                 if (j.has("label") && !j.isNull("label")) {
-                    String lb = j.optString("label");
+                    Object v = j.get("label");
+                    if (!(v instanceof String))
+                        return "ERROR: label 必须是字符串（传了 "
+                                + v.getClass().getSimpleName() + "），未修改";
+                    String lb = (String) v;
                     if (isRefString(lb)) {
                         if (!(cur.labelIsRef && lb.equals(cur.label)))
                             return "ERROR: label 是资源引用 " + lb
@@ -2332,47 +3039,76 @@ public class MainActivity extends Activity {
                         ed.label = lb; anyEdit = true;
                     }
                 }
-                JSONArray add = j.optJSONArray("addPerms");
-                if (add != null) { ed.addPerms = new ArrayList<String>();
-                    for (int i = 0; i < add.length(); i++) {
-                        String p = add.optString(i).trim();
-                        if (!p.isEmpty() && !cur.permissions.contains(p)) {
-                            ed.addPerms.add(p); anyEdit = true;
+                for (String field : new String[]{"addPerms", "removePerms"}) {
+                    if (!j.has(field) || j.isNull(field)) continue;
+                    Object v = j.get(field);
+                    if (!(v instanceof JSONArray))
+                        return "ERROR: " + field + " 必须是字符串数组（传了 "
+                                + v.getClass().getSimpleName() + "），未修改";
+                    JSONArray arr = (JSONArray) v;
+                    java.util.List<String> list = new ArrayList<String>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        Object e = arr.get(i);
+                        if (!(e instanceof String) || ((String) e).trim().isEmpty())
+                            return "ERROR: " + field + "[" + i
+                                    + "] 必须是非空字符串，未修改";
+                        String perm = ((String) e).trim();
+                        boolean relevant = "addPerms".equals(field)
+                                ? !cur.permissions.contains(perm)
+                                : cur.permissions.contains(perm);
+                        if (relevant && !list.contains(perm)) {
+                            list.add(perm); anyEdit = true;
                         }
-                    } }
-                JSONArray rem = j.optJSONArray("removePerms");
-                if (rem != null) { ed.removePerms = new ArrayList<String>();
-                    for (int i = 0; i < rem.length(); i++) {
-                        String p = rem.optString(i).trim();
-                        if (cur.permissions.contains(p)) {
-                            ed.removePerms.add(p); anyEdit = true;
+                    }
+                    if ("addPerms".equals(field)) ed.addPerms = list;
+                    else ed.removePerms = list;
+                }
+                if (j.has("exported") && !j.isNull("exported")) {
+                    Object v = j.get("exported");
+                    if (!(v instanceof JSONObject))
+                        return "ERROR: exported 必须是对象 {组件名:true/false}（传了 "
+                                + v.getClass().getSimpleName() + "），未修改";
+                    JSONObject exp = (JSONObject) v;
+                    if (exp.length() > 0) {
+                        ed.exported = new java.util.HashMap<String, Boolean>();
+                        Iterator<String> ks = exp.keys();
+                        while (ks.hasNext()) {
+                            String k = ks.next();
+                            if (k.trim().isEmpty())
+                                return "ERROR: exported 组件名不能为空，未修改";
+                            Object ev = exp.get(k);
+                            if (!(ev instanceof Boolean))
+                                return "ERROR: exported." + k
+                                        + " 必须是布尔 true/false（传了 "
+                                        + ev + "），未修改";
+                            ed.exported.put(k, (Boolean) ev);
                         }
-                    } }
-                JSONObject exp = j.optJSONObject("exported");
-                if (exp != null && exp.length() > 0) {
-                    ed.exported = new java.util.HashMap<String, Boolean>();
-                    Iterator<String> ks = exp.keys();
-                    while (ks.hasNext()) { String k = ks.next(); ed.exported.put(k, exp.optBoolean(k)); }
-                    anyEdit = true;
+                        anyEdit = true;
+                    }
+                }
+                if (j.has("versionCodeMajor") && !j.isNull("versionCodeMajor")) {
+                    Object v = j.get("versionCodeMajor");
+                    if (!(v instanceof Number) || ((Number) v).doubleValue() != ((Number) v).longValue())
+                        return "ERROR: versionCodeMajor 必须是整数，未修改";
+                    long major = ((Number) v).longValue();
+                    try { Axml.checkVersionCodeMajor(major); }
+                    catch (IllegalArgumentException e) { return "ERROR: " + e.getMessage() + "，未修改"; }
+                    if ((int) major != cur.versionCodeMajor) {
+                        ed.versionCodeMajor = Integer.valueOf((int) major); anyEdit = true;
+                    }
                 }
                 if (!anyEdit) return "OK 无实际变更，未写入\n" + manifestInfo(ws);
                 captureChecked(mf.getAbsolutePath());
-                byte[] out = Axml.edit(orig, ed);
-                // 临时文件+重命名，失败不写坏原 Manifest
-                File tmp = new File(mf.getParentFile(),
-                        "AndroidManifest.xml.tmp-" + System.nanoTime());
-                FileOutputStream fos = new FileOutputStream(tmp);
-                fos.write(out); fos.close();
-                if (!tmp.renameTo(mf)) {
-                    FileOutputStream direct = new FileOutputStream(mf);
-                    direct.write(out); direct.close();
-                    tmp.delete();
-                }
-                return "OK Manifest 已修改\n" + manifestInfo(ws);
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+                Axml.EditResult er = Axml.editWithReport(orig, ed);
+                writeBytesAtomic(mf, er.data);
+                StringBuilder warn = new StringBuilder();
+                for (String w : er.warnings) warn.append("\n警告: ").append(w);
+                return "OK Manifest 已修改" + warn + "\n" + manifestInfo(ws);
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（未落盘，原 Manifest 未动）";
+            }
             catch (Exception e) { return "ERROR: Manifest 修改失败: " + e.getMessage(); }
         }
-
 
 
         @JavascriptInterface
@@ -2404,68 +3140,95 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String arscReplace(String ws, String oldS, String newS) {
             try {
+                checkInterrupted();
                 File f = new File(ws, "resources.arsc");
-                captureChecked(f.getAbsolutePath());
+                if (!f.isFile()) return "ERROR: 工作区无 resources.arsc";
                 byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
-                int n = Arsc.replaceString(data, oldS, newS);
-                if (n <= 0) return "ERROR: 没找到该字符串或长度不一致（arsc 替换须等长）";
-                FileOutputStream fos = new FileOutputStream(f);
-                fos.write(data); fos.close();
-                return "OK arsc 已替换 " + n + " 处";
+                // distinctOffsets 是实际写入处数，entries 是命中池条目数
+                // （共享 offset 的多条 entry 只写一次），两个数分开报不混淆。
+                Arsc.ReplaceResult rr = Arsc.replaceStringDetailed(data, oldS, newS);
+                if (rr.entries <= 0)
+                    return "ERROR: 没找到该字符串（arsc 替换须整串精确匹配、等长），未修改";
+                captureChecked(f.getAbsolutePath());
+                writeBytesAtomic(f, data);
+                return "OK arsc 已替换：命中池条目 " + rr.entries
+                        + " 条，实际写入 " + rr.distinctOffsets + " 处（"
+                        + rr.note + "）";
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（未落盘，resources.arsc 未动）";
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
-
         private java.util.List<File> wsDexFiles(String ws) {
             java.util.List<File> out = new ArrayList<File>();
             File dir = new File(ws);
             File[] fs = dir.listFiles();
-            if (fs != null) for (File f : fs)
-                if (f.getName().toLowerCase().endsWith(".dex")) out.add(f);
+            if (fs != null) {
+                java.util.Arrays.sort(fs);
+                for (File f : fs)
+                    if (f.isFile() && f.getName().toLowerCase().endsWith(".dex"))
+                        out.add(f);
+            }
             return out;
         }
 
-
         @JavascriptInterface
-        public String dexReplace(String ws, String oldS, String newS) {
+        public String dexReplace(String ws, String oldS, String newS) { return dexReplace(ws, oldS, newS, false); }
+        @JavascriptInterface
+        public String dexReplaceForce(String ws, String oldS, String newS) { return dexReplace(ws, oldS, newS, true); }
+        public String dexReplace(String ws, String oldS, String newS, boolean force) {
+            java.util.List<String> written = new ArrayList<String>();
             try {
-                int total = 0;
+                java.util.List<File> dexes = wsDexFiles(ws);
+                if (dexes.isEmpty()) return "ERROR: 工作区没有 .dex 文件，未修改";
+                // 多 dex 原子性：先对全部 dex 预检+在内存完成替换+校验，
+                // 任一 dex 预检失败（不看命中数，畸形 dex 也拦）则一个都不写。
+                java.util.List<Object[]> pending = new ArrayList<Object[]>();
                 StringBuilder sb = new StringBuilder();
-                // 多 dex 原子性：先全量预检，任一 dex 会失败则一个都不写
-                for (File f : wsDexFiles(ws)) {
-                    checkInterrupted();
-                    byte[] d0 = java.nio.file.Files.readAllBytes(f.toPath());
-                    String chk = DexTools.checkReplace(d0, oldS, newS);
-                    if (chk != null && DexTools.replaceCheck(d0, oldS, newS, false).count > 0)
-                        return "ERROR: 预检未通过，未写入任何 dex：" + f.getName() + ": " + chk;
-                }
-                for (File f : wsDexFiles(ws)) {
+                int total = 0;
+                for (File f : dexes) {
                     checkInterrupted();
                     byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                    String chk = DexTools.checkReplace(data, oldS, newS, force);
+                    if (chk != null)
+                        return "ERROR: 预检未通过，未写入任何 dex："
+                                + f.getName() + ": " + chk;
                     String verrBefore = DexTools.validateError(data);
-                    int n;
-                    try { n = DexTools.replaceString(data, oldS, newS); }
-                    catch (Exception e) { sb.append(f.getName()).append(": ").append(e.getMessage()).append('\n'); continue; }
+                    int n = DexTools.replaceString(data, oldS, newS, force);
                     if (n > 0) {
                         String verr = DexTools.validateError(data);
-                        // 只拦替换后新增的校验失败；原 dex 本就校验不过不误伤
-                        if (verr != null && verrBefore == null) {
-                            sb.append(f.getName()).append(": 替换后校验失败，未写入（")
-                              .append(verr).append("）\n");
-                            continue;
-                        }
-                        captureChecked(f.getAbsolutePath());
-                        FileOutputStream fos = new FileOutputStream(f);
-                        fos.write(data); fos.close();
+                        if (verr != null && verrBefore == null)
+                            return "ERROR: " + f.getName()
+                                    + " 替换后校验失败，未写入任何 dex（" + verr + "）";
+                        pending.add(new Object[]{f, data, Integer.valueOf(n)});
                         total += n;
-                        sb.append(f.getName()).append(" 替换 ").append(n).append(" 处\n");
+                        sb.append(f.getName()).append(" 替换 ").append(n)
+                                .append(" 处\n");
                     }
                 }
-                if (total == 0) return "ERROR: 没替换到（字符串不存在或新旧编码长度不一致，dex 替换须等长）\n" + sb;
-                return (sb.toString().contains(": ") && sb.toString().matches("(?s).*\\.dex: (?!替换).*") ? "PARTIAL dex 字符串部分替换共 " : "OK dex 字符串已替换共 ") + total + " 处，checksum/SHA-1 已修复\n" + sb;
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
-            catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                if (pending.isEmpty())
+                    return "ERROR: 没替换到（字符串不存在或新旧编码长度不一致，"
+                            + "dex 替换须等长），未修改任何 dex";
+                for (Object[] w : pending)
+                    captureChecked(((File) w[0]).getAbsolutePath());
+                for (Object[] w : pending) {
+                    checkInterrupted();
+                    writeBytesAtomic((File) w[0], (byte[]) w[1]);
+                    written.add(((File) w[0]).getName());
+                }
+                return "OK dex 字符串已替换共 " + total
+                        + " 处（按不同 string_data 偏移计），checksum/SHA-1 已修复\n" + sb;
+            } catch (InterruptedException e) {
+                return written.isEmpty()
+                        ? "ERROR: 已取消（未写入任何 dex）"
+                        : "PARTIAL 已取消：已写入 " + written
+                                + "，其余 dex 未写，工作区处于部分替换状态";
+            } catch (Exception e) {
+                return written.isEmpty()
+                        ? "ERROR: " + e.getMessage() + "（未写入任何 dex）"
+                        : "PARTIAL 写入失败：" + e.getMessage() + "；已写入 "
+                                + written + "，其余 dex 未写";
+            }
         }
-
 
 
         @JavascriptInterface
@@ -2476,7 +3239,8 @@ public class MainActivity extends Activity {
                     checkInterrupted();
                     byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
                     try {
-                        DexTools.ClassInfo ci = DexTools.classInfo(data, className);
+                        DexTools.ClassInfo ci = DexTools.classInfoOrNull(data, className);
+                        if (ci == null) continue;
                         sb.append(f.getName()).append(": ").append(ci.descriptor).append('\n');
                         if (ci.superclass != null)
                             sb.append("  父类: ").append(ci.superclass).append('\n');
@@ -2545,10 +3309,24 @@ public class MainActivity extends Activity {
                     : (ln.endsWith(".jpg") || ln.endsWith(".jpeg"))
                         ? android.graphics.Bitmap.CompressFormat.JPEG
                         : android.graphics.Bitmap.CompressFormat.PNG;
-            FileOutputStream fos = new FileOutputStream(t);
-            boolean ok = bmp.compress(fmt, 100, fos);
-            fos.close();
-            return ok;
+            // 先写同目录临时文件，成功才改名覆盖；压缩失败原图标完好，
+            // 也不跟随符号链接写穿（改名替换链接本身）。
+            File parent = t.getAbsoluteFile().getParentFile();
+            if (parent != null) parent.mkdirs();
+            File tmp = new File(parent, t.getName() + ".tmp-" + System.nanoTime());
+            try {
+                FileOutputStream fos = new FileOutputStream(tmp);
+                boolean ok;
+                try { ok = bmp.compress(fmt, 100, fos); }
+                finally { fos.close(); }
+                if (!ok || tmp.length() == 0) { tmp.delete(); return false; }
+                checkInterrupted();
+                Packer.renameReplace(tmp, t);
+                return true;
+            } catch (Exception e) {
+                tmp.delete();
+                throw e;
+            }
         }
         private int densitySize(String dirName) {
             if (dirName.contains("mdpi")) return 48;
@@ -2561,135 +3339,193 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String replaceIcon(String ws, String imagePath) {
+            int done = 0;
+            java.util.List<String> unhandled = new ArrayList<String>();
+            java.util.List<String> iconNotes = new ArrayList<String>();
+            StringBuilder failed = new StringBuilder();
             try {
                 checkInterrupted();
                 android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(imagePath);
                 if (bmp == null) return "ERROR: 图片打不开: " + imagePath;
                 android.graphics.Bitmap square = centerCropSquare(bmp);
-                // 先规划全部动作并捕获，捕获失败一个文件都不改
+                // 只原地替换已存在的 ic_launcher* 光栅文件（png/webp/jpg），
+                // 路径不变 arsc 引用才不坏。绝不删除 xml/webp/重复资源，
+                // 绝不新建密度文件（新文件不在 arsc 里，换了也不生效还可能坏包）。
                 java.util.List<Object[]> writes = new ArrayList<Object[]>(); // file,size,kind
-                java.util.List<File> deletes = new ArrayList<File>();
-                StringBuilder notes = new StringBuilder();
+                java.util.List<String> customCandidates = new ArrayList<String>();
+                boolean sawAnydpiXml = false, sawLauncher = false;
                 File res = new File(ws, "res");
-                String[] dens = {"mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"};
-                java.util.Set<String> seenMipmap = new java.util.HashSet<String>();
                 File[] rd = res.listFiles();
-                if (rd != null) for (File dir : rd) {
-                    if (!dir.isDirectory()) continue;
-                    String dn = dir.getName();
-                    if (!dn.startsWith("mipmap-") && !dn.startsWith("drawable-")) continue;
-                    if (dn.startsWith("mipmap-")) seenMipmap.add(dn);
-                    int baseSize = densitySize(dn);
-                    // 按 basename 分组，避免同名 png+webp 重复资源
-                    java.util.Map<String, java.util.List<File>> groups =
-                            new java.util.TreeMap<String, java.util.List<File>>();
-                    File[] fs = dir.listFiles();
-                    if (fs != null) for (File f : fs) {
-                        String n = f.getName();
-                        if (!n.startsWith("ic_launcher")) continue;
-                        int dot = n.lastIndexOf('.');
-                        if (dot < 0) continue;
-                        String base = n.substring(0, dot);
-                        java.util.List<File> g = groups.get(base);
-                        if (g == null) { g = new ArrayList<File>(); groups.put(base, g); }
-                        g.add(f);
-                    }
-                    for (java.util.Map.Entry<String, java.util.List<File>> e : groups.entrySet()) {
-                        String base = e.getKey();
-                        String kind = base.contains("foreground") ? "foreground"
-                                : base.contains("round") ? "round" : "normal";
-                        File raster = null, xml = null;
-                        for (File f : e.getValue()) {
-                            String ln = f.getName().toLowerCase();
-                            if (ln.endsWith(".xml")) xml = f;
-                            else if (raster == null
-                                    || (ln.endsWith(".png")
-                                        && !raster.getName().toLowerCase().endsWith(".png")))
-                                raster = f;
-                        }
-                        for (File f : e.getValue())
-                            if (f != raster && f != xml) {
-                                deletes.add(f);
-                                notes.append("删除重复资源 ").append(dn).append('/')
-                                     .append(f.getName()).append("；");
+                if (rd != null) {
+                    java.util.Arrays.sort(rd);
+                    for (File dir : rd) {
+                        if (!dir.isDirectory() || isSymlink(dir)) continue;
+                        String dn = dir.getName();
+                        if (!dn.startsWith("mipmap-") && !dn.startsWith("drawable-"))
+                            continue;
+                        int baseSize = densitySize(dn);
+                        File[] fs = dir.listFiles();
+                        if (fs == null) continue;
+                        java.util.Arrays.sort(fs);
+                        for (File f : fs) {
+                            if (!f.isFile()) continue;
+                            String n = f.getName();
+                            String ln = n.toLowerCase();
+                            if (!n.startsWith("ic_launcher")) {
+                                // 疑似自定义图标名：只记录，不猜、不换
+                                if ((ln.contains("icon") || ln.contains("logo")
+                                        || ln.contains("launcher"))
+                                        && (ln.endsWith(".png") || ln.endsWith(".webp")
+                                            || ln.endsWith(".xml")))
+                                    customCandidates.add(dn + "/" + n);
+                                continue;
                             }
-                        if (raster != null) {
-                            int size = "foreground".equals(kind) ? baseSize * 9 / 4 : baseSize;
-                            writes.add(new Object[]{raster, Integer.valueOf(size), kind});
-                        } else if (xml != null) {
-                            if ("foreground".equals(kind)) {
-                                // vector 前景：删 xml，在同类型 xxxhdpi 放 png 同名资源
-                                String type = dn.startsWith("drawable") ? "drawable" : "mipmap";
-                                File targetDir = new File(res, type + "-xxxhdpi");
-                                File target = new File(targetDir, base + ".png");
-                                deletes.add(xml);
-                                writes.add(new Object[]{target,
-                                        Integer.valueOf(192 * 9 / 4), kind});
-                                notes.append("vector 前景 ").append(dn).append('/')
-                                     .append(xml.getName()).append(" 已换为 png；");
-                            } else if (base.contains("background")) {
-                                notes.append("背景 ").append(dn).append('/')
-                                     .append(xml.getName()).append(" 保留不变；");
-                            } else {
-                                notes.append("自适应图标 ").append(dn).append('/')
-                                     .append(xml.getName()).append(" 保留（引用前景/背景）；");
+                            sawLauncher = true;
+                            int dot = n.lastIndexOf('.');
+                            String base = dot > 0 ? n.substring(0, dot) : n;
+                            String kind = base.contains("foreground") ? "foreground"
+                                    : base.contains("round") ? "round" : "normal";
+                            if (ln.endsWith(".xml")) {
+                                // adaptive-icon / vector / background xml：
+                                // 删了 arsc 引用就坏；vector 也无法光栅化。
+                                if (dn.contains("anydpi")) sawAnydpiXml = true;
+                                if ("foreground".equals(kind))
+                                    unhandled.add(dn + "/" + n
+                                            + "（vector 前景，无法替换，未删）");
+                                else if (base.contains("background"))
+                                    iconNotes.add(dn + "/" + n
+                                            + "（背景 xml/颜色保留不变）");
+                                // adaptive-icon 本体 xml 引用前景/背景，保留是正确的，不算未换
+                                continue;
                             }
+                            if (base.contains("background")) {
+                                // 背景不全图覆盖（前景叠上去会双层图），保留原背景
+                                unhandled.add(dn + "/" + n
+                                        + "（背景保留不变，未用全图覆盖）");
+                                continue;
+                            }
+                            if (ln.endsWith(".9.png")) {
+                                unhandled.add(dn + "/" + n
+                                        + "（.9.png 点九图，写普通 png 会坏，未换）");
+                                continue;
+                            }
+                            if (!(ln.endsWith(".png") || ln.endsWith(".webp")
+                                    || ln.endsWith(".jpg") || ln.endsWith(".jpeg"))) {
+                                unhandled.add(dn + "/" + n + "（不支持的图标格式，未换）");
+                                continue;
+                            }
+                            // 保留原图尺寸（anydpi/自定义尺寸不被密度表改掉）
+                            int size = "foreground".equals(kind)
+                                    ? baseSize * 9 / 4 : baseSize;
+                            android.graphics.BitmapFactory.Options opt =
+                                    new android.graphics.BitmapFactory.Options();
+                            opt.inJustDecodeBounds = true;
+                            android.graphics.BitmapFactory.decodeFile(
+                                    f.getAbsolutePath(), opt);
+                            if (opt.outWidth > 0) size = opt.outWidth;
+                            writes.add(new Object[]{f, Integer.valueOf(size), kind});
                         }
                     }
                 }
-                // 标准密度目录缺失或无 ic_launcher 时新建 png
-                for (String d : dens) {
-                    File dir = new File(res, "mipmap-" + d);
-                    boolean has = false;
-                    for (Object[] w : writes)
-                        if (((File) w[0]).getParentFile().equals(dir)) has = true;
-                    File[] fs = dir.listFiles();
-                    if (fs != null) for (File f : fs)
-                        if (f.getName().startsWith("ic_launcher")) has = true;
-                    if (!has) writes.add(new Object[]{new File(dir, "ic_launcher.png"),
-                            Integer.valueOf(densitySize("mipmap-" + d)), "normal"});
+                if (writes.isEmpty()) {
+                    StringBuilder why = new StringBuilder(
+                            "ERROR: 图标未替换：工作区没有可原地替换的 ic_launcher 光栅图标");
+                    if (sawAnydpiXml)
+                        why.append("；只有 anydpi 自适应图标 xml（前景/背景为 "
+                                + "vector 或自定义引用），本工具处理不了，未删 xml、未新建文件");
+                    if (!sawLauncher && !customCandidates.isEmpty())
+                        why.append("；疑似自定义图标名 ").append(customCandidates)
+                                .append("，本工具不猜自定义名，未换");
+                    if (!sawLauncher && customCandidates.isEmpty())
+                        why.append("；未找到 ic_launcher，可能是自定义图标名或图标在 split 里，未换");
+                    if (!unhandled.isEmpty())
+                        why.append("；未处理: ").append(unhandled);
+                    return why.toString();
                 }
                 for (Object[] w : writes) captureChecked(((File) w[0]).getAbsolutePath());
-                for (File f : deletes) captureChecked(f.getAbsolutePath());
-                int done = 0;
-                StringBuilder failed = new StringBuilder();
-                for (File f : deletes) f.delete();
                 for (Object[] w : writes) {
                     checkInterrupted();
                     File t = (File) w[0];
-                    t.getParentFile().mkdirs();
                     android.graphics.Bitmap out = iconBitmap(square,
                             ((Integer) w[1]).intValue(), (String) w[2]);
                     if (writeIconFile(t, out)) done++;
-                    else failed.append(t.getName()).append(' ');
+                    else failed.append(t.getParentFile().getName())
+                            .append('/').append(t.getName()).append(' ');
                 }
-                return "OK 图标已替换 " + done + " 个文件（非方形已居中裁剪，"
-                        + "round 已圆形裁剪，前景已留安全边，webp 按 webp 写入）。"
-                        + (notes.length() > 0 ? "\n" + notes : "")
-                        + (failed.length() > 0 ? "\n写入失败: " + failed : "");
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
-            catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                StringBuilder report = new StringBuilder();
+                boolean partial = failed.length() > 0 || !unhandled.isEmpty();
+                report.append(partial ? "PARTIAL" : "OK")
+                        .append(" 图标已替换 ").append(done).append(" 个文件")
+                        .append("（非方形已居中裁剪，round 已圆形裁剪，前景已留安全边，"
+                                + "webp 按 webp 原地写入，未删除任何 xml/webp）");
+                if (!unhandled.isEmpty())
+                    report.append("\n未换（保留原样）: ").append(unhandled);
+                if (!iconNotes.isEmpty())
+                    report.append("\n保留: ").append(iconNotes);
+                if (failed.length() > 0)
+                    report.append("\n写入失败: ").append(failed);
+                if (sawAnydpiXml && unhandled.isEmpty())
+                    report.append("\n自适应图标 xml 保留，引用已替换的前景/背景。");
+                return report.toString();
+            } catch (InterruptedException e) {
+                return done > 0
+                        ? "PARTIAL 已取消：已替换 " + done + " 个图标文件，其余未换"
+                        : "ERROR: 已取消（图标未替换）";
+            } catch (Exception e) {
+                return done > 0
+                        ? "PARTIAL 图标替换中断：" + e.getMessage()
+                                + "（已替换 " + done + " 个）"
+                        : "ERROR: " + e.getMessage();
+            }
         }
-
 
 
         private String shellQuote(String s) {
             return "'" + s.replace("'", "'\\''") + "'";
         }
-        // 存活判断只认第一行纯数字 pid（runShell 的 [exit=] 等后缀不能误判）
+        private boolean isValidPkg(String pkg) {
+            return pkg != null && pkg.matches(
+                    "[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*");
+        }
+        /** 文本中是否含包名完整 token（com.example 不匹配 com.example2）。 */
+        private boolean containsPkgToken(String text, String pkg) {
+            if (text == null || pkg == null || pkg.isEmpty()) return false;
+            return java.util.regex.Pattern.compile(
+                    "(?<![A-Za-z0-9_.])" + java.util.regex.Pattern.quote(pkg)
+                            + "(?![A-Za-z0-9_.])").matcher(text).find();
+        }
+        // 存活判断扫所有行，取第一行纯数字 pid（警告行在前也不误判/漏判）
         private String parsePidFirstLine(String out) {
             if (out == null) return "";
-            String first = out.split("\n", -1)[0].trim();
-            if (!first.matches("[0-9]+( [0-9]+)*")) return "";
-            return first.split(" ")[0];
+            for (String line : out.split("\n", -1)) {
+                String t = line.trim();
+                if (t.matches("[0-9]+( [0-9]+)*"))
+                    return t.split(" ")[0];
+            }
+            return "";
         }
-        private String pidOf(String pkg) {
-            if (pkg == null || !pkg.matches("[A-Za-z0-9_.]+")) return "";
+        private String pidOf(String pkg) { return pidOf(pkg, true); }
+        /**
+         * allowProbe=false 时不探测 su（logcat 轮询用，无 root 不阻塞）：
+         * 只用已确认的 su，否则普通 sh pidof。
+         */
+        private String pidOf(String pkg, boolean allowProbe) {
+            if (!isValidPkg(pkg)) return "";
             try {
                 CmdResult r;
-                try { r = runSu("pidof " + pkg, 10000); }
-                catch (Exception e) {
+                String su = allowProbe ? null : peekSu();
+                try {
+                    r = allowProbe ? runSu("pidof " + pkg, 10000)
+                            : su != null
+                                ? runCmd(new String[]{su, "-c", "pidof " + pkg}, 10000)
+                                : runCmd(new String[]{"sh", "-c", "pidof " + pkg}, 10000);
+                } catch (Exception e) {
                     r = runCmd(new String[]{"sh", "-c", "pidof " + pkg}, 10000);
+                }
+                if ((r.timeout || r.cancelled) && r.out.trim().isEmpty()) {
+                    try {
+                        r = runCmd(new String[]{"sh", "-c", "pidof " + pkg}, 5000);
+                    } catch (Exception ignored) {}
                 }
                 return parsePidFirstLine(r.out);
             } catch (Exception e) { return ""; }
@@ -2706,22 +3542,29 @@ public class MainActivity extends Activity {
                 catch (Exception e) {
                     r = runCmd(new String[]{"sh", "-c", cmd}, 30000);
                 }
+                if (r.cancelled) return "";
                 String[] lines = r.out.split("\n");
-                double sinceSec = sinceMs / 1000.0 - 2.0;
+                double sinceSec = sinceMs / 1000.0;
                 for (int i = lines.length - 1; i >= 0; i--) {
                     if (!lines[i].contains("FATAL EXCEPTION")) continue;
                     double ts = -1;
                     java.util.regex.Matcher m = java.util.regex.Pattern
                             .compile("^(\\d+\\.\\d+)\\s").matcher(lines[i]);
                     if (m.find()) ts = Double.parseDouble(m.group(1));
-                    if (ts >= 0 && ts < sinceSec) continue;
+                    // 时间戳缺失或早于启动时刻：旧崩溃不冒充本次崩溃
+                    if (ts < 0 || ts < sinceSec) continue;
                     int end = Math.min(lines.length, i + 80);
+                    for (int k = i + 1; k < end; k++) {
+                        if (lines[k].contains("FATAL EXCEPTION")) { end = k; break; }
+                    }
+                    // 包名精确匹配且只看段头几行（Process: 行），
+                    // 不拿段内后面别的应用/子串包名冒充
                     boolean pkgMatch = pkg == null || pkg.isEmpty();
-                    for (int k = i; k < end && !pkgMatch; k++)
-                        if (lines[k].contains(pkg)) pkgMatch = true;
+                    for (int k = i; k < Math.min(end, i + 6) && !pkgMatch; k++)
+                        if (containsPkgToken(lines[k], pkg)) pkgMatch = true;
                     if (!pkgMatch) continue;
                     StringBuilder sb = new StringBuilder("\n--- 崩溃段（启动后）---\n");
-                    for (int k = Math.max(0, i - 3); k < end; k++)
+                    for (int k = i; k < end; k++)
                         sb.append(lines[k]).append('\n');
                     return sb.toString();
                 }
@@ -2755,6 +3598,9 @@ public class MainActivity extends Activity {
                 zh = "CPU 架构不匹配：包内 native lib 与设备 ABI 不符。";
             else if (code.equals("INSTALL_FAILED_MISSING_SHARED_LIBRARY"))
                 zh = "缺少依赖的共享库。";
+            else if (code.equals("INSTALL_FAILED_MISSING_SPLIT"))
+                zh = "缺少 split 分包：这是 split 应用的 base 包，单独安装不了。"
+                        + "先在工作区合并 split 再打包，或把 base 与 split 一起安装。";
             else if (code.equals("INSTALL_FAILED_DEXOPT"))
                 zh = "dex 优化失败：dex 可能损坏或校验不通过。";
             else if (code.equals("INSTALL_FAILED_CONTAINER_ERROR"))
@@ -2800,6 +3646,15 @@ public class MainActivity extends Activity {
                     return "ERROR: 包名不一致：传入 " + pkg + "，APK 实际是 " + apkPkg
                             + "。已拒绝，未卸载任何应用。";
                 StringBuilder notes = new StringBuilder();
+                // 安装前状态：pm 超时后靠它判断是否真的装上了
+                int beforeCode = -1;
+                long beforeUpdate = -1;
+                try {
+                    PackageInfo before = getPackageManager()
+                            .getPackageInfo(apkPkg, 0);
+                    beforeCode = before.versionCode;
+                    beforeUpdate = before.lastUpdateTime;
+                } catch (Exception ignored) {}
                 if (uninstallFirst) {
                     CmdResult un;
                     try { un = runSu("pm uninstall " + apkPkg, 60000); }
@@ -2807,6 +3662,10 @@ public class MainActivity extends Activity {
                         return "ERROR: 卸载失败（无 root？）: " + e.getMessage();
                     }
                     String unOut = (un.out + un.err).trim();
+                    if (un.timeout || un.cancelled)
+                        notes.append("卸载命令")
+                                .append(un.timeout ? "超时" : "被取消")
+                                .append("，已复查安装状态。\n");
                     boolean stillInstalled;
                     try {
                         getPackageManager().getPackageInfo(apkPkg, 0);
@@ -2830,6 +3689,29 @@ public class MainActivity extends Activity {
                 for (String line : out.split("\n"))
                     if (line.trim().equals("Success")) success = true;
                 if (success) return "OK 安装成功 " + apkPkg + "\n" + notes + out;
+                if (r.timeout || r.cancelled) {
+                    // pm 超时/被取消不等于安装失败：复查已装状态再下结论
+                    try {
+                        PackageInfo after = getPackageManager()
+                                .getPackageInfo(apkPkg, 0);
+                        boolean changed = after.lastUpdateTime != beforeUpdate
+                                || after.versionCode != beforeCode;
+                        if (after.versionCode == pi.versionCode && changed)
+                            return "OK 安装成功 " + apkPkg
+                                    + "（pm 命令" + (r.timeout ? "超时" : "被取消")
+                                    + "，复查已安装 versionCode="
+                                    + after.versionCode + "）\n" + notes + out;
+                        return "PARTIAL pm 命令" + (r.timeout ? "超时" : "被取消")
+                                + "，复查已安装 versionCode=" + after.versionCode
+                                + "（APK 为 " + pi.versionCode
+                                + "），无法确认本次是否装上，请启动验证\n"
+                                + notes + out;
+                    } catch (Exception notInstalled) {
+                        return "ERROR: 安装未完成（pm 命令"
+                                + (r.timeout ? "超时" : "被取消")
+                                + "，复查未安装）" + apkPkg + "\n" + notes + out;
+                    }
+                }
                 String explain = installErrorExplain(out);
                 // 安装失败不附崩溃日志（那是运行期问题，会误导排查）
                 return "ERROR: 安装失败 " + apkPkg + "\n" + notes + out
@@ -2844,7 +3726,7 @@ public class MainActivity extends Activity {
         public String launchApp(String pkg) {
             try {
                 checkInterrupted();
-                if (pkg == null || !pkg.matches("[A-Za-z0-9_.]+"))
+                if (!isValidPkg(pkg))
                     return "ERROR: 包名不合法";
                 Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
                 if (i == null) return "ERROR: 无启动入口（未安装或无 LAUNCHER）";
@@ -2863,9 +3745,15 @@ public class MainActivity extends Activity {
                 }
                 String crash = crashSegment(pkg, startMs);
                 boolean alive = !pid.isEmpty();
+                if (!alive && !crash.isEmpty())
+                    return "ERROR: 启动后崩溃 " + pkg + crash;
+                if (alive && !crash.isEmpty())
+                    return "PARTIAL 已启动 " + pkg + "，进程存活 pid=" + pid
+                            + "，但启动后有崩溃段（可能是旧进程崩溃后重启）" + crash;
                 return "OK 已启动 " + pkg + (alive
                         ? "，进程存活 pid=" + pid
-                        : "，进程未检出（可能已崩溃或退出）") + crash;
+                        : "，进程未检出（可能已崩溃或退出，未见本次 FATAL 段）")
+                        + crash;
             } catch (InterruptedException e) { return "ERROR: 已取消"; }
             catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
@@ -2894,6 +3782,11 @@ public class MainActivity extends Activity {
                 if (id == null || id.isEmpty())
                     throw new Exception("快照创建返回空 id");
                 setActiveSnapshot(ws, id);
+                // cleanLimits 接线：自动保留最近 10 个完好快照（损坏/active/
+                // .begin 不删）；清理失败不影响本次快照已创建的事实。
+                try {
+                    Snapshot.cleanLimits(new File(ws), 10, 0, 0, id);
+                } catch (Exception ignored) {}
                 return id;
             } catch (Exception e) {
                 // begin 失败不能保留旧 active，否则后续改动捕获进旧快照冒充本任务
@@ -2907,7 +3800,16 @@ public class MainActivity extends Activity {
         public String snapshotChanges(String ws, String id) {
             try {
                 java.util.List<String> ch = Snapshot.changes(new File(ws), id);
-                return ch.isEmpty() ? "（无变更）" : joinLines(ch);
+                JSONArray arr = new JSONArray();
+                for (String line : ch) {
+                    int a = line.indexOf('\t'), b = line.lastIndexOf('\t');
+                    JSONObject o = new JSONObject();
+                    o.put("kind", a < 0 ? "" : line.substring(0, a));
+                    o.put("rel", a < 0 ? line : (b > a ? line.substring(a + 1, b) : line.substring(a + 1)));
+                    o.put("status", b > a ? line.substring(b + 1) : "");
+                    arr.put(o);
+                }
+                return arr.toString();
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
 
@@ -2934,51 +3836,30 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String snapshotClean(String ws, int keep) {
             try {
-                // clean 跳过当前 active 快照：它可能不在最近 keep 个里，
-                // 删了它本任务就失去回滚。手动删旧的，保留最近 keep 个 + active。
-                String list = Snapshot.list(new File(ws));
-                java.util.List<String> ids = new ArrayList<String>();
-                if (!list.isEmpty()) for (String line : list.split("\n")) {
-                    String id = line.split("\t", -1)[0].trim();
-                    if (!id.isEmpty()) ids.add(id);
-                }
-                java.util.Collections.sort(ids);
-                int k = Math.max(0, keep);
-                java.util.Set<String> keepSet = new java.util.HashSet<String>();
-                for (int i = Math.max(0, ids.size() - k); i < ids.size(); i++)
-                    keepSet.add(ids.get(i));
-                boolean skippedActive = false;
+                // 调 Snapshot.clean：损坏快照与 .begin-* 不删；当前 active
+                // 快照额外保护（不在最近 keep 个里也不删）。
+                String protect = null;
                 if (!activeSnapId.isEmpty() && ws != null
                         && new File(ws).getCanonicalPath().equals(
-                                new File(activeSnapWs).getCanonicalPath())
-                        && ids.contains(activeSnapId) && !keepSet.contains(activeSnapId)) {
-                    keepSet.add(activeSnapId);
-                    skippedActive = true;
-                }
-                int removed = 0;
-                long freed = 0;
-                File snapRoot = new File(ws, ".snapshots");
-                for (String id : ids) {
-                    if (keepSet.contains(id)) continue;
-                    if (!id.matches("[A-Za-z0-9._-]+") || id.contains("..")) continue;
-                    File d = new File(snapRoot, id);
-                    long sz = dirSize(d);
-                    if (deleteRec(d)) { removed++; freed += sz; }
-                }
-                File[] snapDirs = snapRoot.listFiles();
-                if (snapDirs != null) for (File d : snapDirs) {
-                    if (!d.isDirectory() || ids.contains(d.getName())) continue;
-                    if (d.getName().equals(activeSnapId)) continue;
-                    if (!d.getName().matches("[A-Za-z0-9._-]+")) continue;
-                    long sz = dirSize(d);
-                    if (deleteRec(d)) { removed++; freed += sz; }
-                }
-                return "OK freed=" + freed + " removed=" + removed
-                        + " kept=" + (ids.size() - removed)
-                        + (skippedActive ? "（已跳过当前任务快照 " + activeSnapId + "）" : "");
+                                new File(activeSnapWs).getCanonicalPath()))
+                    protect = activeSnapId;
+                return Snapshot.clean(new File(ws), Math.max(0, keep), protect);
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
 
+        @JavascriptInterface
+        public String snapshotCleanLimits(String ws, int maxCount,
+                                          long maxTotalBytes, long maxAgeMillis) {
+            try {
+                String protect = null;
+                if (!activeSnapId.isEmpty() && ws != null
+                        && new File(ws).getCanonicalPath().equals(
+                                new File(activeSnapWs).getCanonicalPath()))
+                    protect = activeSnapId;
+                return Snapshot.cleanLimits(new File(ws), maxCount,
+                        maxTotalBytes, maxAgeMillis, protect);
+            } catch (Exception e) { return "ERROR: " + e.getMessage(); }
+        }
         private String joinLines(java.util.List<String> l) {
             StringBuilder sb = new StringBuilder();
             for (String x : l) sb.append(x).append('\n');
@@ -2998,27 +3879,37 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String mergeSplits(String ws) {
+            // counts: copied, libOverwritten, conflicts, identical
+            int[] counts = new int[4];
+            StringBuilder conflictList = new StringBuilder();
+            java.util.Map<String, String> libWinner =
+                    new java.util.TreeMap<String, String>();
             try {
                 checkInterrupted();
                 File splits = new File(ws, "_splits");
                 if (!splits.isDirectory()) return "ERROR: 无 _splits 目录（不是 split 应用或未分目录解包）";
                 if (new File(splits, ".merged").exists())
-                    return "OK 已合并过（_splits/.merged 标记存在），未重复合并。如需重合并先删该标记。";
+                    return "OK 已合并过（_splits/.merged 标记存在），未重复合并。如需重合并先删该标记（已合并的相同文件不会冲突）。";
+                File[] dirs = splits.listFiles();
+                if (dirs == null) return "ERROR: 无法列出 _splits 目录，未合并";
+                java.util.List<File> splitDirs = new ArrayList<File>();
+                for (File d : dirs)
+                    if (d.isDirectory() && !isSymlink(d)) splitDirs.add(d);
+                if (splitDirs.isEmpty())
+                    return "ERROR: _splits 里没有 split 子目录，空转未合并（未写 .merged 标记）";
                 // 合并前整区捕获一次，冲突覆盖/新增都可回滚；失败不合并
                 captureChecked(new File(ws).getAbsolutePath());
-                int[] counts = new int[3]; // copied, libOverwritten, conflicts
-                StringBuilder conflictList = new StringBuilder();
-                File[] dirs = splits.listFiles();
-                if (dirs != null) {
-                    java.util.Arrays.sort(dirs);
-                    for (File d : dirs) {
-                        if (!d.isDirectory()) continue;
-                        mergeDir(d, new File(ws), "", d.getName(), counts, conflictList);
-                    }
+                java.util.Collections.sort(splitDirs);
+                for (File d : splitDirs) {
+                    mergeDir(d, new File(ws), "", d.getName(), counts,
+                            conflictList, libWinner);
                 }
+                if (counts[0] == 0 && counts[3] == 0 && counts[2] == 0)
+                    return "ERROR: split 子目录里没有可合并文件，空转未合并（未写 .merged 标记）";
                 // 清 Manifest split 属性：Axml.Edit 若提供 clear/remove split 字段则用，
-                // 否则明确报告未清（不假装完整合并）。
+                // 否则若 Manifest 确有 split 属性，如实 PARTIAL 且不写 .merged。
                 String splitAttrNote;
+                boolean splitAttrLeft = false;
                 File mf = new File(ws, "AndroidManifest.xml");
                 boolean cleared = false;
                 try {
@@ -3032,56 +3923,99 @@ public class MainActivity extends Activity {
                         }
                     }
                     if (cleared) {
-                        byte[] out = Axml.edit(
+                        Axml.EditResult er = Axml.editWithReport(
                                 java.nio.file.Files.readAllBytes(mf.toPath()), ed);
-                        File tmpMf = new File(mf.getParentFile(),
-                                "AndroidManifest.xml.tmp-" + System.nanoTime());
-                        FileOutputStream fos = new FileOutputStream(tmpMf);
-                        fos.write(out); fos.close();
-                        if (!tmpMf.renameTo(mf)) {
-                            FileOutputStream d = new FileOutputStream(mf);
-                            d.write(out); d.close(); tmpMf.delete();
-                        }
+                        captureChecked(mf.getAbsolutePath());
+                        writeBytesAtomic(mf, er.data);
                     }
+                } catch (InterruptedException e) {
+                    throw e;
                 } catch (Exception e) {
                     cleared = false;
+                    splitAttrLeft = true;
                     splitAttrNote = "Manifest split 属性清理失败: " + e.getMessage();
-                    // fallthrough to note below
-                    return finishMerge(ws, splits, counts, conflictList, splitAttrNote);
+                    return finishMerge(ws, splits, counts, conflictList,
+                            libWinner, splitAttrNote, true);
                 }
-                splitAttrNote = cleared
-                        ? "Manifest split 属性已清除。"
-                        : "Manifest 的 split 相关属性未自动清除（Axml 尚无此能力），合并包安装若报错需手动检查；此为实验性合并。";
-                return finishMerge(ws, splits, counts, conflictList, splitAttrNote);
-            } catch (InterruptedException e) { return "ERROR: 已取消"; }
-            catch (Exception e) { return "ERROR: " + e.getMessage(); }
+                if (cleared) {
+                    splitAttrNote = "Manifest split 属性已清除。";
+                } else if (manifestIndicatesSplit(mf)) {
+                    splitAttrLeft = true;
+                    splitAttrNote = "Manifest 的 split 相关属性未自动清除"
+                            + "（Axml 尚无此能力），合并包安装可能报 "
+                            + "INSTALL_FAILED_MISSING_SPLIT（缺少 split 分包）；"
+                            + "此为实验性合并，未写 .merged 标记，可重合并。";
+                } else {
+                    splitAttrNote = "Manifest 未检出 split 属性。";
+                }
+                return finishMerge(ws, splits, counts, conflictList, libWinner,
+                        splitAttrNote, splitAttrLeft);
+            } catch (InterruptedException e) {
+                return "PARTIAL 已取消：已合并文件 " + counts[0]
+                        + " 个（lib 覆盖 " + counts[1] + "，冲突跳过 "
+                        + counts[2] + "），未写 .merged 标记，可重新合并";
+            }
+            catch (Exception e) {
+                return counts[0] > 0
+                        ? "PARTIAL 合并中断：" + e.getMessage() + "（已合并 "
+                                + counts[0] + " 个文件，未写 .merged 标记，可重新合并）"
+                        : "ERROR: " + e.getMessage();
+            }
         }
         private String finishMerge(String ws, File splits, int[] counts,
-                                   StringBuilder conflictList, String splitAttrNote) {
-            String report = "OK 已合并 split 文件 " + counts[0] + " 个到工作区"
-                    + "（lib 覆盖 " + counts[1] + " 个，冲突跳过 " + counts[2] + " 个）。\n"
-                    + splitAttrNote
-                    + (counts[2] > 0
-                        ? "\n冲突（保留 base 版本，dex/arsc/res 冲突可能导致资源 id 不一致）：\n"
-                            + conflictList
-                        : "\n无文件冲突。");
-            try {
-                FileOutputStream fos = new FileOutputStream(new File(splits, ".merged"));
-                fos.write(report.getBytes("UTF-8")); fos.close();
-                report += "\n已写 _splits/.merged 标记，打包不再提示未合并；_splits 保留备查（不打入包）。";
-            } catch (Exception e) {
-                report += "\n警告：.merged 标记写入失败: " + e.getMessage();
+                                   StringBuilder conflictList,
+                                   java.util.Map<String, String> libWinner,
+                                   String splitAttrNote, boolean splitAttrLeft) {
+            boolean partial = counts[2] > 0 || splitAttrLeft;
+            StringBuilder report = new StringBuilder();
+            report.append(partial ? "PARTIAL" : "OK")
+                    .append(" 已合并 split 文件 ").append(counts[0])
+                    .append(" 个到工作区（lib 覆盖 ").append(counts[1])
+                    .append(" 个，冲突跳过 ").append(counts[2])
+                    .append(" 个，已相同跳过 ").append(counts[3]).append(" 个）。\n")
+                    .append(splitAttrNote);
+            if (!libWinner.isEmpty()) {
+                report.append("\nlib 覆盖胜者（同名 .so 以后合并的 split 为准）：");
+                int shown = 0;
+                for (java.util.Map.Entry<String, String> e : libWinner.entrySet()) {
+                    if (++shown > 50) {
+                        report.append("\n  …共 ").append(libWinner.size()).append(" 个");
+                        break;
+                    }
+                    report.append("\n  ").append(e.getKey())
+                            .append(" <- ").append(e.getValue());
+                }
             }
-            return report;
+            if (counts[2] > 0)
+                report.append("\n冲突（保留 base 版本，dex/arsc/res 冲突可能导致资源 id 不一致）：\n")
+                        .append(conflictList);
+            else report.append("\n无文件冲突。");
+            if (partial) {
+                // 有冲突/属性未清：不写 .merged，打包仍提示未合并，可解决后重合并
+                report.append("\n未写 _splits/.merged 标记（未完全合并），可重新合并。");
+                return report.toString();
+            }
+            try {
+                writeBytesAtomic(new File(splits, ".merged"),
+                        report.toString().getBytes("UTF-8"));
+                report.append("\n已写 _splits/.merged 标记，打包不再提示未合并；_splits 保留备查（不打入包）。");
+            } catch (Exception e) {
+                report.append("\n警告：.merged 标记写入失败: ").append(e.getMessage())
+                        .append("（文件已合并，可重新合并，相同文件不会冲突）");
+                return "PARTIAL " + report.substring(3);
+            }
+            return report.toString();
         }
 
 
         private void mergeDir(File src, File dstRoot, String relPrefix,
                               String splitName, int[] counts,
-                              StringBuilder conflictList) throws Exception {
+                              StringBuilder conflictList,
+                              java.util.Map<String, String> libWinner) throws Exception {
             checkInterrupted();
             File[] fs = src.listFiles();
-            if (fs == null) return;
+            if (fs == null) throw new java.io.IOException(
+                    "无法列出 split 目录，合并中止: " + src);
             java.util.Arrays.sort(fs);
             for (File f : fs) {
                 checkInterrupted();
@@ -3089,16 +4023,37 @@ public class MainActivity extends Activity {
                         : relPrefix + "/" + f.getName();
                 if (rel.equals("AndroidManifest.xml") || rel.equals(".opened")) continue;
                 File dst = new File(dstRoot, rel);
-                if (f.isDirectory()) {
+                if (f.isDirectory() && !isSymlink(f)) {
+                    if (lexists(dst) && !dst.isDirectory()) {
+                        counts[2]++;
+                        if (counts[2] <= 50)
+                            conflictList.append("  ").append(splitName).append(": ")
+                                    .append(rel).append("（目标是文件、split 是目录）\n");
+                        continue;
+                    }
                     dst.mkdirs();
-                    mergeDir(f, dstRoot, rel, splitName, counts, conflictList);
-                } else if (!dst.exists()) {
-                    dst.getParentFile().mkdirs();
+                    mergeDir(f, dstRoot, rel, splitName, counts, conflictList, libWinner);
+                } else if (!lexists(dst)) {
+                    if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
                     copyRec(f, dst);
                     counts[0]++;
+                    if (rel.startsWith("lib/") && rel.endsWith(".so"))
+                        libWinner.put(rel, splitName);
+                } else if (dst.isDirectory() && !isSymlink(dst)) {
+                    counts[2]++;
+                    if (counts[2] <= 50)
+                        conflictList.append("  ").append(splitName).append(": ")
+                                .append(rel).append("（目标是目录、split 是文件）\n");
+                } else if (!isSymlink(f) && !isSymlink(dst)
+                        && f.length() == dst.length()
+                        && sha256(f).equals(sha256(dst))) {
+                    counts[3]++; // 已相同（含重合并已合并文件），不算冲突
                 } else if (rel.startsWith("lib/") && rel.endsWith(".so")) {
                     copyRec(f, dst);
                     counts[0]++; counts[1]++;
+                    libWinner.put(rel, splitName + "（覆盖 "
+                            + (libWinner.containsKey(rel)
+                                ? libWinner.get(rel) : "base") + "）");
                 } else {
                     counts[2]++;
                     if (counts[2] <= 50)
@@ -3140,6 +4095,7 @@ public class MainActivity extends Activity {
                 if (hits.length() >= 200) return;
                 String n = f.getName();
                 if (n.equals(".snapshots") || n.equals("out") || n.equals("_splits")) continue;
+                if (isSymlink(f)) continue;
                 if (f.isDirectory()) { searchDirEx(f, kw, pat, extSet, hits); continue; }
                 if (f.length() > 2 * 1024 * 1024) continue;
                 String ln = n.toLowerCase();
@@ -3166,22 +4122,32 @@ public class MainActivity extends Activity {
             }
         }
 
-        // logcat 实时 tail：同步启停、代次防旧线程回调、定时 flush、
-        // 起始时间只看新日志、pid 变化自动重连、onDestroy 清理（shutdown）。
+        // logcat 实时 tail：同步启停、代次防旧线程串话、定时 flush、每次
+        // （重）连 -T 只看新日志、pid 变化自动重连、stderr 排空、无 root
+        // 不探测阻塞、onDestroy 清理（shutdown）。
         private final Object logTailLock = new Object();
         private Process logTailProc = null;
         private int logTailGen = 0;
         private StringBuilder logTailBatch = new StringBuilder();
 
-        private void flushLogBatch() {
+        /** 只刷本代次的批次：旧线程不能把旧行串进新一轮，也不能刷走新批次。 */
+        private void flushLogBatch(int gen) {
             String text;
             synchronized (logTailLock) {
-                if (logTailBatch.length() == 0) return;
+                if (gen != logTailGen || logTailBatch.length() == 0) return;
                 text = logTailBatch.toString();
                 logTailBatch.setLength(0);
             }
             jsCallback("window.__logLine && window.__logLine("
                     + JSONObject.quote(text) + ")");
+        }
+        private void appendLogLine(int gen, String line) {
+            synchronized (logTailLock) {
+                if (gen != logTailGen) return;
+                logTailBatch.append(line).append('\n');
+                if (logTailBatch.length() > 200000)
+                    logTailBatch.delete(0, logTailBatch.length() - 200000);
+            }
         }
 
         @JavascriptInterface
@@ -3199,26 +4165,36 @@ public class MainActivity extends Activity {
             new Thread(new Runnable() {
                 public void run() {
                     String curPid = "";
-                    boolean triedTimeFilter = false;
-                    boolean retriedShortExit = false;
+                    int shortExits = 0;
+                    boolean notedNoRoot = false;
                     while (true) {
                         synchronized (logTailLock) {
                             if (logTailGen != myGen) return;
                         }
                         Process proc = null;
                         try {
-                            String pid = pidOf(pkg == null ? "" : pkg);
+                            // 轮询/重连不探测 su：无 root 时不阻塞逐路径探测，
+                            // 只用已确认的 su，否则普通 sh（仅本应用日志）。
+                            String pid = pidOf(pkg == null ? "" : pkg, false);
                             curPid = pid;
+                            // 每次（重）连都用 -T 当前时间，只看新日志；
+                            // 不用 -t 200 回放旧日志造成重复/串话。
                             String ts = new java.text.SimpleDateFormat(
                                     "yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
                                     .format(new java.util.Date(
                                             System.currentTimeMillis() - 1000));
-                            String cmd = "logcat -v time"
-                                    + (triedTimeFilter ? " -t 200"
-                                            : " -T '" + ts + "'")
+                            String cmd = "logcat -v time -T '" + ts + "'"
                                     + (pid.isEmpty() ? "" : " --pid=" + pid);
-                            triedTimeFilter = true;
-                            String su = findSu();
+                            String su = peekSu();
+                            if (su == null && !notedNoRoot
+                                    && pkg != null && !pkg.isEmpty()
+                                    && !pkg.equals(getPackageName())) {
+                                notedNoRoot = true;
+                                appendLogLine(myGen, "[logcat] 未确认 root，"
+                                        + "先以普通权限抓取（可能只有本应用日志）；"
+                                        + "全量日志先在首页检测 root");
+                                flushLogBatch(myGen);
+                            }
                             proc = Runtime.getRuntime().exec(wrapSetsid(su != null
                                     ? new String[]{su, "-c", cmd}
                                     : new String[]{"sh", "-c", cmd}));
@@ -3229,6 +4205,27 @@ public class MainActivity extends Activity {
                                 }
                                 logTailProc = proc;
                             }
+                            // stderr 排空线程：不排空管道满会堵死 logcat，
+                            // su/logcat 的错误也如实显示而不是无声消失。
+                            final Process procF = proc;
+                            Thread errThread = new Thread(new Runnable() {
+                                public void run() {
+                                    try {
+                                        BufferedReader br = new BufferedReader(
+                                                new InputStreamReader(
+                                                        procF.getErrorStream(),
+                                                        "UTF-8"));
+                                        String line;
+                                        while ((line = br.readLine()) != null) {
+                                            if (!line.trim().isEmpty())
+                                                appendLogLine(myGen,
+                                                        "[logcat stderr] " + line);
+                                        }
+                                    } catch (Exception ignored) {}
+                                }
+                            });
+                            errThread.setDaemon(true);
+                            errThread.start();
                             long procStart = System.currentTimeMillis();
                             long lastFlush = System.currentTimeMillis();
                             long lastPidCheck = System.currentTimeMillis();
@@ -3252,15 +4249,10 @@ public class MainActivity extends Activity {
                                                     lineBuf.toByteArray(), "UTF-8");
                                             lineBuf.reset();
                                             if (pkg == null || pkg.isEmpty()
-                                                    || line.contains(pkg)
+                                                    || containsPkgToken(line, pkg)
                                                     || line.contains("FATAL")
                                                     || line.contains("AndroidRuntime")) {
-                                                synchronized (logTailLock) {
-                                                    logTailBatch.append(line).append('\n');
-                                                    if (logTailBatch.length() > 200000)
-                                                        logTailBatch.delete(0,
-                                                                logTailBatch.length() - 200000);
-                                                }
+                                                appendLogLine(myGen, line);
                                             }
                                         } else if (lineBuf.size() < 65536) {
                                             lineBuf.write(buf[k]);
@@ -3272,40 +4264,42 @@ public class MainActivity extends Activity {
                                 }
                                 long now = System.currentTimeMillis();
                                 if (now - lastFlush > 800) {
-                                    flushLogBatch();
+                                    flushLogBatch(myGen);
                                     lastFlush = now;
                                 }
-                                // pid 变化（应用重启）重连到新 pid
                                 if (pkg != null && !pkg.isEmpty()
                                         && now - lastPidCheck > 3000) {
                                     lastPidCheck = now;
-                                    String newPid = pidOf(pkg);
+                                    String newPid = pidOf(pkg, false);
                                     if (!newPid.isEmpty() && !newPid.equals(curPid)) {
-                                        synchronized (logTailLock) {
-                                            logTailBatch.append("[logcat] pid 变化 ")
-                                                    .append(curPid).append(" -> ")
-                                                    .append(newPid).append("，重连\n");
-                                        }
-                                        flushLogBatch();
+                                        appendLogLine(myGen, "[logcat] pid 变化 "
+                                                + curPid + " -> " + newPid + "，重连");
+                                        flushLogBatch(myGen);
                                         reconnect = true;
                                         break;
                                     }
                                 }
                             }
-                            flushLogBatch();
+                            flushLogBatch(myGen);
                             synchronized (logTailLock) {
                                 if (logTailProc == proc) logTailProc = null;
                                 if (logTailGen != myGen) { killProcessTree(proc); return; }
                             }
                             killProcessTree(proc);
-                            if (reconnect) continue;
-                            // 进程自然退出：短命退出多半 -T 不支持，已用 -t 重试过则停
-                            if (System.currentTimeMillis() - procStart < 2000
-                                    && !retriedShortExit) {
-                                // -T 可能不支持：下一轮用 -t 200 只重试一轮，防死循环
-                                retriedShortExit = true;
+                            if (reconnect) { shortExits = 0; continue; }
+                            // 进程自然退出：短命退出有限重试（仍用 -T），防死循环
+                            if (System.currentTimeMillis() - procStart < 2000) {
+                                if (++shortExits >= 3) {
+                                    appendLogLine(myGen,
+                                            "[logcat] 进程反复退出，已停止（见 stderr）");
+                                    flushLogBatch(myGen);
+                                    return;
+                                }
+                                Thread.sleep(1000);
                                 continue;
                             }
+                            appendLogLine(myGen, "[logcat] 进程已退出");
+                            flushLogBatch(myGen);
                             return;
                         } catch (Exception e) {
                             if (proc != null) killProcessTree(proc);
@@ -3313,6 +4307,9 @@ public class MainActivity extends Activity {
                                 if (logTailProc == proc) logTailProc = null;
                                 if (logTailGen != myGen) return;
                             }
+                            appendLogLine(myGen, "[logcat] 启动失败: "
+                                    + e.getMessage());
+                            flushLogBatch(myGen);
                             return;
                         }
                     }
@@ -3321,14 +4318,19 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public void stopLogTail() {
+            String text;
             synchronized (logTailLock) {
                 logTailGen++;
                 if (logTailProc != null) {
                     killProcessTree(logTailProc);
                     logTailProc = null;
                 }
+                text = logTailBatch.toString();
+                logTailBatch.setLength(0);
             }
-            flushLogBatch();
+            if (!text.isEmpty())
+                jsCallback("window.__logLine && window.__logLine("
+                        + JSONObject.quote(text) + ")");
         }
 
         @JavascriptInterface
@@ -3337,9 +4339,10 @@ public class MainActivity extends Activity {
                 String safe = newName.replaceAll("[^A-Za-z0-9_.-]", "_");
                 if (safe.isEmpty() || safe.contains("..")) return "ERROR: 名称不合法";
                 File src = new File(path);
+                if (!lexists(src)) return "ERROR: 工作区不存在";
                 File dst = new File(src.getParentFile(), safe);
-                if (dst.exists()) return "ERROR: 已存在同名工作区";
-                if (!src.renameTo(dst)) return "ERROR: 重命名失败";
+                if (lexists(dst)) return "ERROR: 已存在同名工作区";
+                if (!src.renameTo(dst)) return "ERROR: 重命名失败（原工作区未动）";
                 if (src.getAbsolutePath().equals(activeSnapWs))
                     activeSnapWs = dst.getAbsolutePath();
                 return "OK " + dst.getAbsolutePath();
@@ -3354,7 +4357,8 @@ public class MainActivity extends Activity {
                 boolean ok = deleteRec(f);
                 if (ok && f.getAbsolutePath().equals(activeSnapWs))
                     clearActiveSnapshot();
-                return ok ? "OK 已删除" : "ERROR: 删除失败";
+                return ok ? "OK 已删除"
+                        : "PARTIAL 删除未完成（部分文件可能已删）";
             } catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
 
@@ -3411,6 +4415,7 @@ public class MainActivity extends Activity {
         public void httpPost(final String url, final String headersJson,
                              final String body, final String id) {
             httpCancelled.remove(id);
+            activeHttpIds.add(id);
             new Thread(new Runnable() {
                 public void run() {
                     boolean ok = false;
@@ -3454,6 +4459,7 @@ public class MainActivity extends Activity {
                     } finally {
                         httpConns.remove(id);
                         httpCancelled.remove(id);
+                        activeHttpIds.remove(id);
                     }
                     final String js = "window.__aiCallback && window.__aiCallback("
                             + JSONObject.quote(id) + "," + ok + "," + status + ","

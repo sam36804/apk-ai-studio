@@ -89,10 +89,21 @@ public class Arsc {
 
     /** replaceStringDetailed 结果。 */
     public static class ReplaceResult {
-        /** 命中的池条目数（entry 数；共享同一 offset 的多条 entry 各算一条）。 */
+        /**
+         * 命中的池条目数（entry 数；共享同一 offset 的多条 entry 各算一条）。
+         * 调用方报"替换了几处"时应同时明示 distinctOffsets，不要只报 entries
+         * 冒充实际写入处数，也不要只报 distinctOffsets 冒充受影响条目数。
+         */
         public int entries;
         /** 实际写入的不同 offset 数（共享 offset 只写一次）。 */
         public int distinctOffsets;
+        /** 是否整串精确匹配命中（entries&gt;0）。 */
+        public boolean exactMatch;
+        /**
+         * 含 oldString 作为子串、但整串不相等的 entry 数。整串未命中时
+         * 调用方可据此提示"只有子串命中，整串替换未执行"，不要误报长度问题。
+         */
+        public int substringEntries;
         /** 匹配方式说明。 */
         public String note = "整串精确匹配（非子串），等长替换";
     }
@@ -102,7 +113,7 @@ public class Arsc {
      * <b>就地修改 data</b>，返回命中的 entry 数（共享 offset 的多条 entry 各算一条，
      * 实际写入次数见 replaceStringDetailed 的 distinctOffsets）。
      * 未找到返回 0 且不改动字节——先查找后校验长度，不存在时不报长度错误。
-     * 长度按池中实际字节校验：utf8 池是 CESU-8（emoji 代理对 3+3 字节），
+     * 长度按池中实际字节校验：utf8 池是 CESU-8（emoji 代理对 3+3 字节、NUL 为 C0 80），
      * 新串 CESU-8 字节数与字符数须与池中条目实际前缀一致；utf16 池字符数须一致。
      * 任意长度替换不在本版范围（需全局池重建，排 v2.8）。
      */
@@ -117,19 +128,34 @@ public class Arsc {
             throw new IllegalArgumentException("old/new string is null");
         }
         Table t = Table.parse(data);
+        // 查找顺序：先整串精确查找，未命中直接返回 0（不校验长度、不改字节），
+        // 避免"字符串根本不存在"被误报成长度不一致；子串命中数单独统计供提示。
         List<Integer> hits = new ArrayList<Integer>();
+        int substring = 0;
         for (int i = 0; i < t.pool.strings.size(); i++) {
-            if (oldString.equals(t.pool.strings.get(i))) hits.add(i);
+            String v = t.pool.strings.get(i);
+            if (oldString.equals(v)) hits.add(i);
+            else if (oldString.length() > 0 && v.contains(oldString)) substring++;
         }
         ReplaceResult r = new ReplaceResult();
-        if (hits.isEmpty()) return r; // 未找到：0，不校验长度、不改字节
-        // 先按池中实际字节全部校验，再写入（不出现写一半才发现某条不合规）
-        Set<Integer> offsets = new HashSet<Integer>();
-        for (int idx : hits) {
-            t.checkEntryWritable(data, idx, newString);
-            offsets.add(t.entryOffset(data, idx));
+        r.substringEntries = substring;
+        if (hits.isEmpty()) {
+            r.note = "整串精确匹配未命中（非子串替换），未修改"
+                    + (substring > 0 ? "；有 " + substring + " 条 entry 仅子串包含该串" : "");
+            return r;
         }
-        Set<Integer> written = new HashSet<Integer>();
+        r.exactMatch = true;
+        // 先按池中实际字节全部校验，再写入（不出现写一半才发现某条不合规）
+        Set<Long> offsets = new HashSet<Long>();
+        for (int idx : hits) offsets.add(t.entryOffset(data, idx));
+        try {
+            for (int idx : hits) t.checkEntryWritable(data, idx, newString);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("整串精确匹配命中 " + hits.size()
+                    + " 条 entry（不同 offset " + offsets.size() + " 处），但等长校验失败，未修改："
+                    + e.getMessage());
+        }
+        Set<Long> written = new HashSet<Long>();
         for (int idx : hits) {
             if (written.add(t.entryOffset(data, idx))) {
                 t.writeString(data, idx, newString);
@@ -137,6 +163,9 @@ public class Arsc {
         }
         r.entries = hits.size();
         r.distinctOffsets = written.size();
+        r.note = "整串精确匹配（非子串），等长替换：命中 " + r.entries
+                + " 条 entry，实际写入 " + r.distinctOffsets + " 处 offset"
+                + (r.entries != r.distinctOffsets ? "（共享 offset 只写一次）" : "");
         return r;
     }
 
@@ -159,8 +188,12 @@ public class Arsc {
             throw new IllegalArgumentException("string index out of bounds: " + index
                     + " count=" + t.pool.strings.size());
         }
-        t.checkEntryWritable(data, index, newString);
-        int off = t.entryOffset(data, index);
+        try {
+            t.checkEntryWritable(data, index, newString);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("按索引等长替换失败，未修改：" + e.getMessage());
+        }
+        long off = t.entryOffset(data, index);
         int sharing = 0;
         for (int i = 0; i < t.pool.strings.size(); i++) {
             if (t.entryOffset(data, i) == off) sharing++;
@@ -169,6 +202,7 @@ public class Arsc {
         ReplaceResult r = new ReplaceResult();
         r.entries = sharing;
         r.distinctOffsets = 1;
+        r.exactMatch = true;
         r.note = "按索引等长替换，共享 offset 的 " + sharing + " 条 entry 一并变化";
         return r;
     }
@@ -231,8 +265,13 @@ public class Arsc {
             return t;
         }
 
-        int entryOffset(byte[] data, int index) {
-            return (int) Axml.u32(data, poolChunkOff + poolHeaderSize + index * 4);
+        /** entry 的池内相对 offset（long，避免 &gt;2GB 畸形值 cast 成负数后误算位置）。 */
+        long entryOffset(byte[] data, int index) {
+            long at = (long) poolChunkOff + poolHeaderSize + (long) index * 4;
+            if (at < 0 || at + 4 > data.length) {
+                throw new IllegalArgumentException("string offset table out of bounds index=" + index);
+            }
+            return Axml.u32(data, (int) at);
         }
 
         /**
@@ -266,17 +305,19 @@ public class Arsc {
                 if (p + 2 > data.length) {
                     throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
                 }
-                int len = Axml.u16(data, p);
+                long len = Axml.u16(data, p);
                 int q = p + 2;
                 if ((len & 0x8000) != 0) {
                     if (q + 2 > data.length) {
                         throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
                     }
+                    // 畸形长度用 long 算，int 的 len*2 溢出会绕过边界检查
                     len = ((len & 0x7fff) << 16) | Axml.u16(data, q);
                     q += 2;
                 }
-                if (q + len * 2 + 2 > data.length) {
-                    throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
+                if ((long) q + len * 2 + 2 > data.length) {
+                    throw new IllegalArgumentException("utf16 pool string malformed index=" + index
+                            + " len=" + len);
                 }
                 if (newString.length() != len) {
                     throw new IllegalArgumentException("char length differs: pool=" + len
@@ -315,7 +356,7 @@ public class Arsc {
                 int len = Axml.u16(data, p);
                 p += 2;
                 if ((len & 0x8000) != 0) p += 2;
-                if (p + newString.length() * 2 + 2 > data.length) {
+                if ((long) p + (long) newString.length() * 2 + 2 > data.length) {
                     throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
                 }
                 for (int i = 0; i < newString.length(); i++) {

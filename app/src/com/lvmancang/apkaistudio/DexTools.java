@@ -5,7 +5,9 @@ import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -40,6 +42,18 @@ public class DexTools {
         public List<String> hits = new ArrayList<String>();
         /** 命中总数（不受 limit 截断影响）。 */
         public int total;
+        /**
+         * 搜索范围说明（调用方应明示给用户，避免误以为只搜已定义类）：
+         * MODE_CLASS/MODE_ALL 的类命中含已定义类 + 仅被引用的类（type_ids 中的
+         * L...; 描述符），不含基本类型与数组类型。
+         */
+        public String scope = "";
+        /** 类命中中已定义类（class_defs）的数量（不受 limit 影响）。 */
+        public int classDefinedHits;
+        /** 类命中中仅被引用、未在本 dex 定义的类数量（不受 limit 影响）。 */
+        public int classReferencedHits;
+        /** 因 descriptor_idx 畸形被跳过的 type_ids 条目数（类搜索时）。 */
+        public int skippedMalformedTypes;
     }
 
     public static class ClassInfo {
@@ -135,7 +149,7 @@ public class DexTools {
             secs[3] = new long[]{dex.fieldIdsOff, (long) dex.fieldCount * 8};
             secs[4] = new long[]{dex.methodIdsOff, (long) dex.methodCount * 8};
             secs[5] = new long[]{dex.classDefsOff, (long) dex.classCount * 32};
-            secs[6] = new long[]{u32(data, 44), u32(data, 48)};   // link_off/link_size
+            secs[6] = new long[]{u32(data, 48), u32(data, 44)};   // link_off@48 / link_size@44（勿对调）
             secs[7] = new long[]{u32(data, 52), 0};               // map_off（大小见下）
             secs[8] = new long[]{u32(data, 108), u32(data, 104)}; // data_off/data_size
             if (secs[7][0] != 0) {
@@ -254,8 +268,10 @@ public class DexTools {
     }
 
     /**
-     * 按关键字子串搜索（不区分大小写）。mode: MODE_ALL/CLASS/METHOD/STRING。
-     * 类命中为已定义类的描述符 "Lcom/foo/Bar;"；
+     * 按关键字子串搜索（不区分大小写，Locale.ROOT）。mode: MODE_ALL/CLASS/METHOD/STRING。
+     * 类命中为 type_ids 中 L...; 描述符，<b>含已定义类与仅被引用的类</b>
+     * （如只被调用的外部类），不含基本类型/数组；已定义/仅引用计数见
+     * SearchResult.classDefinedHits/classReferencedHits，范围说明见 scope。
      * 方法命中形如 "Lcom/foo/Bar;->onCreate(Landroid/os/Bundle;)V"（含所属类）；
      * 字符串命中为字符串本身。hits 最多 limit 条，total 为命中总数。
      */
@@ -269,9 +285,27 @@ public class DexTools {
         SearchResult r = new SearchResult();
 
         if (mode == MODE_ALL || mode == MODE_CLASS) {
+            r.scope = "classes: defined+referenced (type_ids L...;), "
+                    + "defined=" + "class_defs";
+            Set<Integer> definedTypes = new HashSet<Integer>();
             for (int i = 0; i < dex.classCount; i++) {
-                String desc = dex.classDescriptor(i);
-                if (desc.toLowerCase(Locale.ROOT).contains(kw)) addHit(r, desc, limit);
+                definedTypes.add((int) u32(data, dex.classDefsOff + i * 32));
+            }
+            for (int i = 0; i < dex.typeCount; i++) {
+                String desc;
+                try {
+                    desc = dex.typeDescriptor(i);
+                } catch (IllegalArgumentException e) {
+                    r.skippedMalformedTypes++;
+                    continue;
+                }
+                if (desc.length() < 3 || desc.charAt(0) != 'L'
+                        || desc.charAt(desc.length() - 1) != ';') continue;
+                if (desc.toLowerCase(Locale.ROOT).contains(kw)) {
+                    if (definedTypes.contains(i)) r.classDefinedHits++;
+                    else r.classReferencedHits++;
+                    addHit(r, desc, limit);
+                }
             }
         }
         if (mode == MODE_ALL || mode == MODE_METHOD) {
@@ -292,6 +326,12 @@ public class DexTools {
         if (mode != MODE_ALL && mode != MODE_CLASS && mode != MODE_METHOD && mode != MODE_STRING) {
             throw new IllegalArgumentException("unknown search mode " + mode);
         }
+        if (mode == MODE_METHOD) r.scope = "methods: method_ids (owner->name+signature)";
+        else if (mode == MODE_STRING) r.scope = "strings: string_ids";
+        else if (mode == MODE_ALL) {
+            r.scope = "all: classes(defined+referenced type_ids L...;)"
+                    + "+methods(method_ids)+strings(string_ids)";
+        }
         return r;
     }
 
@@ -310,22 +350,30 @@ public class DexTools {
     /**
      * 同 classInfo 的方法列表，但类在本 dex 中不存在时返回空列表（不抛异常）——
      * 多 dex 逐个查时不在每个 dex 刷一条"未找到"噪音；简单名歧义仍抛异常。
-     * 需要区分"不存在"与"无方法"时用 classInfo（不存在抛 IllegalArgumentException）。
+     * 注意空列表无法区分"本 dex 无此类"与"类存在但无方法"；多 dex 调用方应
+     * 用 classInfoOrNull（不存在返回 null），只对非 null 的 dex 输出，
+     * 不要把每个 dex 的 not found 混进结果。需要抛异常时用 classInfo。
      */
     public static List<String> classContext(byte[] data, String className) {
-        try {
-            return classInfo(data, className).methods;
-        } catch (IllegalArgumentException e) {
-            if (e.getMessage() != null && e.getMessage().startsWith("class not found")) {
-                return new ArrayList<String>();
-            }
-            throw e;
-        }
+        ClassInfo info = classInfoOrNull(data, className);
+        return info == null ? new ArrayList<String>() : info.methods;
+    }
+
+    /** 类在本 dex 不存在时返回 null（不抛 not found）；简单名歧义/畸形 dex 仍抛异常。 */
+    public static ClassInfo classInfoOrNull(byte[] data, String className) {
+        Dex dex = Dex.parse(data);
+        int classDefIdx = dex.findClassOrMinusOne(className);
+        if (classDefIdx < 0) return null;
+        return classInfoAt(data, dex, classDefIdx);
     }
 
     public static ClassInfo classInfo(byte[] data, String className) {
         Dex dex = Dex.parse(data);
         int classDefIdx = dex.findClass(className);
+        return classInfoAt(data, dex, classDefIdx);
+    }
+
+    private static ClassInfo classInfoAt(byte[] data, Dex dex, int classDefIdx) {
         ClassInfo info = new ClassInfo();
         info.descriptor = dex.classDescriptor(classDefIdx);
         int superIdx = (int) u32(data, dex.classDefsOff + classDefIdx * 32 + 8);
@@ -488,14 +536,25 @@ public class DexTools {
         public int count;
         /** ok=false 时的原因；ok=true 时为 null。 */
         public String error;
-        /** 命中标识符引用（type/method/field/proto）时的说明列表，空表示纯常量。 */
+        /**
+         * 命中标识符引用时的引用处列表（逐处列出，如
+         * "method Lcom/foo/Bar;->foo()V"、"field Lcom/foo/Bar;.bar:I"、
+         * "type descriptor Lcom/foo/Bar;"、"proto shorty \"V\" return=V params=()"），
+         * 不只是计数；超过上限时末尾有一条汇总。空表示纯常量。
+         * 预检失败时也已填充（调用方不要因 ok=false 就丢弃它）。
+         */
         public List<String> identifierUses = new ArrayList<String>();
+        /** 命中的 string_ids 条目数（预检失败时也填充；未找到为 0）。 */
+        public int targetEntries;
+        /** 命中的不同 string_data 偏移数（= count；预检失败时也填充）。 */
+        public int distinctOffsets;
     }
 
     /**
      * 扫描某字符串（精确匹配）是否被当作标识符引用：type descriptor、method 名、
-     * field 名、proto shorty。返回说明列表（每类至多一条汇总），空列表表示只是常量
-     * （或不存在）。替换标识符会连带改类名/方法名/字段名，极易改坏 dex。
+     * field 名、proto shorty。逐处列出引用（owner/签名/类型），不只是计数；
+     * 至多列 100 处，超出时末尾汇总剩余处数。空列表表示只是常量（或不存在）。
+     * 替换标识符会连带改类名/方法名/字段名，极易改坏 dex。
      */
     public static List<String> identifierUses(byte[] data, String exactString) {
         if (exactString == null) throw new IllegalArgumentException("string is null");
@@ -504,34 +563,306 @@ public class DexTools {
         for (int i = 0; i < dex.stringCount; i++) {
             if (exactString.equals(dex.string(i))) target.add(i);
         }
-        List<String> out = new ArrayList<String>();
-        if (target.isEmpty()) return out;
-        int n = 0;
-        for (int i = 0; i < dex.typeCount; i++) {
-            if (target.contains((int) u32(data, dex.typeIdsOff + i * 4))) n++;
-        }
-        if (n > 0) out.add("type descriptor x" + n);
-        n = 0;
-        for (int i = 0; i < dex.methodCount; i++) {
-            if (target.contains((int) u32(data, dex.methodIdsOff + i * 8 + 4))) n++;
-        }
-        if (n > 0) out.add("method name x" + n);
-        n = 0;
-        for (int i = 0; i < dex.fieldCount; i++) {
-            if (target.contains((int) u32(data, dex.fieldIdsOff + i * 8 + 4))) n++;
-        }
-        if (n > 0) out.add("field name x" + n);
-        n = 0;
-        for (int i = 0; i < dex.protoCount; i++) {
-            if (target.contains((int) u32(data, dex.protoIdsOff + i * 12))) n++;
-        }
-        if (n > 0) out.add("proto shorty x" + n);
+        List<String> out = identifierUses(dex, target);
         dex.clearStringCache();
         return out;
     }
 
+    private static final int MAX_IDENTIFIER_USES_LISTED = 100;
+
+    private static List<String> identifierUses(Dex dex, Set<Integer> target) {
+        List<String> out = new ArrayList<String>();
+        if (target.isEmpty()) return out;
+        byte[] data = dex.data;
+        int total = 0;
+        for (int i = 0; i < dex.typeCount; i++) {
+            if (target.contains((int) u32(data, dex.typeIdsOff + i * 4))) {
+                total++;
+                if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
+                    out.add("type descriptor " + safeType(dex, i) + " (type_ids[" + i + "])");
+                }
+            }
+        }
+        for (int i = 0; i < dex.methodCount; i++) {
+            if (target.contains((int) u32(data, dex.methodIdsOff + i * 8 + 4))) {
+                total++;
+                if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
+                    out.add("method " + safeMethod(dex, i) + " (method_ids[" + i + "])");
+                }
+            }
+        }
+        for (int i = 0; i < dex.fieldCount; i++) {
+            if (target.contains((int) u32(data, dex.fieldIdsOff + i * 8 + 4))) {
+                total++;
+                if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
+                    out.add("field " + safeField(dex, i) + " (field_ids[" + i + "])");
+                }
+            }
+        }
+        for (int i = 0; i < dex.protoCount; i++) {
+            if (target.contains((int) u32(data, dex.protoIdsOff + i * 12))) {
+                total++;
+                if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
+                    out.add("proto shorty \"" + safeString(dex,
+                            (int) u32(data, dex.protoIdsOff + i * 12))
+                            + "\" " + safeProto(dex, i) + " (proto_ids[" + i + "])");
+                }
+            }
+        }
+        if (total > out.size()) {
+            out.add("... and " + (total - out.size()) + " more identifier uses (total "
+                    + total + ")");
+        }
+        return out;
+    }
+
+    private static String safeString(Dex dex, int idx) {
+        try { return dex.string(idx); } catch (IllegalArgumentException e) { return "?string[" + idx + "]"; }
+    }
+
+    private static String safeType(Dex dex, int typeIdx) {
+        try { return dex.typeDescriptor(typeIdx); }
+        catch (IllegalArgumentException e) { return "?type[" + typeIdx + "]"; }
+    }
+
+    private static String safeMethod(Dex dex, int i) {
+        try {
+            return dex.methodOwner(i) + "->" + dex.methodName(i) + dex.methodSignature(i);
+        } catch (IllegalArgumentException e) {
+            return "?method[" + i + "] name=\"" + safeString(dex,
+                    (int) u32(dex.data, dex.methodIdsOff + i * 8 + 4)) + "\"";
+        }
+    }
+
+    private static String safeField(Dex dex, int i) {
+        try {
+            return dex.typeDescriptor(u16(dex.data, dex.fieldIdsOff + i * 8))
+                    + "." + dex.fieldName(i) + ":" + dex.fieldType(i);
+        } catch (IllegalArgumentException e) {
+            return "?field[" + i + "] name=\"" + safeString(dex,
+                    (int) u32(dex.data, dex.fieldIdsOff + i * 8 + 4)) + "\"";
+        }
+    }
+
+    private static String safeProto(Dex dex, int i) {
+        try {
+            int protoOff = dex.protoIdsOff + i * 12;
+            int returnTypeIdx = (int) u32(dex.data, protoOff + 4);
+            long paramsOff = u32(dex.data, protoOff + 8);
+            StringBuilder sb = new StringBuilder("return=")
+                    .append(dex.typeDescriptor(returnTypeIdx)).append(" params=(");
+            if (paramsOff != 0) {
+                int[] params = protoParams(dex.data, protoOff);
+                for (int t : params) sb.append(dex.typeDescriptor(t));
+            }
+            return sb.append(')').toString();
+        } catch (IllegalArgumentException e) {
+            return "return=? params=(?)";
+        }
+    }
+
+    // ------------------------------------------------------------------ 标识符合法性
+
     /**
-     * 预检等长替换（不修改 data）：长度、标识符、string_ids 排序邻居、string_data
+     * 新串作为 type descriptor 是否合法：基本类型（V/Z/B/C/S/I/J/F/D）、
+     * 数组（[ + 非 V 组件，至多 255 维）或 L内部名;（每段为合法简单名，
+     * 无空段、无 '.' ';' '[' '/' '<' '>' 等分隔符，段不以数字开头）。
+     */
+    public static boolean isValidTypeDescriptor(String s) {
+        return typeDescriptorError(s) == null;
+    }
+
+    /** 合法返回 null，否则返回原因。 */
+    public static String typeDescriptorError(String s) {
+        if (s == null || s.length() == 0) return "descriptor is empty";
+        int dims = 0;
+        while (dims < s.length() && s.charAt(dims) == '[') dims++;
+        if (dims > 255) return "array dimensions > 255";
+        String base = s.substring(dims);
+        if (base.length() == 1 && "VZBC SIJFD".replace(" ", "").indexOf(base.charAt(0)) >= 0) {
+            if (dims > 0 && base.charAt(0) == 'V') return "array of void is illegal";
+            return null;
+        }
+        if (base.length() < 3 || base.charAt(0) != 'L'
+                || base.charAt(base.length() - 1) != ';') {
+            return "class descriptor must be L<internal-name>; : \"" + abbrev(s) + "\"";
+        }
+        String internal = base.substring(1, base.length() - 1);
+        if (internal.length() == 0) return "class internal name is empty";
+        String[] segs = internal.split("/", -1);
+        for (String seg : segs) {
+            String err = simpleNameError(seg, false);
+            if (err != null) return "bad class name segment \"" + abbrev(seg) + "\": " + err;
+        }
+        return null;
+    }
+
+    /**
+     * 简单名（method/field 名、类名段）是否合法。method 名允许 &lt;init&gt;/&lt;clinit&gt;。
+     * 常规名字须为 Java 标识符形态（字母/_/$ 开头，后续字母/数字/_/$，
+     * 含 Unicode 字母）；含空格、'-'、'.'、';'、'['、'/'、'&lt;'、'&gt;'、
+     * 控制字符或以数字开头均非法。
+     */
+    public static boolean isValidSimpleName(String s, boolean method) {
+        return simpleNameError(s, method) == null;
+    }
+
+    /** 合法返回 null，否则返回原因。 */
+    public static String simpleNameError(String s, boolean method) {
+        if (s == null || s.length() == 0) return "name is empty";
+        if (method && ("<init>".equals(s) || "<clinit>".equals(s))) return null;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == 0 || c < 0x20 || c == 0x7f) return "name contains control character";
+            if (". ;[/<>()[]:".indexOf(c) >= 0) {
+                return "name contains illegal character '" + c + "'";
+            }
+        }
+        char first = s.charAt(0);
+        if (!Character.isJavaIdentifierStart(first)) {
+            return "name must start with a letter, '_' or '$': \"" + abbrev(s) + "\"";
+        }
+        for (int i = 1; i < s.length(); i++) {
+            if (!Character.isJavaIdentifierPart(s.charAt(i))) {
+                return "name contains illegal character '" + s.charAt(i)
+                        + "': \"" + abbrev(s) + "\"";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 旧名本身是 dex 允许的非常规名（如含空格的 Kotlin 反引号名）时，
+     * 新名只按 dex SimpleName 底线校验（无 '.' ';' '[' '/' '&lt;' '&gt;' 与控制字符），
+     * 不强行要求 Java 标识符形态；旧名常规时新名必须常规。
+     */
+    private static String simpleNameReplacementError(String oldName, String newName,
+                                                      boolean method) {
+        if (simpleNameError(oldName, method) == null) {
+            return simpleNameError(newName, method);
+        }
+        if (newName == null || newName.length() == 0) return "name is empty";
+        if (method && ("<init>".equals(newName) || "<clinit>".equals(newName))) return null;
+        for (int i = 0; i < newName.length(); i++) {
+            char c = newName.charAt(i);
+            if (c == 0 || c < 0x20 || c == 0x7f || ".;[/<>".indexOf(c) >= 0) {
+                return "name contains illegal character '" + c + "'";
+            }
+        }
+        return null;
+    }
+
+    /** proto shorty 是否合法：首字符为返回类型字母（可 V），其余为参数字母（不可 V），L 表示引用类型。 */
+    public static boolean isValidShorty(String s) {
+        return shortyError(s) == null;
+    }
+
+    public static String shortyError(String s) {
+        if (s == null || s.length() == 0) return "shorty is empty";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if ("VZBC SIJFD L".replace(" ", "").indexOf(c) < 0) {
+                return "shorty contains illegal character '" + c + "'";
+            }
+            if (i > 0 && c == 'V') return "shorty parameter cannot be V (void)";
+        }
+        return null;
+    }
+
+    /**
+     * force 替换标识符前校验新串对每种引用都合法，非法抛 IllegalArgumentException。
+     * shorty 还须与 proto 实际返回/参数类型一致（只改 shorty 字母会与类型表脱节，
+     * 故任何改变 shorty 内容的替换都会在此被拒，除非新旧相同）。
+     */
+    private static void validateIdentifierReplacement(Dex dex, Set<Integer> target,
+                                                      String oldString, String newString) {
+        byte[] data = dex.data;
+        for (int i = 0; i < dex.typeCount; i++) {
+            if (!target.contains((int) u32(data, dex.typeIdsOff + i * 4))) continue;
+            String err = typeDescriptorError(newString);
+            if (err != null) {
+                throw new IllegalArgumentException("非法标识符：新串作为 type descriptor 不合法："
+                        + err + "（旧: \"" + abbrev(oldString) + "\"）");
+            }
+            // 类描述符逐段按旧段形态校验（非常规旧段不强行 Java 化）
+            if (oldString.startsWith("L") && newString.startsWith("L")
+                    && oldString.endsWith(";") && newString.endsWith(";")) {
+                String[] oldSegs = oldString.substring(1, oldString.length() - 1).split("/", -1);
+                String[] newSegs = newString.substring(1, newString.length() - 1).split("/", -1);
+                if (oldSegs.length == newSegs.length) {
+                    for (int k = 0; k < oldSegs.length; k++) {
+                        String e2 = simpleNameReplacementError(oldSegs[k], newSegs[k], false);
+                        if (e2 != null) {
+                            throw new IllegalArgumentException(
+                                    "非法标识符：新类名段 \"" + abbrev(newSegs[k]) + "\" 不合法：" + e2);
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        for (int i = 0; i < dex.methodCount; i++) {
+            if (!target.contains((int) u32(data, dex.methodIdsOff + i * 8 + 4))) continue;
+            String err = simpleNameReplacementError(oldString, newString, true);
+            if (err != null) {
+                throw new IllegalArgumentException("非法标识符：新串作为 method name 不合法："
+                        + err + "（旧: \"" + abbrev(oldString) + "\"，引用: "
+                        + safeMethod(dex, i) + "）");
+            }
+            break;
+        }
+        for (int i = 0; i < dex.fieldCount; i++) {
+            if (!target.contains((int) u32(data, dex.fieldIdsOff + i * 8 + 4))) continue;
+            String err = simpleNameReplacementError(oldString, newString, false);
+            if (err != null) {
+                throw new IllegalArgumentException("非法标识符：新串作为 field name 不合法："
+                        + err + "（旧: \"" + abbrev(oldString) + "\"，引用: "
+                        + safeField(dex, i) + "）");
+            }
+            break;
+        }
+        for (int i = 0; i < dex.protoCount; i++) {
+            if (!target.contains((int) u32(data, dex.protoIdsOff + i * 12))) continue;
+            String err = shortyError(newString);
+            if (err != null) {
+                throw new IllegalArgumentException("非法标识符：新串作为 proto shorty 不合法："
+                        + err + "（旧: \"" + abbrev(oldString) + "\"）");
+            }
+            String expected = expectedShorty(dex, i);
+            if (expected != null && !expected.equals(newString)) {
+                throw new IllegalArgumentException("非法标识符：proto shorty 必须与实际类型一致，"
+                        + "该 proto 应为 \"" + expected + "\"（" + safeProto(dex, i)
+                        + "），新串 \"" + abbrev(newString) + "\" 会与类型表脱节，已拒绝");
+            }
+            break;
+        }
+    }
+
+    private static String expectedShorty(Dex dex, int protoIdx) {
+        try {
+            int protoOff = dex.protoIdsOff + protoIdx * 12;
+            StringBuilder sb = new StringBuilder();
+            sb.append(shortyChar(dex.typeDescriptor((int) u32(dex.data, protoOff + 4))));
+            if (u32(dex.data, protoOff + 8) != 0) {
+                for (int t : protoParams(dex.data, protoOff)) {
+                    sb.append(shortyChar(dex.typeDescriptor(t)));
+                }
+            }
+            return sb.toString();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static char shortyChar(String descriptor) {
+        if (descriptor == null || descriptor.length() == 0) return 'L';
+        char c = descriptor.charAt(0);
+        return "VZBC SIJFD".replace(" ", "").indexOf(c) >= 0 && descriptor.length() == 1
+                ? c : 'L';
+    }
+
+    /**
+     * 预检等长替换（不修改 data）：标识符引用/新名合法性、长度、string_ids 全表排序、string_data
      * 完整性全部先查。返回 null 表示可执行（含未找到，替换将返回 0），否则返回原因。
      * 多 dex 原子性：调用方先对所有 dex checkReplace，全部为 null 再逐个 replaceString。
      */
@@ -553,6 +884,7 @@ public class DexTools {
             List<Integer> targets = planReplace(data, oldString, newString, force, r);
             r.ok = true;
             r.count = targets.size();
+            r.distinctOffsets = targets.size();
         } catch (IllegalArgumentException e) {
             r.ok = false;
             r.error = e.getMessage();
@@ -578,7 +910,7 @@ public class DexTools {
         return replaceString(data, oldString, newString, false);
     }
 
-    /** force=true 时允许替换标识符字符串（类名/方法名/字段名/shorty），后果自负。 */
+    /** force=true 时允许替换标识符字符串（类名/方法名/字段名/shorty），但新串仍须是合法标识符（见 validateIdentifierReplacement），非法照样拒绝。 */
     public static int replaceString(byte[] data, String oldString, String newString,
                                     boolean force) {
         ReplaceCheck check = new ReplaceCheck();
@@ -608,7 +940,27 @@ public class DexTools {
         for (int i = 0; i < dex.stringCount; i++) {
             if (oldString.equals(dex.string(i))) targetIdx.add(i);
         }
-        if (targetIdx.isEmpty()) return new ArrayList<Integer>(); // 未找到：不报长度错误
+        check.targetEntries = targetIdx.size();
+        if (targetIdx.isEmpty()) return new ArrayList<Integer>(); // 未找到：不报长度/标识符错误
+        // distinct offset 数先填好，预检失败时调用方也能拿到真实命中数
+        Set<Integer> distinct = new HashSet<Integer>();
+        for (int idx : targetIdx) distinct.add(dex.stringDataOff(idx));
+        check.count = distinct.size();
+        check.distinctOffsets = distinct.size();
+
+        // 检查顺序：标识符引用/合法性在长度之前。先告诉用户"这是标识符、引用在
+        // 哪里、新名是否合法"，再谈等长；否则长度报错会掩盖改标识符的危险。
+        Set<Integer> targetSet = new HashSet<Integer>(targetIdx);
+        check.identifierUses = identifierUses(dex, targetSet);
+        if (!check.identifierUses.isEmpty() && !force) {
+            throw new IllegalStateException("警告：该字符串是标识符，引用处："
+                    + joinComma(check.identifierUses)
+                    + "，替换会连带改类名/方法名/字段名，已拒绝；确要改请用 force"
+                    + "（force 仍校验新名合法性）");
+        }
+        if (!check.identifierUses.isEmpty()) {
+            validateIdentifierReplacement(dex, targetSet, oldString, newString);
+        }
         byte[] oldBytes = encodeMutf8(oldString);
         byte[] newBytes = encodeMutf8(newString);
         if (oldBytes.length != newBytes.length) {
@@ -619,30 +971,29 @@ public class DexTools {
             throw new IllegalArgumentException("utf16 length differs: old=" + oldString.length()
                     + " chars, new=" + newString.length() + " chars (must be equal)");
         }
-        check.identifierUses = identifierUses(data, oldString);
-        if (!check.identifierUses.isEmpty() && !force) {
-            throw new IllegalStateException("警告：该字符串是标识符（"
-                    + joinComma(check.identifierUses)
-                    + "），替换会连带改类名/方法名/字段名，已拒绝；确要改请用 force");
-        }
-        // string_ids 严格排序邻居检查（写入前）
-        for (int idx : targetIdx) {
-            if (idx > 0) {
-                String prev = dex.string(idx - 1);
-                if (prev.compareTo(newString) >= 0) {
-                    throw new IllegalArgumentException("替换后破坏 string_ids 排序：前邻居["
-                            + (idx - 1) + "] \"" + abbrev(prev) + "\" 必须 < 新串 \""
-                            + abbrev(newString) + "\"");
+        // string_ids 全表严格排序检查（模拟替换后整表，不只看目标邻居）：
+        // 原 dex 已在别处乱序时也拒绝，避免替换"成功"后 validate 才发现整表坏了；
+        // 替换恰好修复目标处乱序则允许。
+        String prevOrig = null;
+        String prevNew = null;
+        for (int i = 0; i < dex.stringCount; i++) {
+            String orig = dex.string(i);
+            String cur = targetSet.contains(i) ? newString : orig;
+            if (prevNew != null && prevNew.compareTo(cur) >= 0) {
+                boolean preExisting = prevOrig != null && prevOrig.compareTo(orig) >= 0
+                        && !targetSet.contains(i) && !targetSet.contains(i - 1);
+                if (preExisting) {
+                    throw new IllegalArgumentException("原 dex string_ids 已乱序：index "
+                            + (i - 1) + " \"" + abbrev(prevOrig) + "\" >= index " + i
+                            + " \"" + abbrev(orig) + "\"，与本次替换无关但整表校验不通过，"
+                            + "已拒绝替换（先修复该 dex 或用 validateError 定位）");
                 }
+                throw new IllegalArgumentException("替换后破坏 string_ids 排序：index "
+                        + (i - 1) + " \"" + abbrev(prevNew) + "\" 必须 < index " + i
+                        + " \"" + abbrev(cur) + "\"");
             }
-            if (idx + 1 < dex.stringCount) {
-                String next = dex.string(idx + 1);
-                if (newString.compareTo(next) >= 0) {
-                    throw new IllegalArgumentException("替换后破坏 string_ids 排序：新串 \""
-                            + abbrev(newString) + "\" 必须 < 后邻居[" + (idx + 1)
-                            + "] \"" + abbrev(next) + "\"");
-                }
-            }
+            prevOrig = orig;
+            prevNew = cur;
         }
         List<Integer> offsets = new ArrayList<Integer>();
         Set<Integer> seen = new HashSet<Integer>();
@@ -812,9 +1163,13 @@ public class DexTools {
         int fieldCount, fieldIdsOff;
         int methodCount, methodIdsOff;
         int classCount, classDefsOff;
-        String[] stringCache;
-        int cachedCount;
-        /** 缓存上限：Dex 对象本身是单次调用的局部对象，缓存再设上限避免大 dex 全量字符串常驻内存。 */
+        long linkSize, linkOff, mapOff, dataSize, dataOff;
+        /**
+         * 字符串缓存：Map 而非按 stringCount 预分配的数组（畸形 count 不会先
+         * 吃掉几十 MB 引用数组），且条数有上限，超限整表清空后重填，
+         * 大 dex 全量扫描时常驻字符串至多 MAX_CACHED_STRINGS 条。
+         */
+        final Map<Integer, String> stringCache = new HashMap<Integer, String>();
         static final int MAX_CACHED_STRINGS = 4096;
 
         static Dex parse(byte[] data) {
@@ -831,9 +1186,14 @@ public class DexTools {
             if (u32(data, 40) != 0x12345678L) {
                 throw new IllegalArgumentException("unsupported dex endian_tag 0x" + Long.toHexString(u32(data, 40)));
             }
+            String version = new String(new char[]{(char) data[4], (char) data[5], (char) data[6]});
+            if (!isKnownVersion(version)) {
+                // 未知版本不按旧格式解析/修改（与 validateError 口径一致）
+                throw new IllegalArgumentException("unknown dex version " + version);
+            }
             Dex dex = new Dex();
             dex.data = data;
-            dex.version = new String(new char[]{(char) data[4], (char) data[5], (char) data[6]});
+            dex.version = version;
             dex.stringCount = sectionCount(data, 56, "string_ids");
             dex.stringIdsOff = sectionOff(data, 60, dex.stringCount, 4, "string_ids");
             dex.typeCount = sectionCount(data, 64, "type_ids");
@@ -846,8 +1206,61 @@ public class DexTools {
             dex.methodIdsOff = sectionOff(data, 92, dex.methodCount, 8, "method_ids");
             dex.classCount = sectionCount(data, 96, "class_defs");
             dex.classDefsOff = sectionOff(data, 100, dex.classCount, 32, "class_defs");
-            dex.stringCache = new String[dex.stringCount];
+            dex.linkSize = u32(data, 44);   // link_size@44
+            dex.linkOff = u32(data, 48);    // link_off@48（勿与 link_size 对调）
+            dex.mapOff = u32(data, 52);
+            dex.dataSize = u32(data, 104);
+            dex.dataOff = u32(data, 108);
+            checkSectionOverlap(data, dex);
             return dex;
+        }
+
+        /**
+         * parse 阶段即查 section 重叠（不只 validate）：id section 之间、与
+         * header/link/map/data 之间不得重叠（map/link 位于 data 内是正常布局，
+         * 豁免）；越界同样拒绝。畸形 dex 在搜索/替换入口就报错，不带病操作。
+         */
+        private static void checkSectionOverlap(byte[] data, Dex dex) {
+            long[][] secs = new long[9][];
+            String[] names = {"string_ids", "type_ids", "proto_ids", "field_ids",
+                    "method_ids", "class_defs", "link", "map", "data"};
+            secs[0] = new long[]{dex.stringIdsOff, (long) dex.stringCount * 4};
+            secs[1] = new long[]{dex.typeIdsOff, (long) dex.typeCount * 4};
+            secs[2] = new long[]{dex.protoIdsOff, (long) dex.protoCount * 12};
+            secs[3] = new long[]{dex.fieldIdsOff, (long) dex.fieldCount * 8};
+            secs[4] = new long[]{dex.methodIdsOff, (long) dex.methodCount * 8};
+            secs[5] = new long[]{dex.classDefsOff, (long) dex.classCount * 32};
+            secs[6] = new long[]{dex.linkOff, dex.linkSize};
+            secs[7] = new long[]{dex.mapOff, 0};
+            secs[8] = new long[]{dex.dataOff, dex.dataSize};
+            if (secs[7][0] != 0) {
+                if (secs[7][0] + 4 > data.length) {
+                    throw new IllegalArgumentException("map_off out of bounds: " + secs[7][0]);
+                }
+                long mapSize = u32(data, (int) secs[7][0]);
+                if (mapSize > 0x10000) {
+                    throw new IllegalArgumentException("map size too large: " + mapSize);
+                }
+                secs[7][1] = 4 + mapSize * 12;
+            }
+            for (int i = 0; i < secs.length; i++) {
+                long off = secs[i][0], size = secs[i][1];
+                if (size == 0) continue;
+                if (off < 0x70 || off + size > data.length) {
+                    throw new IllegalArgumentException(names[i]
+                            + " section out of bounds: off=" + off + " size=" + size);
+                }
+                for (int j = i + 1; j < secs.length; j++) {
+                    long o2 = secs[j][0], s2 = secs[j][1];
+                    if (s2 == 0) continue;
+                    if (j == 8 && (i == 6 || i == 7)) continue; // link/map 在 data 内
+                    if (off < o2 + s2 && o2 < off + size) {
+                        throw new IllegalArgumentException("section overlap: " + names[i]
+                                + " [" + off + "," + (off + size) + ") vs " + names[j]
+                                + " [" + o2 + "," + (o2 + s2) + ")");
+                    }
+                }
+            }
         }
 
         private static int sectionCount(byte[] data, int off, String name) {
@@ -859,7 +1272,7 @@ public class DexTools {
         private static int sectionOff(byte[] data, int off, int count, int entrySize, String name) {
             long o = u32(data, off);
             if (count == 0) return 0;
-            if (o <= 0 || o + (long) count * entrySize > data.length) {
+            if (o < 0x70 || o + (long) count * entrySize > data.length) {
                 throw new IllegalArgumentException(name + " section out of bounds: off=" + o + " count=" + count);
             }
             return (int) o;
@@ -876,19 +1289,18 @@ public class DexTools {
 
         String string(int idx) {
             checkIdx(idx, stringCount, "string");
-            if (stringCache[idx] != null) return stringCache[idx];
+            String cached = stringCache.get(idx);
+            if (cached != null) return cached;
             int[] cur = {stringDataOff(idx)};
             readUleb128(data, cur); // utf16 长度（不强制与解码结果一致）
             String s = decodeMutf8(data, cur[0]);
-            if (cachedCount >= MAX_CACHED_STRINGS) clearStringCache();
-            stringCache[idx] = s;
-            cachedCount++;
+            if (stringCache.size() >= MAX_CACHED_STRINGS) clearStringCache();
+            stringCache.put(idx, s);
             return s;
         }
 
         void clearStringCache() {
-            java.util.Arrays.fill(stringCache, null);
-            cachedCount = 0;
+            stringCache.clear();
         }
 
         String typeDescriptor(int typeIdx) {
@@ -953,6 +1365,13 @@ public class DexTools {
         }
 
         int findClass(String className) {
+            int idx = findClassOrMinusOne(className);
+            if (idx < 0) throw new IllegalArgumentException("class not found: " + className);
+            return idx;
+        }
+
+        /** 不存在返回 -1；简单名歧义仍抛 IllegalArgumentException。 */
+        int findClassOrMinusOne(String className) {
             if (className == null || className.length() == 0) {
                 throw new IllegalArgumentException("class name is empty");
             }
@@ -968,7 +1387,7 @@ public class DexTools {
                 for (int i = 0; i < classCount; i++) {
                     if (descriptor.equals(classDescriptor(i))) return i;
                 }
-                throw new IllegalArgumentException("class not found: " + className);
+                return -1;
             }
             // 简单名
             List<Integer> matches = new ArrayList<Integer>();
@@ -978,7 +1397,7 @@ public class DexTools {
                 String d = classDescriptor(i);
                 if (d.endsWith(suffix) || d.equals(exact)) matches.add(i);
             }
-            if (matches.isEmpty()) throw new IllegalArgumentException("class not found: " + className);
+            if (matches.isEmpty()) return -1;
             if (matches.size() > 1) {
                 StringBuilder sb = new StringBuilder("ambiguous class name ").append(className).append(": ");
                 for (int i = 0; i < matches.size() && i < 10; i++) {
