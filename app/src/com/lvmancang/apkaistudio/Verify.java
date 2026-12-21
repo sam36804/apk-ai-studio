@@ -93,6 +93,14 @@ public class Verify {
                 case '\f': sb.append("\\f"); break;
                 default:
                     if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else if (Character.isHighSurrogate(c)
+                            && (i + 1 >= s.length()
+                                || !Character.isLowSurrogate(s.charAt(i + 1))))
+                        sb.append(String.format("\\u%04x", (int) c));
+                    else if (Character.isLowSurrogate(c)
+                            && (i == 0
+                                || !Character.isHighSurrogate(s.charAt(i - 1))))
+                        sb.append(String.format("\\u%04x", (int) c));
                     else sb.append(c);
             }
         }
@@ -131,24 +139,82 @@ public class Verify {
         return n;
     }
 
-    /** 在 Info 组件里按原样/全限定/简单名/类型前缀找组件，找不到 null。 */
+    /**
+     * 在 Info 组件里按原样/全限定/简单名/类型前缀找组件，找不到或同名
+     * 多组件未消歧返回 null。与 Axml 编辑侧 nameMatches 口径一致：
+     * .Main / Main / com.x.Main 等价；组件在子包（.ui.Main）时简单名
+     * Main 也命中（编辑侧能改、验证侧不能误杀）；简单名命中多个不同
+     * 组件（不同包/不同类型）仍判未消歧，不猜。
+     */
     public static Axml.Comp findComponent(Axml.Info info, String key) {
         if (info == null || key == null) return null;
-        String wantFull = fullComponentName(info.pkg, key);
+        String k = key.trim();
         String type = null;
-        int colon = key.indexOf(':');
-        if (colon > 0 && key.substring(0, colon).matches("[a-z-]+"))
-            type = key.substring(0, colon);
+        int colon = k.indexOf(':');
+        if (colon > 0 && k.substring(0, colon).matches("[a-z-]+")) {
+            type = k.substring(0, colon);
+            k = k.substring(colon + 1);
+        }
+        String wantFull = fullComponentName(info.pkg, k);
+        boolean simpleKey = k.indexOf('.') < 0;
         Axml.Comp found = null;
         for (Axml.Comp c : info.components) {
             if (type != null && !type.equals(c.type)) continue;
-            if (wantFull != null && wantFull.equals(
-                    fullComponentName(info.pkg, c.name))) {
+            boolean match = wantFull != null && wantFull.equals(
+                    fullComponentName(info.pkg, c.name));
+            if (!match && simpleKey && c.name != null) {
+                String simple = c.name;
+                int dot = simple.lastIndexOf('.');
+                if (dot >= 0) simple = simple.substring(dot + 1);
+                match = simple.equals(k);
+            }
+            if (match) {
                 if (found != null) return null; // 同名多组件未消歧
                 found = c;
             }
         }
         return found;
+    }
+
+    /**
+     * 系统解析 exported 的 map 键：类型+全限定名。同名不同类型组件
+     * （activity com.x.Foo 与 service com.x.Foo）各占一键，不互相覆盖。
+     * activity-alias 在系统解析里归 activities，归一为 activity。
+     */
+    public static String componentKey(String type, String fullName) {
+        String t = "activity-alias".equals(type) ? "activity" : type;
+        return (t == null ? "" : t) + ":" + fullName;
+    }
+
+    /**
+     * 打包请求目标覆盖 expected：请求传了 new_version_name/code 时，
+     * 期望值取请求目标而非工作区 Manifest 现值。patch 写错/没写成时
+     * 产物与请求目标不一致会被抓出，不拿工作区现值自证 verified。
+     * 未传的字段保留工作区值。
+     */
+    public static void applyRequestedVersion(Axml.Info expected,
+                                             String reqName, int reqCode) {
+        if (expected == null) return;
+        if (reqName != null && !reqName.trim().isEmpty()) {
+            expected.versionName = reqName.trim();
+            expected.versionNameIsRef = false;
+        }
+        if (reqCode > 0) expected.versionCode = reqCode;
+    }
+
+    /** 复读 Info 与打包请求目标比对（patch 后/产物内），空=一致。 */
+    public static List<String> requestedVersionProblems(Axml.Info info,
+            String reqName, int reqCode) {
+        List<String> problems = new ArrayList<String>();
+        if (info == null) { problems.add("Manifest 解析为空"); return problems; }
+        if (reqName != null && !reqName.trim().isEmpty()
+                && !reqName.trim().equals(info.versionName))
+            problems.add("versionName 与请求目标不一致：请求 "
+                    + reqName.trim() + "，实际 " + info.versionName);
+        if (reqCode > 0 && info.versionCode != reqCode)
+            problems.add("versionCode 与请求目标不一致：请求 " + reqCode
+                    + "，实际 " + info.versionCode);
+        return problems;
     }
 
     /**
@@ -229,7 +295,10 @@ public class Verify {
         public long versionCode = -1;
         public String label;
         public Set<String> permissions = new HashSet<String>();
-        /** 全限定组件名 -> exported。 */
+        /** 设备 SDK（真机填 Build.VERSION.SDK_INT）；未知 -1。
+         *  maxSdkVersion 权限豁免只在已知 SDK 高于上限时生效。 */
+        public int sdkInt = -1;
+        /** componentKey(类型, 全限定名) -> exported（同名不同类型不碰撞）。 */
         public Map<String, Boolean> exported = new HashMap<String, Boolean>();
     }
 
@@ -237,6 +306,63 @@ public class Verify {
         long major = info.versionCodeMajor < 0 ? 0 : info.versionCodeMajor;
         long code = info.versionCode < 0 ? 0 : info.versionCode;
         return (major << 32) | code;
+    }
+
+    /** 该权限只有 maxSdkVersion 声明且设备 SDK 已高于上限：系统不列
+     *  该权限是正常语义，不报缺失。SDK 未知时不豁免（不假装验过）。 */
+    static boolean permissionExemptByMaxSdk(Axml.Info expected, String perm,
+                                            SystemManifest sys) {
+        if (expected == null || sys == null || sys.sdkInt < 0) return false;
+        Integer max = expected.permissionMaxSdk.get(perm);
+        return max != null && max.intValue() >= 0
+                && sys.sdkInt > max.intValue();
+    }
+
+    /**
+     * 系统隐含/拆分权限：声明根权限时系统解析（getPackageArchiveInfo）
+     * 会自动补上子权限，期望清单里没有不算产物多出权限，否则含
+     * WRITE_EXTERNAL_STORAGE 等常见声明的包恒 failed。仅在真机系统
+     * 解析（sdkInt 已知）时豁免；产物内 Manifest 复读比对
+     * （sdkInt=-1）仍精确比对，产物真多声明权限照样被抓。
+     * POST_NOTIFICATIONS/FOREGROUND_SERVICE 是系统给旧 targetSdk
+     * 应用自动补的，无根权限，按设备 SDK 门控。
+     */
+    static boolean isImpliedPermission(String extra, Axml.Info expected,
+                                       SystemManifest sys) {
+        if (extra == null || expected == null || sys == null
+                || sys.sdkInt < 0) return false;
+        List<String> has = expected.permissions;
+        String p = "android.permission.";
+        if (extra.equals(p + "READ_EXTERNAL_STORAGE"))
+            return has.contains(p + "WRITE_EXTERNAL_STORAGE");
+        if (extra.equals(p + "READ_CALL_LOG"))
+            return has.contains(p + "READ_CONTACTS");
+        if (extra.equals(p + "WRITE_CALL_LOG"))
+            return has.contains(p + "WRITE_CONTACTS");
+        if (extra.equals(p + "ACCESS_BACKGROUND_LOCATION"))
+            return has.contains(p + "ACCESS_FINE_LOCATION")
+                    || has.contains(p + "ACCESS_COARSE_LOCATION");
+        if (extra.equals(p + "ACCESS_COARSE_LOCATION"))
+            return has.contains(p + "ACCESS_FINE_LOCATION");
+        if (extra.equals(p + "NEARBY_WIFI_DEVICES"))
+            return has.contains(p + "ACCESS_FINE_LOCATION");
+        if (extra.equals(p + "READ_MEDIA_IMAGES")
+                || extra.equals(p + "READ_MEDIA_VIDEO")
+                || extra.equals(p + "READ_MEDIA_AUDIO"))
+            return has.contains(p + "READ_EXTERNAL_STORAGE")
+                    || has.contains(p + "WRITE_EXTERNAL_STORAGE");
+        if (extra.equals(p + "BLUETOOTH_CONNECT")
+                || extra.equals(p + "BLUETOOTH_SCAN")
+                || extra.equals(p + "BLUETOOTH_ADVERTISE"))
+            return has.contains(p + "BLUETOOTH")
+                    || has.contains(p + "BLUETOOTH_ADMIN");
+        if (extra.equals(p + "BODY_SENSORS_BACKGROUND"))
+            return has.contains(p + "BODY_SENSORS");
+        if (extra.equals(p + "POST_NOTIFICATIONS"))
+            return sys.sdkInt >= 33;
+        if (extra.equals(p + "FOREGROUND_SERVICE"))
+            return sys.sdkInt >= 28;
+        return false;
     }
 
     /**
@@ -276,10 +402,13 @@ public class Verify {
                     + "，系统 " + sys.label);
         if (ed != null) {
             if (ed.addPerms != null) for (String p : ed.addPerms)
-                if (!sys.permissions.contains(p))
+                if (!sys.permissions.contains(p)
+                        && !permissionExemptByMaxSdk(expected, p, sys))
                     problems.add("系统解析缺权限（应已加）：" + p);
             if (ed.removePerms != null) for (String p : ed.removePerms)
-                if (sys.permissions.contains(p))
+                // 删掉的权限被剩余根权限隐含时系统仍会补上，不算没删掉
+                if (sys.permissions.contains(p)
+                        && !isImpliedPermission(p, expected, sys))
                     problems.add("系统解析仍有权限（应已删）：" + p);
             if (ed.exported != null) for (Map.Entry<String, Boolean> e
                     : ed.exported.entrySet()) {
@@ -287,7 +416,8 @@ public class Verify {
                 String full = c != null
                         ? fullComponentName(expected.pkg, c.name)
                         : fullComponentName(expected.pkg, e.getKey());
-                Boolean got = sys.exported.get(full);
+                Boolean got = c == null ? null
+                        : sys.exported.get(componentKey(c.type, full));
                 if (got == null)
                     problems.add("系统解析找不到 exported 组件（非法 exported）："
                             + e.getKey());
@@ -297,18 +427,33 @@ public class Verify {
             }
         } else {
             for (String p : expected.permissions)
-                if (!sys.permissions.contains(p))
+                if (!sys.permissions.contains(p)
+                        && !permissionExemptByMaxSdk(expected, p, sys))
                     problems.add("系统解析缺权限：" + p);
+            // 多余权限也算不一致：产物里多出期望没有的权限不能报
+            // verified；系统隐含/拆分补上的除外（见 isImpliedPermission）
+            for (String p : sys.permissions)
+                if (!expected.permissions.contains(p)
+                        && !isImpliedPermission(p, expected, sys))
+                    problems.add("系统解析多出权限（期望清单没有）：" + p);
             for (Axml.Comp c : expected.components) {
                 if (c.exported == null) continue;
                 String full = fullComponentName(expected.pkg, c.name);
-                Boolean got = sys.exported.get(full);
+                Boolean got = sys.exported.get(componentKey(c.type, full));
                 if (got == null)
                     problems.add("系统解析找不到组件：" + c.name);
                 else if (got.booleanValue() != c.exported.booleanValue())
                     problems.add("系统解析 exported 不一致：" + c.name
                             + " 期望 " + c.exported + "，系统 " + got);
             }
+            // 多余组件（系统解析有、期望清单没有）同样不一致
+            java.util.Set<String> expectedKeys = new HashSet<String>();
+            for (Axml.Comp c : expected.components)
+                expectedKeys.add(componentKey(c.type,
+                        fullComponentName(expected.pkg, c.name)));
+            for (String key : sys.exported.keySet())
+                if (!expectedKeys.contains(key))
+                    problems.add("系统解析多出组件（期望清单没有）：" + key);
         }
         return problems;
     }
@@ -339,7 +484,8 @@ public class Verify {
     }
 
     /**
-     * dex 替换档位：替换后完整 validate 通过才 verified；替换前已无效、
+     * dex 替换档位：替换后 validate（结构/排序/引用索引/校验和，不含
+     * 指令与注解语义）通过才 verified；替换前已无效、
      * 替换后仍无效 = failed 且不落盘（提示原 dex 问题，不报 OK）；
      * 替换前有效、替换后无效 = failed 不落盘。
      */
@@ -354,20 +500,25 @@ public class Verify {
         if (beforeErr != null)
             return name + " 原 dex 已无效（" + beforeErr + "），替换后仍无效（"
                     + afterErr + "），未落盘；先修复原 dex 再替换";
-        return name + " 替换后完整 validate 失败（" + afterErr + "），未落盘";
+        return name + " 替换后 validate（结构/引用索引）失败（" + afterErr
+                + "），未落盘";
     }
 
     // ---------- 启动探活 / 安装档位 ----------
 
     /**
-     * 启动探活档位：新 pid 存活且无新崩溃=verified；崩溃且无新进程=failed；
-     * 旧 pid 未变/未检出/存活但有崩溃段=partial；无启动入口=unverified
-     * （装上了但探不了，不冒充已验证）。
+     * 启动探活档位：新 pid 存活且确认无新崩溃=verified；崩溃且无新进程
+     * =failed；旧 pid 未变/未检出/存活但有崩溃段=partial；无启动入口
+     * =unverified（装上了但探不了，不冒充已验证）。
+     * crash=null 表示 logcat 取不到/不可靠（无 root 只能看本应用、
+     * 超时、空输出等）：没取到日志不当无崩溃，最高 partial。
+     * crash="" 才表示 logcat 已可靠取得且无新崩溃段。
      */
     public static String launchStatus(String pidBefore, String pidAfter,
                                       String crash, boolean hasEntry) {
         if (!hasEntry) return UNVERIFIED;
-        boolean hasCrash = crash != null && !crash.isEmpty();
+        if (crash == null) return PARTIAL;
+        boolean hasCrash = !crash.isEmpty();
         boolean newAlive = pidAfter != null && !pidAfter.isEmpty()
                 && !pidAfter.equals(pidBefore);
         if (hasCrash && !newAlive) return FAILED;
@@ -413,21 +564,29 @@ public class Verify {
                 problems.add("签名校验未通过：" + r.getAllErrors());
                 return problems;
             }
+            if (!r.isVerifiedUsingV2Scheme()
+                    && !r.isVerifiedUsingV3Scheme())
+                problems.add("签名只有 v1 方案（无 v2/v3），完整性保护不足");
             if (expectedFingerprint != null
                     && !expectedFingerprint.trim().isEmpty()) {
                 String want = expectedFingerprint.replace(":", "")
                         .toUpperCase(Locale.US);
-                boolean match = false;
-                for (X509Certificate cert : r.getSignerCertificates()) {
+                java.util.List<X509Certificate> certs =
+                        r.getSignerCertificates();
+                // 任一证书匹配即过是假闸门：多签名者时其余签名者未经核对。
+                // 本工具单签名者签名，要求恰好一个且指纹一致。
+                if (certs.size() != 1) {
+                    problems.add("签名者证书数量为 " + certs.size()
+                            + "（期望恰好 1 个），其余签名者未核对");
+                } else {
                     MessageDigest md = MessageDigest.getInstance("SHA-256");
                     StringBuilder hex = new StringBuilder();
-                    for (byte b : md.digest(cert.getEncoded()))
+                    for (byte b : md.digest(certs.get(0).getEncoded()))
                         hex.append(String.format("%02X", b));
-                    if (want.equals(hex.toString())) match = true;
+                    if (!want.equals(hex.toString()))
+                        problems.add("签名证书指纹与签名时不一致：期望 "
+                                + expectedFingerprint);
                 }
-                if (!match)
-                    problems.add("签名证书指纹与签名时不一致：期望 "
-                            + expectedFingerprint);
             }
         } catch (Exception e) {
             problems.add("签名校验异常：" + e.getMessage());
@@ -458,12 +617,27 @@ public class Verify {
             byte[] buf = new byte[tail];
             raf.seek(len - tail);
             raf.readFully(buf);
+            // EOCD 须自洽：注释长度恰好到文件尾、中央目录恰好结束在
+            // EOCD 前、单磁盘。只认签名会把注释里埋的假 EOCD 当真。
             int eocd = -1;
+            long eocdPos = -1;
             for (int i = tail - 22; i >= 0; i--) {
-                if (u32(buf, i) == 0x06054b50L) { eocd = i; break; }
+                if (u32(buf, i) != 0x06054b50L) continue;
+                int commentLen = u16(buf, i + 20);
+                if (i + 22 + commentLen != tail) continue;
+                if (u16(buf, i + 4) != 0 || u16(buf, i + 6) != 0) continue;
+                long cdSize = u32(buf, i + 12);
+                long cdOff0 = u32(buf, i + 16);
+                long pos0 = len - tail + i;
+                boolean zip64 = u16(buf, i + 10) == 0xffff
+                        || cdOff0 == 0xffffffffL || cdSize == 0xffffffffL;
+                if (!zip64 && cdOff0 + cdSize != pos0) continue;
+                eocd = i;
+                eocdPos = pos0;
+                break;
             }
             if (eocd < 0) {
-                out.problems.add("zip 对齐复检：找不到中央目录（EOCD）");
+                out.problems.add("zip 对齐复检：找不到自洽的中央目录（EOCD）");
                 return out;
             }
             int count = u16(buf, eocd + 10);
@@ -517,6 +691,12 @@ public class Verify {
                 }
                 pos += 46 + nameLen + extraLen + commentLen;
             }
+            if (pos != eocdPos)
+                out.problems.add("zip 对齐复检：中央目录结束位置 " + pos
+                        + " 与 EOCD 位置 " + eocdPos + " 不一致");
+            if (out.checkedArsc == 0)
+                out.unchecked.add("产物无 resources.arsc，arsc 对齐未检"
+                        + "（无资源包可能正常，不冒充已检）");
         } catch (Exception e) {
             out.problems.add("zip 对齐复检异常：" + e.getMessage());
         } finally {

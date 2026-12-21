@@ -155,7 +155,9 @@ public class Snapshot {
          * 新任务的 active 不被旧任务的失败误清。
          */
         public synchronized boolean clearIfTicketNotNewer(long ticket) {
-            if (cur.isEmpty() || cur.ticket > ticket) return false;
+            // 只清本次 begin 自己登记的 active（票据相等）；旧任务的
+            // active 是别人的，begin 失败不得清掉（否则其捕获/回滚设防失效）
+            if (cur.isEmpty() || cur.ticket != ticket) return false;
             return clearLocked();
         }
         /** 工作区改名：active 指向它时同步改 ws，id/owner/代次不变。 */
@@ -235,6 +237,21 @@ public class Snapshot {
             for (Map.Entry<String, String> e : scan.links.entrySet()) {
                 sb.append("link\t").append(escape(e.getKey())).append('\t')
                         .append(escape(e.getValue())).append('\n');
+                count++;
+            }
+            for (Map.Entry<String, Entry> e : scan.files.entrySet()) {
+                if (e.getValue().mode < 0) continue;
+                sb.append("mode\t").append(e.getValue().mode).append('\t')
+                        .append(escape(e.getKey())).append('\n');
+                count++;
+            }
+            for (Map.Entry<String, Integer> e : scan.dirModes.entrySet()) {
+                sb.append("dmode\t").append(e.getValue()).append('\t')
+                        .append(escape(e.getKey())).append('\n');
+                count++;
+            }
+            for (String sp : scan.specials) {
+                sb.append("special\t").append(escape(sp)).append('\n');
                 count++;
             }
             String body = sb.toString();
@@ -339,6 +356,7 @@ public class Snapshot {
         if (meta.files.containsKey(clean)) { ch.type = "file"; ch.kind = "M"; }
         else if (meta.links.containsKey(clean)) { ch.type = "link"; ch.kind = "M"; }
         else if (meta.dirs.contains(clean)) { ch.type = "dir"; ch.kind = "D"; }
+        else if (meta.specials.contains(clean)) { ch.type = "special"; ch.kind = "D"; }
         else {
             File cur = new File(root, clean);
             ch.type = isSymlink(cur) ? "link" : (cur.isDirectory() ? "dir" : "file");
@@ -374,7 +392,12 @@ public class Snapshot {
         });
         Collections.sort(restore, new Comparator<Change>() {
             public int compare(Change a, Change b) {
-                return a.rel.length() - b.rel.length(); // 浅先恢复（先建目录）
+                // 目录权限-only（M+dir）最后恢复：先恢复成只读目录
+                // 会挡住其下文件恢复；其余浅先恢复（先建目录）
+                boolean aMode = "M".equals(a.kind) && "dir".equals(a.type);
+                boolean bMode = "M".equals(b.kind) && "dir".equals(b.type);
+                if (aMode != bMode) return aMode ? 1 : -1;
+                return a.rel.length() - b.rel.length();
             }
         });
         int restored = 0, deleted = 0;
@@ -649,22 +672,31 @@ public class Snapshot {
                 ch.kind = "D"; ch.rollbackable = hasCopy(dir, rel, captured);
             } else if (before.size != cur.size || !before.sha256.equals(cur.sha256)) {
                 ch.kind = "M"; ch.rollbackable = hasCopy(dir, rel, captured);
+            } else if (before.mode >= 0 && cur.mode >= 0
+                    && before.mode != cur.mode) {
+                ch.kind = "M"; ch.rollbackable = true; // 只改权限可直接恢复
             } else {
                 continue;
             }
             byKey.put(rel + "\0file", ch);
         }
-        // 目录（含空目录）
+        // 目录（含空目录；权限-only 变化也算 M，dmode 已记录可恢复）
         Set<String> dirKeys = new LinkedHashSet<String>(meta.dirs);
         dirKeys.addAll(now.dirs);
         for (String rel : dirKeys) {
             boolean before = meta.dirs.contains(rel);
             boolean cur = now.dirs.contains(rel);
-            if (before == cur) continue;
             Change ch = new Change();
             ch.type = "dir";
             ch.rel = rel;
-            ch.kind = before ? "D" : "A";
+            if (before && cur) {
+                Integer bm = meta.dirModes.get(rel);
+                Integer cm = now.dirModes.get(rel);
+                if (bm == null || cm == null || bm.equals(cm)) continue;
+                ch.kind = "M"; // 只改目录权限，可直接恢复
+            } else {
+                ch.kind = before ? "D" : "A";
+            }
             ch.rollbackable = true;
             byKey.put(rel + "\0dir", ch);
         }
@@ -682,6 +714,20 @@ public class Snapshot {
             ch.kind = before == null ? "A" : (cur == null ? "D" : "M");
             ch.rollbackable = true;
             byKey.put(rel + "\0link", ch);
+        }
+        // 特殊文件：新增/删除都不可回滚（无法重建 fifo/设备），如实列出
+        Set<String> specialKeys = new LinkedHashSet<String>(meta.specials);
+        specialKeys.addAll(now.specials);
+        for (String rel : specialKeys) {
+            boolean before = meta.specials.contains(rel);
+            boolean cur = now.specials.contains(rel);
+            if (before == cur) continue;
+            Change ch = new Change();
+            ch.type = "special";
+            ch.rel = rel;
+            ch.kind = before ? "D" : "A";
+            ch.rollbackable = false;
+            byKey.put(rel + "\0special", ch);
         }
         List<Change> out = new ArrayList<Change>(byKey.values());
         Collections.sort(out, new Comparator<Change>() {
@@ -751,14 +797,18 @@ public class Snapshot {
         String rel = ch.rel;
         File cur = new File(root, rel);
         checkParentNotSymlink(root, rel);
+        if ("special".equals(ch.type)) {
+            return "ERROR: 特殊文件（fifo/设备等）无法由快照恢复/删除: " + rel;
+        }
         if ("A".equals(ch.kind)) { // 新增：删除
             if (!lexists(cur)) return "OK 未变化（不存在）: " + rel;
             if ("dir".equals(ch.type) || (cur.isDirectory() && !isSymlink(cur))) {
-                String[] kids = cur.list();
-                if (kids != null && kids.length > 0) {
-                    return "ERROR: 新增目录非空，未删除: " + rel;
+                // 单文件回滚与整任务回滚口径一致：目录内全是新增内容
+                // 整树删除；含任务前内容才拒绝（两阶段校验，不部分删除）
+                if (!deleteAddedTree(root, meta, cur)) {
+                    return "ERROR: 新增目录含任务前内容或删除失败，未整树删除: "
+                            + rel;
                 }
-                if (!cur.delete()) return "ERROR: 删除新增目录失败: " + rel;
             } else {
                 if (!cur.delete()) return "ERROR: 删除新增文件失败: " + rel;
             }
@@ -766,11 +816,21 @@ public class Snapshot {
             return "OK 已删除新增: " + rel;
         }
         if ("dir".equals(ch.type)) {
-            if (cur.isDirectory() && !isSymlink(cur)) return "OK 未变化: " + rel;
+            Integer dm = meta.dirModes.get(rel);
+            if (cur.isDirectory() && !isSymlink(cur)) {
+                if (dm != null && posixMode(cur) >= 0
+                        && posixMode(cur) != dm.intValue()) {
+                    return applyMode(cur, dm.intValue())
+                            ? "OK 已恢复目录权限: " + rel
+                            : "ERROR: 恢复目录权限失败: " + rel;
+                }
+                return "OK 未变化: " + rel;
+            }
             if (lexists(cur) && !cur.delete()) {
                 return "ERROR: 恢复目录失败（删不掉当前文件/链接）: " + rel;
             }
             mkdirs(cur);
+            if (dm != null) applyMode(cur, dm.intValue());
             return "OK 已恢复目录: " + rel;
         }
         if ("link".equals(ch.type)) {
@@ -801,6 +861,12 @@ public class Snapshot {
         if (before == null) return "ERROR: 快照无文件记录: " + rel;
         if (cur.isFile() && !isSymlink(cur) && cur.length() == before.size
                 && sha256(cur).equals(before.sha256)) {
+            if (before.mode >= 0 && posixMode(cur) >= 0
+                    && posixMode(cur) != before.mode) {
+                return applyMode(cur, before.mode)
+                        ? "OK 已恢复文件权限: " + rel
+                        : "ERROR: 恢复文件权限失败: " + rel;
+            }
             return "OK 未变化: " + rel;
         }
         if (!hasCopy(dir, rel, captured)) {
@@ -832,29 +898,39 @@ public class Snapshot {
         if (cur.length() != before.size || !sha256(cur).equals(before.sha256)) {
             return "ERROR: 恢复后校验失败: " + rel;
         }
+        if (before.mode >= 0 && !applyMode(cur, before.mode)) {
+            return "PARTIAL 已恢复内容但权限恢复失败: " + rel;
+        }
         return "OK 已恢复: " + rel;
     }
 
-    /** 删除一棵全是新增内容（不在 meta 里）的目录树；含任务前内容则不删返回 false。 */
+    /**
+     * 删除一棵全是新增内容（不在 meta 里）的目录树。两阶段：先整树
+     * 校验（含任务前文件/目录/链接/特殊文件即整体拒绝、不删任何东西），
+     * 校验全过才删除——边查边删会在深处撞到任务前内容时已删掉一半。
+     */
     private static boolean deleteAddedTree(File root, Meta meta, File dirFile) {
+        if (!isAllAdded(root, meta, dirFile)) return false;
+        return deleteTree(dirFile);
+    }
+
+    private static boolean isAllAdded(File root, Meta meta, File dirFile) {
         String rel = relLexical(root, dirFile);
-        if (meta.files.containsKey(rel) || meta.dirs.contains(rel)
-                || meta.links.containsKey(rel)) {
-            // 目录本身是任务前就有的（文件↔目录互换时 rel 在 meta.files 里，
-            // 那是文件记录不算目录内容）；只有 dirs/links 记录才算任务前内容
-            if (meta.dirs.contains(rel) || meta.links.containsKey(rel)) return false;
-        }
+        // 目录本身在 meta.dirs/links/specials 里 = 任务前内容；
+        // 在 meta.files 里是文件↔目录互换，目录本身可删、内容另查
+        if (meta.dirs.contains(rel) || meta.links.containsKey(rel)
+                || meta.specials.contains(rel)) return false;
         File[] kids = dirFile.listFiles();
         if (kids == null) return false;
         for (File k : kids) {
             String kRel = relLexical(root, k);
             if (meta.files.containsKey(kRel) || meta.dirs.contains(kRel)
-                    || meta.links.containsKey(kRel)) return false;
-            if (k.isDirectory() && !isSymlink(k) && !deleteAddedTree(root, meta, k)) {
-                return false;
-            }
+                    || meta.links.containsKey(kRel)
+                    || meta.specials.contains(kRel)) return false;
+            if (k.isDirectory() && !isSymlink(k)
+                    && !isAllAdded(root, meta, k)) return false;
         }
-        return deleteTree(dirFile);
+        return true;
     }
 
     private static boolean hasCopy(File dir, String rel,
@@ -869,6 +945,7 @@ public class Snapshot {
         long size;
         long mtime;
         String sha256;
+        int mode = -1; // POSIX 权限位（0777），-1=未记录/读不到
     }
 
     private static class Meta {
@@ -877,12 +954,64 @@ public class Snapshot {
         Map<String, Entry> files = new TreeMap<String, Entry>();
         Set<String> dirs = new LinkedHashSet<String>();
         Map<String, String> links = new TreeMap<String, String>();
+        Map<String, Integer> dirModes = new TreeMap<String, Integer>();
+        Set<String> specials = new LinkedHashSet<String>();
     }
 
     private static class Scan {
         Map<String, Entry> files = new TreeMap<String, Entry>();
         Set<String> dirs = new LinkedHashSet<String>();
         Map<String, String> links = new TreeMap<String, String>();
+        Map<String, Integer> dirModes = new TreeMap<String, Integer>();
+        Set<String> specials = new LinkedHashSet<String>();
+    }
+
+    /** POSIX 权限位（rwxrwxrwx -> 0777），读不到返回 -1（不猜）。 */
+    static int posixMode(File f) {
+        try {
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> ps =
+                    Files.getPosixFilePermissions(f.toPath());
+            int mode = 0;
+            java.nio.file.attribute.PosixFilePermission[] order = {
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE,
+                java.nio.file.attribute.PosixFilePermission.GROUP_READ,
+                java.nio.file.attribute.PosixFilePermission.GROUP_WRITE,
+                java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_READ,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE};
+            for (int i = 0; i < order.length; i++)
+                if (ps.contains(order[i])) mode |= (1 << (8 - i));
+            return mode;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    static boolean applyMode(File f, int mode) {
+        if (mode < 0) return true;
+        try {
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> ps =
+                    new java.util.HashSet<java.nio.file.attribute.PosixFilePermission>();
+            java.nio.file.attribute.PosixFilePermission[] order = {
+                java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+                java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE,
+                java.nio.file.attribute.PosixFilePermission.GROUP_READ,
+                java.nio.file.attribute.PosixFilePermission.GROUP_WRITE,
+                java.nio.file.attribute.PosixFilePermission.GROUP_EXECUTE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_READ,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE,
+                java.nio.file.attribute.PosixFilePermission.OTHERS_EXECUTE};
+            for (int i = 0; i < order.length; i++)
+                if ((mode & (1 << (8 - i))) != 0) ps.add(order[i]);
+            Files.setPosixFilePermissions(f.toPath(), ps);
+            return posixMode(f) == mode;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 扫描 ws（排除顶层表内项；符号链接只记录不跟随）。hint 中 size+mtime 一致的文件复用 sha。 */
@@ -907,11 +1036,14 @@ public class Snapshot {
                 scan.links.put(rel, readLink(f));
             } else if (f.isDirectory()) {
                 scan.dirs.add(rel);
+                int dm = posixMode(f);
+                if (dm >= 0) scan.dirModes.put(rel, Integer.valueOf(dm));
                 scanInto(f, rel, scan, hint);
             } else if (f.isFile()) {
                 Entry e = new Entry();
                 e.size = f.length();
                 e.mtime = f.lastModified();
+                e.mode = posixMode(f);
                 Entry h = hint == null ? null : hint.get(rel);
                 if (h != null && h.size == e.size && h.mtime > 0
                         && h.mtime == e.mtime && h.sha256 != null) {
@@ -920,8 +1052,11 @@ public class Snapshot {
                     e.sha256 = sha256(f);
                 }
                 scan.files.put(rel, e);
+            } else {
+                // 特殊文件（fifo/设备/socket）：记录存在，回滚时明确报
+                // 无法恢复，不静默当不存在
+                scan.specials.add(rel);
             }
-            // 其它特殊文件（fifo/设备）不记录
         }
     }
 
@@ -1026,6 +1161,31 @@ public class Snapshot {
                             || m.links.put(rel, unescape(p[2])) != null)
                         throw corrupt(dir, line);
                 }
+            } else if (line.startsWith("mode\t") || line.startsWith("dmode\t")) {
+                String[] p = line.split("\t", -1);
+                if (p.length != 3) throw corrupt(dir, line);
+                int mode;
+                try { mode = Integer.parseInt(p[1]); }
+                catch (NumberFormatException e) { throw corrupt(dir, line); }
+                if (mode < 0 || mode > 0777) throw corrupt(dir, line);
+                String rel = cleanRel(unescape(p[2]));
+                if (rel == null) throw corrupt(dir, line);
+                entryCount++;
+                if (!isExcluded(rel)) {
+                    if (line.startsWith("dmode\t")) {
+                        if (!m.dirs.contains(rel)) throw corrupt(dir, line);
+                        m.dirModes.put(rel, Integer.valueOf(mode));
+                    } else {
+                        Entry fe = m.files.get(rel);
+                        if (fe == null) throw corrupt(dir, line);
+                        fe.mode = mode;
+                    }
+                }
+            } else if (line.startsWith("special\t")) {
+                String rel = cleanRel(unescape(line.substring(8)));
+                if (rel == null) throw corrupt(dir, line);
+                entryCount++;
+                if (!isExcluded(rel)) m.specials.add(rel);
             } else if (!line.isEmpty()) {
                 throw corrupt(dir, line);
             }

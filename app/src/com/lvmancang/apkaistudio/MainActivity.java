@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        KeepAliveService.setWanted(false);
         try { stopService(new Intent(this, KeepAliveService.class)); } catch (Exception ignored) {}
         try { if (bridge != null) bridge.shutdown(); } catch (Exception ignored) {}
         try { if (webView != null) webView.destroy(); } catch (Exception ignored) {}
@@ -139,15 +140,21 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 String first = null;
-                int ok = 0;
+                int ok = 0, failed = 0;
                 String lastErr = "";
                 for (Uri uri : uris) {
                     String r = importApkUri(uri);
-                    if (r.startsWith("ERROR")) lastErr = r;
+                    if (r.startsWith("ERROR")) { failed++; lastErr = r; }
                     else { ok++; if (first == null) first = r; }
                 }
+                // 多文件部分失败不吞：成功数后附失败数与最后错误，
+                // 前端可据此提示（第5行起为失败明细）
                 String result = first != null
                         ? first + "\n" + ok
+                            + (failed > 0
+                                ? "\nPARTIAL 另有 " + failed
+                                    + " 个导入失败：" + lastErr
+                                : "")
                         : (lastErr.isEmpty() ? "ERROR: 导入失败" : lastErr);
                 queueJs("window.__shareCallback && window.__shareCallback("
                         + JSONObject.quote(result) + ")");
@@ -222,11 +229,15 @@ public class MainActivity extends Activity {
                 out.delete();
                 return "ERROR: 分享的不是 APK 文件（" + name + "）";
             }
-            String pkg = name.replaceAll("(?i)\\.apk$", "");
             PackageInfo pi = getPackageManager()
                     .getPackageArchiveInfo(out.getAbsolutePath(), 0);
-            if (pi != null) pkg = pi.packageName;
-            return out.getAbsolutePath() + "\n" + pkg + "\n" + name;
+            if (pi == null || pi.packageName == null) {
+                out.delete();
+                return "ERROR: 系统无法解析该 APK（读不到包名），未导入（"
+                        + name + "）";
+            }
+            return out.getAbsolutePath() + "\n" + pi.packageName
+                    + "\n" + name;
         } catch (Exception e) {
             if (out != null) out.delete();
             return "ERROR: 导入失败：" + e.getMessage();
@@ -385,26 +396,121 @@ public class MainActivity extends Activity {
      * 剔除已死者；登记非空期间 JS 不启动下一任务，直到确认全灭。
      */
     static final class UnconfirmedKills {
-        // token=进程启动时刻：pid 被复用成无关进程时 token 不符，按已死剔除、不误杀
+        // token 为进程启动时刻：pid 被复用成无关进程时 token 不符，按已死剔除、不误杀
         interface AliveChecker { boolean alive(int pid, long token); }
+        /** 未知进程树哨兵 pid：主 pid 读不到/root 子进程不可见等无法
+         *  枚举时登记它，闸门照样拦，但只能靠超时/手工确认放行。 */
+        static final int UNKNOWN_PID = -1;
+        /** 闸门逃生口：登记超过此时长仍未确认，超时放行（明示未确认
+         *  全灭），不让一个杀不掉/查不到的 pid 永久堵死下一任务。 */
+        static final long MAX_AGE_MS = 120000L;
         private final java.util.Map<Integer, Long> pids =
                 new java.util.HashMap<Integer, Long>();
+        private final java.util.Map<Integer, Long> since =
+                new java.util.HashMap<Integer, Long>();
+        /** 未知哨兵 id -> 进程组 pgid（0=未知）：二次确认失败后
+         *  killConfirmStatus 可按组复查，不必干等 120 秒/手工放行。 */
+        private final java.util.Map<Integer, Integer> unknownPgids =
+                new java.util.HashMap<Integer, Integer>();
+        private int lastExpired;
+        private int nextUnknown = UNKNOWN_PID;
         synchronized void addAll(java.util.Map<Integer, Long> m) {
-            if (m != null) pids.putAll(m);
+            addAll(m, System.currentTimeMillis());
+        }
+        synchronized void addAll(java.util.Map<Integer, Long> m, long now) {
+            if (m == null) return;
+            for (java.util.Map.Entry<Integer, Long> e : m.entrySet()) {
+                pids.put(e.getKey(), e.getValue());
+                if (!since.containsKey(e.getKey()))
+                    since.put(e.getKey(), Long.valueOf(now));
+            }
+        }
+        /** 每次登记独立哨兵 id 且 since=本次时刻：第二个未知进程树
+         *  不共用第一个的计时，不会被提前超时放行。返回哨兵 id，
+         *  后续确认成功时按 id 精确清除（不误清他人登记）。 */
+        synchronized int addUnknown(long now) {
+            return addUnknown(now, 0);
+        }
+        synchronized int addUnknown(long now, int pgid) {
+            int id = nextUnknown--;
+            pids.put(Integer.valueOf(id), Long.valueOf(0L));
+            since.put(Integer.valueOf(id), Long.valueOf(now));
+            if (pgid > 0) unknownPgids.put(Integer.valueOf(id),
+                    Integer.valueOf(pgid));
+            return id;
+        }
+        /** 仍登记的未知哨兵 id->pgid 副本（供按组复查）。 */
+        synchronized java.util.Map<Integer, Integer> unknownPgids() {
+            java.util.Map<Integer, Integer> out =
+                    new java.util.HashMap<Integer, Integer>();
+            for (java.util.Map.Entry<Integer, Integer> e
+                    : unknownPgids.entrySet())
+                if (pids.containsKey(e.getKey())) out.put(e.getKey(), e.getValue());
+            return out;
+        }
+        synchronized boolean contains(int pid) {
+            return pids.containsKey(Integer.valueOf(pid));
+        }
+        synchronized boolean remove(int pid) {
+            since.remove(Integer.valueOf(pid));
+            unknownPgids.remove(Integer.valueOf(pid));
+            return pids.remove(Integer.valueOf(pid)) != null;
         }
         synchronized java.util.List<Integer> pruneAndList(AliveChecker chk) {
+            return pruneAndList(chk, System.currentTimeMillis(), MAX_AGE_MS);
+        }
+        synchronized java.util.List<Integer> pruneAndList(AliveChecker chk,
+                long now, long maxAgeMs) {
+            lastExpired = 0;
             java.util.Iterator<java.util.Map.Entry<Integer, Long>> it =
                     pids.entrySet().iterator();
             while (it.hasNext()) {
                 java.util.Map.Entry<Integer, Long> e = it.next();
-                if (!chk.alive(e.getKey().intValue(), e.getValue().longValue()))
+                int pid = e.getKey().intValue();
+                Long t0 = since.get(e.getKey());
+                boolean expired = maxAgeMs > 0 && t0 != null
+                        && now - t0.longValue() >= maxAgeMs;
+                boolean dead = pid > 0
+                        && !chk.alive(pid, e.getValue().longValue());
+                if (dead || expired) {
+                    if (expired && !dead) lastExpired++;
                     it.remove();
+                    since.remove(e.getKey());
+                    unknownPgids.remove(e.getKey());
+                }
             }
             return new ArrayList<Integer>(pids.keySet());
         }
+        /** 上次 prune 因超时放行（非确认已死）的条数。 */
+        synchronized int lastExpired() { return lastExpired; }
+        /** 手工确认逃生口：清空登记并返回清掉条数（调用方明示未确认全灭）。 */
+        synchronized int forceClear() {
+            int n = pids.size();
+            pids.clear(); since.clear(); unknownPgids.clear();
+            lastExpired = 0;
+            return n;
+        }
         synchronized int size() { return pids.size(); }
     }
+
+    /**
+     * 工具输出里的未确认停止标记净化：shell/文件内容原样带
+     * [[UNCONFIRMED_STOP]] 时 JS 按子串误触发闸门。桥回调前把结果里
+     * 已有的标记改写成带后缀的原文标注，真标记只由 Java 在确认未
+     * 终止时于末尾追加一处，JS 子串判定不会被工具输出伪触发。
+     */
+    static String sanitizeStopMarker(String result) {
+        if (result == null) return null;
+        return result.replace("[[UNCONFIRMED_STOP]]",
+                "[[UNCONFIRMED_STOP_原文]]");
+    }
     private final UnconfirmedKills unconfirmedKills = new UnconfirmedKills();
+    // callId -> 未知哨兵 id 集合：同 call 多条命令各登记各的哨兵，
+    // 后一条不得覆盖/清掉前一条未确认登记（否则闸门被绕过）；
+    // 二次确认成功只清同 pgid 的哨兵
+    private final ConcurrentHashMap<String, java.util.Set<Integer>>
+            unknownByCall =
+            new ConcurrentHashMap<String, java.util.Set<Integer>>();
 
     /**
      * 启动存活判定（纯逻辑，桌面可测）：启动前就存在的旧 pid 不算本次
@@ -412,9 +518,15 @@ public class MainActivity extends Activity {
      */
     static String launchVerdict(String pkg, String pidBefore,
                                 String pidAfter, String crash) {
-        boolean hasCrash = crash != null && !crash.isEmpty();
+        // crash=null：logcat 取不到/不可靠，没取到不当无崩溃（降 PARTIAL）
+        boolean crashUnknown = crash == null;
+        boolean hasCrash = !crashUnknown && !crash.isEmpty();
         boolean newAlive = pidAfter != null && !pidAfter.isEmpty()
                 && !pidAfter.equals(pidBefore);
+        if (crashUnknown && newAlive)
+            return "PARTIAL 已启动 " + pkg + "，新进程存活 pid=" + pidAfter
+                    + "，但 logcat 取不到/不可靠，未能确认启动后无崩溃"
+                    + "；不能当已验证启动成功，请抓日志确认";
         if (hasCrash && !newAlive)
             return "ERROR: 启动后崩溃 " + pkg + crash;
         if (newAlive && hasCrash)
@@ -427,10 +539,67 @@ public class MainActivity extends Activity {
                     + " 与启动前相同（启动前已在运行），无法确认本次启动的新进程存活"
                     + "；如需确认先 force_stop 再 launch_app";
         return "PARTIAL 已发出启动 " + pkg
-                + "，但进程未检出（可能已崩溃、退出或启动慢，未见本次 FATAL 段）"
+                + "，但进程未检出（可能已崩溃、退出或启动慢，"
+                + (crashUnknown ? "且 logcat 取不到/不可靠、崩溃情况未知）"
+                                : "未见本次 FATAL 段）")
                 + "；不能当启动成功，请抓日志或重试确认";
     }
 
+    /** 文本中是否含包名完整 token（com.example 不匹配 com.example2）。 */
+    static boolean containsPkgToken(String text, String pkg) {
+        if (text == null || pkg == null || pkg.isEmpty()) return false;
+        return java.util.regex.Pattern.compile(
+                "(?<![A-Za-z0-9_.])" + java.util.regex.Pattern.quote(pkg)
+                        + "(?![A-Za-z0-9_.])").matcher(text).find();
+    }
+    /** 在 logcat 文本里找 sinceMs 后目标包的 FATAL 段，无则 null（纯逻辑）。 */
+    static String findCrashSegment(String out, String pkg, long sinceMs) {
+        if (out == null) return null;
+        String[] lines = out.split("\n");
+        double sinceSec = sinceMs / 1000.0;
+        for (int i = lines.length - 1; i >= 0; i--) {
+            if (!lines[i].contains("FATAL EXCEPTION")) continue;
+            double ts = -1;
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("^(\\d+\\.\\d+)\\s").matcher(lines[i]);
+            if (m.find()) ts = Double.parseDouble(m.group(1));
+            // 时间戳缺失或早于启动时刻：旧崩溃不冒充本次崩溃
+            if (ts < 0 || ts < sinceSec) continue;
+            int end = Math.min(lines.length, i + 80);
+            for (int k = i + 1; k < end; k++) {
+                if (lines[k].contains("FATAL EXCEPTION")) { end = k; break; }
+            }
+            // 包名精确匹配且只看段头几行（Process: 行），
+            // 不拿段内后面别的应用/子串包名冒充
+            boolean pkgMatch = pkg == null || pkg.isEmpty();
+            for (int k = i; k < Math.min(end, i + 6) && !pkgMatch; k++)
+                if (containsPkgToken(lines[k], pkg)) pkgMatch = true;
+            if (!pkgMatch) continue;
+            StringBuilder sb = new StringBuilder("\n--- 崩溃段（启动后）---\n");
+            for (int k = i; k < end; k++)
+                sb.append(lines[k]).append('\n');
+            return sb.toString();
+        }
+        return null;
+    }
+    /**
+     * logcat -t limit 窗口是否覆盖 sinceMs 之后时段（纯逻辑，桌面可测）：
+     * 行数未满窗口 => 覆盖；窗口满且最早一行 epoch 时间戳晚于 since
+     * => 崩溃段可能已被刷出窗口，不覆盖（没找到不当无崩溃）；
+     * 时间戳解析不到时保守判不覆盖。
+     */
+    static boolean logcatWindowCovers(String out, long sinceMs, int limit) {
+        if (out == null || out.isEmpty()) return false;
+        int lines = 0;
+        for (int i = 0; i < out.length(); i++)
+            if (out.charAt(i) == '\n') lines++;
+        if (lines < limit) return true;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("^(\\d+\\.\\d+)\\s").matcher(out);
+        if (!m.find()) return false;
+        double firstSec = Double.parseDouble(m.group(1));
+        return firstSec * 1000.0 <= sinceMs;
+    }
     private static String sha256Hex(File f) throws Exception {
         java.security.MessageDigest md =
                 java.security.MessageDigest.getInstance("SHA-256");
@@ -738,16 +907,77 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         return out;
     }
+    /** /proc 可扫描（自身 stat 可读且目录可列）；不可扫时枚举结果不可信。 */
+    private static boolean procScanOk() {
+        try {
+            return new File("/proc").listFiles() != null
+                    && procStat(android.os.Process.myPid()) != null;
+        } catch (Exception e) { return false; }
+    }
     /**
-     * 登记进程树中仍存活者到未确认登记表；无存活者返回 true（已确认终止）。
-     * 登记非空期间 JS 闸门不启动下一任务，靠 killConfirmStatus 轮询确认。
+     * root 进程组同步补杀+确认（su 视角扫 /proc）：应用 uid 在
+     * hidepid 下看不见 root 子进程，procAlive=false 不能证明 root
+     * 子进程已死（假确认）。setsid 时 pgid=主 pid，su 按组 kill 后
+     * 扫组内非僵尸成员。返回 TRUE=组内无存活，FALSE=仍有存活，
+     * null=su 不可用/超时/异常（未知，不得当已确认）。
+     */
+    private Boolean suGroupKillAndCheck(int pgid,
+                                        java.util.List<Integer> known) {
+        String su = workingSu;
+        if (su == null || pgid <= 0) return null;
+        StringBuilder pids = new StringBuilder();
+        if (known != null) for (int d : known)
+            if (d > 0) pids.append(' ').append(d);
+        String script = "kill -9 -- -" + pgid + " 2>/dev/null;"
+                + (pids.length() > 0
+                    ? "kill -9" + pids + " 2>/dev/null;" : "")
+                + "sleep 1;alive=0;"
+                + "for d in /proc/[0-9]*;do s=$(cat $d/stat 2>/dev/null)"
+                + "||continue;rest=${s##*) };set -- $rest;"
+                + "if [ \"$3\" = \"" + pgid + "\" ]&&[ \"$1\" != Z ]"
+                + "&&[ \"$1\" != X ];then alive=1;fi;done;"
+                + (pids.length() > 0
+                    ? "for pid in" + pids + ";do if [ -d /proc/$pid ];then "
+                      + "s=$(cat /proc/$pid/stat 2>/dev/null);"
+                      + "rest=${s##*) };set -- $rest;"
+                      + "if [ \"$1\" != Z ]&&[ \"$1\" != X ];"
+                      + "then alive=1;fi;fi;done;" : "")
+                + "exit $alive";
+        try {
+            Process k = Runtime.getRuntime().exec(
+                    new String[]{su, "-c", script});
+            try { k.getOutputStream().close(); } catch (Exception ignored) {}
+            if (!k.waitFor(4000, TimeUnit.MILLISECONDS)) {
+                k.destroyForcibly();
+                return null;
+            }
+            int exit = k.exitValue();
+            if (exit == 0) return Boolean.TRUE;
+            if (exit == 1) return Boolean.FALSE;
+            return null;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+    /**
+     * 登记进程树中仍存活者到未确认登记表；无存活者且枚举可信才返回
+     * true（已确认终止）。主 pid 读不到、/proc 不可扫、root 树无法经
+     * su 按组确认时登记未知哨兵并返回 false，绝不假确认；闸门靠
+     * killConfirmStatus 轮询、超时或手工确认（killConfirmForce）放行。
      */
     private boolean registerUnconfirmed(Process p,
                                         java.util.List<Integer> knownDesc) {
+        return registerUnconfirmed(p, knownDesc, false, -1);
+    }
+    private boolean registerUnconfirmed(Process p,
+            java.util.List<Integer> knownDesc, boolean rootTree, int pgid) {
         java.util.Set<Integer> alive = new java.util.HashSet<Integer>();
         int pid = p == null ? -1 : processPid(p);
         int myPid = -1;
         try { myPid = android.os.Process.myPid(); } catch (Exception ignored) {}
+        boolean unknown = pid <= 0 || !procScanOk();
         if (pid > 0 && pid != myPid && procAlive(pid)) alive.add(pid);
         if (knownDesc != null) for (int d : knownDesc)
             if (d != myPid && procAlive(d)) alive.add(d);
@@ -756,20 +986,103 @@ public class MainActivity extends Activity {
         // setsid 包装时 pgid=pid：主进程已死也能按组找回被收养的子进程
         if (pid > 0) for (int d : pgidMembers(pid))
             if (d != myPid) alive.add(d);
-        if (alive.isEmpty()) return true;
+        if (rootTree) {
+            if (pid > 0 && pgid == pid) {
+                Boolean groupDead = suGroupKillAndCheck(pgid, knownDesc);
+                if (Boolean.TRUE.equals(groupDead)) {
+                    // su 视角组内无存活：只清同组残留；已逃出进程组
+                    // (setsid/双 fork) 的后代 su 组查覆盖不到，保留登记，
+                    // 不假确认全灭
+                    java.util.Iterator<Integer> ait = alive.iterator();
+                    while (ait.hasNext()) {
+                        int d = ait.next().intValue();
+                        int[] dst = procStat(d);
+                        if (d == pgid || (dst != null && dst[1] == pgid)
+                                || !procAlive(d)) ait.remove();
+                    }
+                    unknown = false;
+                } else {
+                    // 仍有 root 存活或 su 查不了：枚举不到具体 pid，
+                    // 登记未知哨兵拦闸门，不假确认
+                    unknown = true;
+                }
+            } else {
+                // 无 setsid 进程组可按组确认，root 子进程在 hidepid
+                // 下不可见：未知，不假确认
+                unknown = true;
+            }
+        }
+        String cid = currentCallId.get();
+        if (alive.isEmpty() && !unknown) {
+            // 二次确认成功：清本树已知 pid 的旧登记；未知哨兵只清
+            // 同 pgid 者（同 call 先前另一棵树的未确认登记保留，
+            // 不被本次成功顺带放行）。本 call 仍有未确认哨兵时
+            // 保留 unconfirmedCallIds 标记，结果照带未确认标记。
+            if (knownDesc != null)
+                for (int d : knownDesc) unconfirmedKills.remove(d);
+            if (pid > 0) unconfirmedKills.remove(pid);
+            boolean stillUnknown = false;
+            if (cid != null) {
+                java.util.Set<Integer> sids = unknownByCall.get(cid);
+                if (sids != null) {
+                    java.util.Map<Integer, Integer> pg =
+                            unconfirmedKills.unknownPgids();
+                    for (Integer sid : new ArrayList<Integer>(sids)) {
+                        Integer sp = pg.get(sid);
+                        if (pgid > 0 && sp != null
+                                && sp.intValue() == pgid) {
+                            unconfirmedKills.remove(sid.intValue());
+                            sids.remove(sid);
+                        } else if (unconfirmedKills.contains(sid.intValue())) {
+                            stillUnknown = true;
+                        } else {
+                            sids.remove(sid); // 已超时/被清，顺手收尸
+                        }
+                    }
+                    if (sids.isEmpty()) unknownByCall.remove(cid, sids);
+                }
+                if (!stillUnknown) unconfirmedCallIds.remove(cid);
+            }
+            return !stillUnknown;
+        }
         java.util.Map<Integer, Long> tokens =
                 new java.util.HashMap<Integer, Long>();
         for (int d : alive) tokens.put(d, procStartTime(d));
         unconfirmedKills.addAll(tokens);
-        String cid = currentCallId.get();
+        if (unknown) {
+            int sid = unconfirmedKills.addUnknown(
+                    System.currentTimeMillis(), pgid > 0 ? pgid : pid);
+            if (cid != null) {
+                java.util.Set<Integer> sids = unknownByCall.get(cid);
+                if (sids == null) {
+                    sids = java.util.Collections.newSetFromMap(
+                            new ConcurrentHashMap<Integer, Boolean>());
+                    java.util.Set<Integer> prev =
+                            unknownByCall.putIfAbsent(cid, sids);
+                    if (prev != null) sids = prev;
+                }
+                sids.add(Integer.valueOf(sid));
+            }
+        }
         if (cid != null) unconfirmedCallIds.put(cid, Boolean.TRUE);
         return false;
     }
     /**
      * JS 轮询未确认停止是否已确认：剔除已死 pid，仍有存活者再补杀一轮并
      * 返回 UNCONFIRMED；全灭返回 CONFIRMED，JS 据此解除下一任务闸门。
+     * 登记超过 UnconfirmedKills.MAX_AGE_MS 仍未确认则超时放行并明示
+     * CONFIRMED_TIMEOUT（未确认全灭），不永久堵死闸门。
      */
     private String killConfirmStatus() {
+        // 未知哨兵带 pgid 者先按组复查（su 视角）：组内全灭即清哨兵，
+        // 不必干等 120 秒超时/手工放行；查不了（null）保留登记不假确认
+        for (java.util.Map.Entry<Integer, Integer> e
+                : unconfirmedKills.unknownPgids().entrySet()) {
+            Boolean groupDead = suGroupKillAndCheck(
+                    e.getValue().intValue(), null);
+            if (Boolean.TRUE.equals(groupDead))
+                unconfirmedKills.remove(e.getKey().intValue());
+        }
         java.util.List<Integer> alive = unconfirmedKills.pruneAndList(
                 new UnconfirmedKills.AliveChecker() {
                     public boolean alive(int pid, long token) {
@@ -777,20 +1090,54 @@ public class MainActivity extends Activity {
                                 && (token == 0 || procStartTime(pid) == token);
                     }
                 });
-        if (alive.isEmpty()) return "CONFIRMED";
+        int expired = unconfirmedKills.lastExpired();
+        // 收尸：超时/已清哨兵在 unknownByCall 的残留条目一并清掉，
+        // 防映射泄漏与后续成功路径误判 stillUnknown
+        for (java.util.Map.Entry<String, java.util.Set<Integer>> e
+                : unknownByCall.entrySet()) {
+            e.getValue().removeIf(sid -> !unconfirmedKills.contains(sid));
+            if (e.getValue().isEmpty())
+                unknownByCall.remove(e.getKey(), e.getValue());
+        }
+        if (alive.isEmpty())
+            return expired > 0
+                    ? "CONFIRMED_TIMEOUT 未确认停止已超时放行（登记超过 "
+                      + (UnconfirmedKills.MAX_AGE_MS / 1000)
+                      + " 秒仍未确认全灭，可能仍有子进程）"
+                    : "CONFIRMED";
         StringBuilder cmd = new StringBuilder("kill -9");
+        boolean anyPid = false;
         for (int pid : alive) {
+            if (pid <= 0) continue; // 未知哨兵无 pid 可杀，等超时/手工确认
             try { android.os.Process.sendSignal(pid, 9); }
             catch (Exception ignored) {}
             cmd.append(' ').append(pid);
+            anyPid = true;
         }
-        killCmdAsync(cmd.toString());
-        return "UNCONFIRMED pids=" + alive;
+        if (anyPid) killCmdAsync(cmd.toString());
+        return "UNCONFIRMED pids=" + alive
+                + (expired > 0 ? "（另有 " + expired + " 条已超时放行）" : "");
+    }
+    /**
+     * 手工确认逃生口（JS 手动按钮接线用）：用户确认放行未确认停止
+     * 闸门。明示未确认全灭，不冒充已确认终止。
+     */
+    private String killConfirmForce() {
+        int n = unconfirmedKills.forceClear();
+        unknownByCall.clear();
+        return "CONFIRMED_FORCED 已手工确认放行未确认停止闸门（清掉登记 "
+                + n + " 条，未确认进程树全灭，可能仍有子进程）";
     }
     /** 杀进程树并等待确认终止；返回 true 表示主进程已退出且子孙进程均不在。 */
     private boolean killAndConfirm(Process p, long timeoutMs) {
+        return killAndConfirm(p, timeoutMs, false);
+    }
+    private boolean killAndConfirm(Process p, long timeoutMs,
+                                   boolean rootTree) {
         if (p == null) return true;
         int pid = processPid(p);
+        int pgid = -1;
+        if (pid > 0) { int[] st = procStat(pid); if (st != null) pgid = st[1]; }
         java.util.List<Integer> desc = pid > 0
                 ? descendantPids(pid) : new ArrayList<Integer>();
         killProcessTree(p);
@@ -805,20 +1152,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) { break; }
         }
         if (!mainDead) mainDead = !p.isAlive();
-        if (!mainDead) { registerUnconfirmed(p, desc); return false; }
+        if (!mainDead) { registerUnconfirmed(p, desc, rootTree, pgid); return false; }
         // 子孙进程可能被 init 收养后继续跑：逐个确认不在（僵尸不算存活）
         while (System.currentTimeMillis() < deadline) {
             boolean anyAlive = false;
             for (int d : desc) if (procAlive(d)) { anyAlive = true; break; }
-            if (!anyAlive) return registerUnconfirmed(p, desc);
+            if (!anyAlive) return registerUnconfirmed(p, desc, rootTree, pgid);
             try { Thread.sleep(80); } catch (InterruptedException ie) { /* 继续确认 */ }
         }
         for (int d : desc) if (procAlive(d)) {
-            registerUnconfirmed(p, desc);
+            registerUnconfirmed(p, desc, rootTree, pgid);
             return false;
         }
         // 子孙已灭但同组可能有新派生者：按组复查，无存活才算确认
-        return registerUnconfirmed(p, desc);
+        return registerUnconfirmed(p, desc, rootTree, pgid);
     }
     private void pumpStream(InputStream in, final StringBuilder shared,
                             final boolean[] truncFlag) {
@@ -844,6 +1191,20 @@ public class MainActivity extends Activity {
     private CmdResult runCmd(String[] argv, long timeoutMs) throws Exception {
         checkInterrupted();
         final Process p = Runtime.getRuntime().exec(wrapSetsid(argv));
+        // root 树（su 直接子进程）：确认终止须经 su 按组查，见 registerUnconfirmed
+        final boolean rootTree = argv.length > 0 && argv[0] != null
+                && (argv[0].equals(workingSu) || argv[0].equals("su")
+                    || argv[0].endsWith("/su"));
+        final int cmdPgid;
+        {
+            int pp = processPid(p);
+            int[] st = pp > 0 ? procStat(pp) : null;
+            // 刚 exec 时 setsid 可能还没生效、pgid 暂为应用组：有 setsid
+            // 时组号终将等于主 pid，按 pid 记；无 setsid 用实际 pgid，
+            // root 树确认时 pgid!=pid 会判未知不假确认
+            cmdPgid = pp > 0 && setsidPath() != null ? pp
+                    : st != null ? st[1] : -1;
+        }
         final String cid = currentCallId.get();
         if (cid != null) runningProcs.put(cid, p);
         final StringBuilder out = new StringBuilder();
@@ -867,12 +1228,12 @@ public class MainActivity extends Activity {
                 // 取消：杀进程树并确认，保留已输出部分返回（不抛掉输出），
                 // 由调用方报告"已停止+已输出+kill 是否确认"。
                 r.cancelled = true;
-                r.killedConfirmed = killAndConfirm(p, 2500);
+                r.killedConfirmed = killAndConfirm(p, 2500, rootTree);
                 Thread.currentThread().interrupt();
             }
             if (!r.cancelled && !done) {
                 r.timeout = true;
-                r.killedConfirmed = killAndConfirm(p, 2500);
+                r.killedConfirmed = killAndConfirm(p, 2500, rootTree);
             } else if (done) {
                 r.exit = p.exitValue();
             }
@@ -895,7 +1256,7 @@ public class MainActivity extends Activity {
             try { p.getOutputStream().close(); } catch (Exception ignored) {}
         }
         if ((r.cancelled || r.timeout) && !r.killedConfirmed)
-            r.killedConfirmed = registerUnconfirmed(p, null);
+            r.killedConfirmed = registerUnconfirmed(p, null, rootTree, cmdPgid);
         synchronized (out) { r.out = out.toString(); }
         synchronized (err) { r.err = err.toString(); }
         // 截断只记标志，不往 out 里塞提示文字污染调用方解析（pid/JSON/Success 行）
@@ -979,8 +1340,10 @@ public class MainActivity extends Activity {
             if (room > 0) sb.append(buf, 0, Math.min(room, n));
             if (n > room) { trunc = true; break; }
         }
-        // 不往响应体里塞截断提示：JSON 响应会被污染成解析失败；截断即截断，
-        // 调用方按解析失败/长度如实处理。
+        // 截断必须报错：把截断响应报 done 是假成功（JSON 可能恰好可解析
+        // 但内容不全）。不往响应体塞提示污染 JSON。
+        if (trunc) throw new java.io.IOException(
+                "响应过长已截断（上限 " + maxChars + " 字），不报完成");
         return sb.toString();
     }
     private String readLineLimited(BufferedReader r, int maxChars) throws Exception {
@@ -994,20 +1357,69 @@ public class MainActivity extends Activity {
             else trunc = true;
         }
         if (!any) return null;
+        if (trunc) throw new java.io.IOException(
+                "SSE 单行过长已截断（上限 " + maxChars + " 字），不报完成");
         String s = sb.toString();
         if (s.endsWith("\r")) s = s.substring(0, s.length() - 1);
-        return s; // 同上：SSE 行不塞提示文字污染 JSON
+        return s;
     }
 
+
+    /**
+     * HTTP 请求登记/终结闸门（纯逻辑，桌面可测）：同一 id 只允许一个
+     * 在途请求（重复 id 拒绝第二个，不覆盖第一个的登记）；终结回调
+     * 只发一次（error 后不再补 cancelled/done）；旧请求收尾不误清
+     * 新请求的登记（按令牌精确移除）。
+     */
+    static final class HttpGate {
+        private final java.util.Map<String, Object> tokens =
+                new java.util.HashMap<String, Object>();
+        private final java.util.Set<Object> cancelled =
+                new java.util.HashSet<Object>();
+        /** 登记成功返回令牌；id 已在途返回 null（调用方拒绝第二个）。 */
+        synchronized Object register(String id) {
+            if (id == null || tokens.containsKey(id)) return null;
+            Object token = new Object();
+            tokens.put(id, token);
+            return token;
+        }
+        synchronized boolean cancel(String id) {
+            Object t = tokens.get(id);
+            if (t == null) return false;
+            cancelled.add(t);
+            return true;
+        }
+        synchronized boolean isCancelled(Object token) {
+            return cancelled.contains(token);
+        }
+        /** 认领终结：只有当前登记的令牌能认领且只认领一次。 */
+        synchronized boolean claimFinish(String id, Object token) {
+            if (tokens.get(id) != token) return false;
+            tokens.remove(id);
+            cancelled.remove(token);
+            return true;
+        }
+        synchronized boolean isCurrent(String id, Object token) {
+            return tokens.get(id) == token;
+        }
+        synchronized void clear() { tokens.clear(); cancelled.clear(); }
+        synchronized int size() { return tokens.size(); }
+    }
 
     public class Bridge {
         private final ConcurrentHashMap<String, HttpURLConnection> httpConns =
                 new ConcurrentHashMap<String, HttpURLConnection>();
-        private final ConcurrentHashMap<String, Boolean> httpCancelled =
-                new ConcurrentHashMap<String, Boolean>();
-        private final java.util.Set<String> activeHttpIds =
-                java.util.Collections.newSetFromMap(
-                        new ConcurrentHashMap<String, Boolean>());
+        private final HttpGate httpGate = new HttpGate();
+        /** 终结回调只发一次：认领成功才回调，重复终结直接丢弃。 */
+        private void emitHttpTerminal(String id, Object token, String js) {
+            if (httpGate.claimFinish(id, token)) jsCallback(js);
+        }
+        private String aiStreamJs(String id, String type, int status,
+                                  String data) {
+            return "window.__aiStream && window.__aiStream("
+                    + JSONObject.quote(id) + ",'" + type + "'," + status + ","
+                    + JSONObject.quote(data == null ? "" : data) + ")";
+        }
 
         private void jsCallback(final String js) {
             runOnUiThread(new Runnable() {
@@ -1021,11 +1433,12 @@ public class MainActivity extends Activity {
         // 终端停止用 cancelCall(终端自己的 id)。旧三参 callAsync 按 ui 处理，
         // JS 侧 Agent 工具需改走四参 callAsync(id,method,args,"agent")。
         private final ExecutorService executor = Executors.newCachedThreadPool();
-        /** 同一工作区打包串行锁（防并发改 Manifest/压缩互相踩），可中断等待。 */
-        private final ConcurrentHashMap<String, java.util.concurrent.locks.ReentrantLock>
-                packLocks = new ConcurrentHashMap<String,
-                        java.util.concurrent.locks.ReentrantLock>();
-        /** 同一工作区解包/快照回滚/清理串行锁（可中断等待，取消旧解包后新解包才进）。 */
+        /**
+         * 统一 per-workspace 锁：打包/编辑/shell/合并/解包/快照回滚/
+         * fileOp/manifestEdit/arsc/dex 替换全部同一把（可中断等待）。
+         * 打包期间编辑/shell/合并改同一工作区会让产物与验证不一致，
+         * 必须串行，不能各用各的锁。
+         */
         private final WsLocks wsLocks = new WsLocks();
         private java.util.concurrent.locks.ReentrantLock wsLockFor(String dir) {
             String key;
@@ -1033,19 +1446,70 @@ public class MainActivity extends Activity {
             catch (Exception e) { key = String.valueOf(dir); }
             return wsLocks.lockFor(key);
         }
+
+        /** path 所属工作区根（.opened/.orig_hashes 祖先、projects 子目录、
+         *  或 active 快照工作区内），不在任何工作区返回 null。 */
+        private String wsRootForPath(String path) {
+            if (path == null || path.isEmpty()) return null;
+            try {
+                File f = new File(path).getAbsoluteFile();
+                File probe = f.isDirectory() ? f : f.getParentFile();
+                while (probe != null) {
+                    if (new File(probe, ".opened").exists()
+                            || new File(probe, ".orig_hashes").exists())
+                        return probe.getCanonicalPath();
+                    probe = probe.getParentFile();
+                }
+                String projects = workspaceRoot().getCanonicalPath();
+                String canon = f.getCanonicalPath();
+                if (canon.startsWith(projects + File.separator)) {
+                    String rest = canon.substring(projects.length() + 1);
+                    int slash = rest.indexOf(File.separator);
+                    String first = slash < 0 ? rest : rest.substring(0, slash);
+                    if (!first.isEmpty()) return projects + File.separator + first;
+                }
+                Snapshot.Active a = activeSnap.current();
+                if (!a.isEmpty() && insideActiveWs(a, path))
+                    return new File(a.ws).getCanonicalPath();
+            } catch (Exception ignored) {}
+            return null;
+        }
+        /** 取 path 所属工作区锁并 lockInterruptibly；无工作区返回 null。 */
+        private java.util.concurrent.locks.ReentrantLock lockWsForPath(String path)
+                throws InterruptedException {
+            String root = wsRootForPath(path);
+            if (root == null) return null;
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(root);
+            lock.lockInterruptibly();
+            return lock;
+        }
+        private java.util.concurrent.locks.ReentrantLock lockWs(String ws)
+                throws InterruptedException {
+            java.util.concurrent.locks.ReentrantLock lock = wsLockFor(ws);
+            lock.lockInterruptibly();
+            return lock;
+        }
         /** active 快照登记（owner/代次令牌，见 Snapshot.ActiveRegistry）。 */
         private final Snapshot.ActiveRegistry activeSnap =
                 new Snapshot.ActiveRegistry();
 
         @JavascriptInterface
         public void setActiveSnapshot(String ws, String id) {
+            // 手工登记不得覆盖 Agent 的 active（否则回滚设防被绕过、
+            // Agent 改动捕获进错误快照）
+            if (agentActiveAnyBlock("手工登记 active 快照") != null) return;
             activeSnap.set(ws, id, "");
         }
         // Agent 任务结束（成功/停止/失败）后 JS 按 (ws,id,owner) 清 active，
         // 否则后续界面改文件仍往旧快照捕获、clean 也一直跳过它；
         // 三者全对才清，旧任务收尾不误清新任务的 active。
         @JavascriptInterface
-        public void clearActiveSnapshot() { activeSnap.clearAll(); }
+        public void clearActiveSnapshot() {
+            // Agent 收尾须走 clearActiveSnapshotIf(ws,id,owner)；
+            // 无条件清不得清掉 Agent 的 active
+            if (agentActiveAnyBlock("手工清除 active 快照") != null) return;
+            activeSnap.clearAll();
+        }
         @JavascriptInterface
         public void clearActiveSnapshotIf(String ws, String id, String owner) {
             activeSnap.clearIf(ws, id, owner);
@@ -1163,6 +1627,8 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             return "[快照] 执行前已捕获工作区，shell 改动可回滚"
+                    + "（排除区 out/、_splits/、.git/、.orig_hashes、.opened "
+                    + "不在快照内，shell 改这些不可回滚；特殊文件同样不可回滚）"
                     + (unrecoverable > 0
                         ? "（其中 " + unrecoverable + " 个文件在捕获前已被改动、不可回滚）"
                         : "")
@@ -1278,6 +1744,8 @@ public class MainActivity extends Activity {
                         currentCallKind.remove();
                         Thread.interrupted(); // 清中断标志，不污染线程池下一任务
                     }
+                    // 先净化工具输出里伪造的标记，真标记只在下面追加一处
+                    result = sanitizeStopMarker(result);
                     if (unconfirmedCallIds.remove(id) != null)
                         result = (result == null ? "" : result)
                                 + "\n[[UNCONFIRMED_STOP]] 未确认停止：进程树终止未确认"
@@ -1334,8 +1802,7 @@ public class MainActivity extends Activity {
                 try { c.disconnect(); } catch (Exception ignored) {}
             }
             httpConns.clear();
-            httpCancelled.clear();
-            activeHttpIds.clear();
+            httpGate.clear();
             executor.shutdownNow();
         }
 
@@ -1349,6 +1816,7 @@ public class MainActivity extends Activity {
             if ("snapshotEnd".equals(m))
                 return snapshotEnd(a.optString(0), a.optString(1), a.optString(2));
             if ("killConfirmStatus".equals(m)) return killConfirmStatus();
+            if ("killConfirmForce".equals(m)) return killConfirmForce();
             if ("runShell".equals(m)) return runShell(a.optString(0), a.optBoolean(1));
             if ("runShellTimeout".equals(m))
                 return runShellTimeout(a.optString(0), a.optBoolean(1), a.optInt(2, 60));
@@ -1397,30 +1865,33 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void httpCancel(String id) {
-            // 只取消在途 HTTP：已完成/不存在的 id 不留标记（防集合泄漏与误伤复用）
-            if (id == null || !activeHttpIds.contains(id)) return;
-            httpCancelled.put(id, Boolean.TRUE);
+            if (id == null || !httpGate.cancel(id)) return;
             HttpURLConnection c = httpConns.get(id);
             if (c != null) c.disconnect();
         }
 
         // 流式 POST：逐行回调 window.__aiStream(id, type, status, data)
-        // type=chunk（原始行）/ done（完整响应体，非流式时）/ error
+        // type=chunk（原始行）/ done（完整响应体，非流式时）/ error / cancelled
+        // 终结只发一次；重复 id 拒绝第二个，不覆盖第一个登记。
         @JavascriptInterface
         public void httpPostStream(final String url, final String headersJson,
                                    final String body, final String id) {
-            httpCancelled.remove(id);
-            activeHttpIds.add(id);
+            final Object token = httpGate.register(id);
+            if (token == null) {
+                jsCallback(aiStreamJs(id, "error", 0,
+                        "重复的请求 id，已拒绝: " + id));
+                return;
+            }
             new Thread(new Runnable() {
                 public void run() {
                     int status = 0;
+                    HttpURLConnection c = null;
                     try {
-                        if (Boolean.TRUE.equals(httpCancelled.get(id)))
+                        if (httpGate.isCancelled(token))
                             throw new Exception("已取消");
-                        HttpURLConnection c = (HttpURLConnection)
-                                new URL(url).openConnection();
+                        c = (HttpURLConnection) new URL(url).openConnection();
                         httpConns.put(id, c);
-                        if (Boolean.TRUE.equals(httpCancelled.get(id))) {
+                        if (httpGate.isCancelled(token)) {
                             c.disconnect();
                             throw new Exception("已取消");
                         }
@@ -1445,47 +1916,47 @@ public class MainActivity extends Activity {
                         boolean sse = ok && ctype != null
                                 && ctype.toLowerCase().contains("text/event-stream");
                         if (!sse) {
-                            String resp = readAll(in);
-                            jsCallback("window.__aiStream && window.__aiStream("
-                                    + JSONObject.quote(id) + ",'done'," + status + ","
-                                    + JSONObject.quote(resp) + ")");
+                            String resp = readAll(in); // 截断抛错，不报 done
+                            emitHttpTerminal(id, token,
+                                    aiStreamJs(id, "done", status, resp));
                         } else {
                             BufferedReader br = new BufferedReader(
                                     new InputStreamReader(in, "UTF-8"));
                             String line;
                             long totalChars = 0;
+                            boolean tooLong = false;
                             while ((line = readLineLimited(br, 1000000)) != null) {
-                                if (Boolean.TRUE.equals(httpCancelled.get(id))) break;
+                                if (httpGate.isCancelled(token)) break;
                                 if (line.isEmpty()) continue;
                                 totalChars += line.length();
                                 if (totalChars > 16000000L) {
-                                    httpCancelled.put(id, Boolean.TRUE);
-                                    jsCallback("window.__aiStream && window.__aiStream("
-                                            + JSONObject.quote(id) + ",'error'," + status + ","
-                                            + JSONObject.quote("响应过长，已中断") + ")");
+                                    tooLong = true;
                                     break;
                                 }
-                                jsCallback("window.__aiStream && window.__aiStream("
-                                        + JSONObject.quote(id) + ",'chunk'," + status + ","
-                                        + JSONObject.quote(line) + ")");
+                                if (httpGate.isCurrent(id, token))
+                                    jsCallback(aiStreamJs(id, "chunk",
+                                            status, line));
                             }
-                            boolean cancelled =
-                                    Boolean.TRUE.equals(httpCancelled.get(id));
-                            jsCallback("window.__aiStream && window.__aiStream("
-                                    + JSONObject.quote(id) + ",'" + (cancelled ? "cancelled" : "done")
-                                    + "'," + status + ",'')");
+                            if (tooLong) {
+                                emitHttpTerminal(id, token, aiStreamJs(id,
+                                        "error", status, "响应过长，已中断"));
+                            } else {
+                                boolean cancelled =
+                                        httpGate.isCancelled(token);
+                                emitHttpTerminal(id, token, aiStreamJs(id,
+                                        cancelled ? "cancelled" : "done",
+                                        status, ""));
+                            }
                         }
                     } catch (Exception e) {
-                        boolean cancelled =
-                                Boolean.TRUE.equals(httpCancelled.get(id));
-                        jsCallback("window.__aiStream && window.__aiStream("
-                                + JSONObject.quote(id) + ",'" + (cancelled ? "cancelled" : "error")
-                                + "'," + status + ","
-                                + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
+                        boolean cancelled = httpGate.isCancelled(token);
+                        emitHttpTerminal(id, token, aiStreamJs(id,
+                                cancelled ? "cancelled" : "error", status,
+                                String.valueOf(e.getMessage())));
                     } finally {
-                        httpConns.remove(id);
-                        httpCancelled.remove(id);
-                        activeHttpIds.remove(id);
+                        if (c != null) httpConns.remove(id, c);
+                        // 终结已认领时这里是 no-op；异常路径漏认领时兜底清理
+                        httpGate.claimFinish(id, token);
                     }
                 }
             }).start();
@@ -1607,7 +2078,9 @@ public class MainActivity extends Activity {
                 if (pi != null) {
                     o.put("pkg", pi.packageName);
                     o.put("versionName", pi.versionName);
-                    o.put("versionCode", pi.versionCode);
+                    // 有效 versionCode（major<<32|minor），不只报 minor
+                    o.put("versionCode", android.os.Build.VERSION.SDK_INT >= 28
+                            ? pi.getLongVersionCode() : pi.versionCode);
                     if (pi.applicationInfo != null) {
                         o.put("minSdk", pi.applicationInfo.minSdkVersion);
                         o.put("targetSdk", pi.applicationInfo.targetSdkVersion);
@@ -1689,8 +2162,8 @@ public class MainActivity extends Activity {
                     o.put("manifestSplit", manifestSplit);
                     String fn = new File(path).getName().toLowerCase();
                     o.put("isSplitApk", manifestSplit
-                            || fn.startsWith("split_")
-                            || fn.contains(".split.") || fn.endsWith("_split.apk"));
+                            || fn.matches("split(_config)?[._].*\\.apk")
+                            || fn.matches("config\\..*\\.split\\.apk"));
                 }
                 // zip 内容统计
                 ZipFile zip = new ZipFile(path);
@@ -1851,15 +2324,21 @@ public class MainActivity extends Activity {
                 JSONArray packerEvidence = new JSONArray();
                 java.util.ArrayDeque<File> stack = new java.util.ArrayDeque<File>();
                 stack.push(root);
+                java.util.Set<String> visitedDirs =
+                        new java.util.HashSet<String>();
+                int symlinkSkipped = 0;
                 while (!stack.isEmpty()) {
                     checkInterrupted();
                     File cur = stack.pop();
+                    // 符号链接成环/重复目录不跟随、不重复计数
+                    if (!visitedDirs.add(cur.getCanonicalPath())) continue;
                     File[] fs = cur.listFiles();
                     if (fs == null) continue;
                     for (File f : fs) {
                         String rel = root.toPath().relativize(f.toPath()).toString().replace('\\', '/');
                         if (rel.startsWith(".snapshots") || rel.startsWith("out/") || rel.equals("out")
                                 || rel.startsWith("_splits")) continue;
+                        if (isSymlink(f)) { symlinkSkipped++; continue; }
                         if (f.isDirectory()) { stack.push(f); continue; }
                         total++; uncompressed += f.length();
                         String ln = rel.toLowerCase(java.util.Locale.ROOT);
@@ -1892,6 +2371,9 @@ public class MainActivity extends Activity {
                 o.put("splits", sp); o.put("splitsSource", sp.length() > 0 ? "workspace" : "none");
                 o.put("manifestSplit",
                         manifestIndicatesSplit(new File(root, "AndroidManifest.xml")));
+                if (symlinkSkipped > 0)
+                    wsWarns.put("工作区含 " + symlinkSkipped
+                            + " 个符号链接，未跟随统计（防成环/指到区外）");
                 wsWarns.put("报告由当前工作区文件重新分析（Manifest/dex/so/assets/res/框架/加固）；证书与已安装 splits 不在此列");
                 o.put("warnings", wsWarns);
                 return o.toString();
@@ -1942,11 +2424,15 @@ public class MainActivity extends Activity {
         }
         private String openWorkspaceLocked(String apkPath, String pkg,
                                            boolean force) {
+            File staging = null;
             try {
                 String safePkg = pkg.replaceAll("[^A-Za-z0-9_.-]", "_");
                 if (safePkg.isEmpty() || safePkg.contains(".."))
                     return "ERROR: 包名不合法";
                 File dir = new File(workspaceRoot(), safePkg);
+                // 崩溃恢复优先：整体替换窗口崩溃时 bak 是唯一副本，
+                // 先恢复/合并保留项，绝不先 cleanup 把 bak 删掉。
+                String recoverNote = recoverReplaceBak(safePkg, dir);
                 File marker = new File(dir, ".opened");
                 File apk = new File(apkPath);
                 String stamp = apkPath + "\n" + apk.length() + "\n"
@@ -1956,56 +2442,494 @@ public class MainActivity extends Activity {
                             marker.toPath()), "UTF-8").trim();
                     if (old.equals(stamp)) return dir.getAbsolutePath();
                     if (!old.contains("\n") && old.equals(apkPath)) {
-                        // 旧版标记只有路径且相同：升级标记，不重解包以保留修改
                         writeBytesAtomic(marker, stamp.getBytes("UTF-8"));
                         return dir.getAbsolutePath();
                     }
                     return "STALE\n" + dir.getAbsolutePath()
                             + "\n源 APK 已变化（路径/大小/时间与上次解包不同）";
                 }
-                if (force) captureChecked(dir.getAbsolutePath());
-                dir.mkdirs();
-                ZipFile zip = new ZipFile(apkPath);
-                Enumeration<? extends ZipEntry> en = zip.entries();
-                byte[] buf = new byte[65536];
-                String dirCanon = dir.getCanonicalPath();
-                while (en.hasMoreElements()) {
-                    checkInterrupted();
-                    ZipEntry e = en.nextElement();
-                    File out = new File(dir, e.getName());
-                    if (!out.getCanonicalPath().equals(dirCanon)
-                            && !out.getCanonicalPath().startsWith(
-                                    dirCanon + File.separator)) continue;
-                    if (e.isDirectory()) { out.mkdirs(); continue; }
-                    InputStream in = zip.getInputStream(e);
-                    try { extractEntry(in, out); } finally { in.close(); }
-                }
-                zip.close();
-                writeOrigHashes(dir);
-                writeBytesAtomic(marker, stamp.getBytes("UTF-8"));
-                return dir.getAbsolutePath();
+                if (lexists(dir)) captureChecked(dir.getAbsolutePath());
+                // 临时目录解包、整体替换：旧文件（含新版已移除的残留）
+                // 不进新工作区，基线只算本次解包清单。保留 .snapshots/out
+                // （快照与产物不是 APK 内容），_splits 随旧目录删除防残留。
+                cleanupStaleStaging(safePkg);
+                staging = new File(workspaceRoot(), safePkg + ".tmp-open-"
+                        + System.nanoTime());
+                staging.mkdirs();
+                java.util.List<String> extracted = extractZipTo(apkPath, staging);
+                writeOrigHashes(staging, extracted);
+                writeBytesAtomic(new File(staging, ".opened"),
+                        stamp.getBytes("UTF-8"));
+                checkInterrupted();
+                // 整体替换会删旧工作区全部非保留内容：无 active 快照
+                // 覆盖时先把用户文件备份到保留目录，备份失败不替换，
+                // 绝不静默删用户新增/修改文件。
+                String backupNote = backupBeforeReplace(dir, safePkg);
+                checkInterrupted();
+                Packer.swapDirPreserving(staging, dir,
+                        new String[]{".snapshots", "out"});
+                staging = null; // 已换入
+                origHashCache.remove(dir.getAbsolutePath());
+                shaCache.clear();
+                // 返回首行恒为工作区路径；说明只在 force 时附带
+                // （普通打开的前端把整串当路径，附说明会污染 wsPath；
+                // 非 force 的备份路径写在备份旁的说明文件里备查）。
+                String notes = (recoverNote + backupNote).trim();
+                return dir.getAbsolutePath()
+                        + (force && !notes.isEmpty() ? "\n" + notes : "");
             } catch (InterruptedException e) {
-                return "ERROR: 已取消（工作区可能只解包了一部分，标记未更新）";
+                return "ERROR: 已取消（原工作区未动，暂存已清理）";
             } catch (Exception e) {
                 if (isCancelledCall())
-                    return "ERROR: 已取消（工作区可能只解包了一部分，标记未更新）";
+                    return "ERROR: 已取消（原工作区未动，暂存已清理）";
                 return "ERROR: " + e.getMessage();
+            } finally {
+                if (staging != null) Packer.deleteTree(staging);
             }
         }
 
-        private void writeOrigHashes(File dir) {
-            try {
-                StringBuilder sb = new StringBuilder();
-                collectHashes(dir, dir, sb);
-                writeBytesAtomic(new File(dir, ".orig_hashes"),
-                        sb.toString().getBytes("UTF-8"));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("已取消");
-            } catch (Exception ignored) {
-                // 基线写失败不冒充：删掉可能残缺的旧基线，listDir 会标未知/已改
-                new File(dir, ".orig_hashes").delete();
+        /**
+         * 清理同包名崩溃残留暂存目录（调用方已持工作区锁）。
+         * 只删可重建的暂存/复制临时目录；.replace-bak- 是崩溃恢复
+         * 的唯一副本，由 recoverReplaceBak 先恢复、确认主目录完整
+         * 后才清，这里绝不删。
+         */
+        private void cleanupStaleStaging(String safePkg) {
+            File[] kids = workspaceRoot().listFiles();
+            if (kids == null) return;
+            for (File k : kids) {
+                String n = k.getName();
+                if (n.startsWith(safePkg + ".tmp-open-")
+                        || n.startsWith(safePkg + ".tmp-merge-")
+                        || n.startsWith(safePkg + ".replace-tmp-"))
+                    Packer.deleteTree(k);
             }
+        }
+
+
+        /** 主目录是否完整工作区（目录 + .opened + .orig_hashes）。 */
+        private boolean isCompleteWs(File dir) {
+            return dir.isDirectory() && !isSymlink(dir)
+                    && new File(dir, ".opened").isFile()
+                    && new File(dir, ".orig_hashes").isFile();
+        }
+
+        private String backupTimestamp() {
+            return new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",
+                    java.util.Locale.US).format(new java.util.Date())
+                    + "-" + (System.nanoTime() & 0xfffff);
+        }
+
+        /** 在 parent 下建唯一子目录（mkdir 占位），失败返回 null。 */
+        private File uniqueChildDir(File parent, String base) {
+            for (int i = 0; i < 100; i++) {
+                File cand = new File(parent,
+                        i == 0 ? base : base + "-" + i);
+                if (cand.mkdir()) return cand;
+            }
+            return null;
+        }
+
+        /** 移动一项（改名优先，失败复制+删源），失败抛错不静默。 */
+        private void moveItem(File src, File dst) throws Exception {
+            File parent = dst.getAbsoluteFile().getParentFile();
+            if (parent != null) parent.mkdirs();
+            if (src.renameTo(dst) && lexists(dst)) return;
+            Packer.copyTree(src, dst);
+            if (!lexists(dst))
+                throw new java.io.IOException("移动后目标不存在: " + dst);
+            if (!Packer.deleteTree(src))
+                throw new java.io.IOException(
+                        "已复制到 " + dst + "，但源删除失败: " + src);
+        }
+
+        /**
+         * 把 bak 的保留项（.snapshots/out）合并进主目录：主目录缺的
+         * 整项搬入，两边都有的逐子项搬缺的；同名冲突保留 bak 不删。
+         * 返回 true 表示 bak 保留项已全部合并（bak 可删）。
+         */
+        private boolean mergePreserveInto(File bak, File dir)
+                throws Exception {
+            boolean complete = true;
+            String[] names = {".snapshots", "out"};
+            for (String name : names) {
+                File oldItem = new File(bak, name);
+                if (!lexists(oldItem)) continue;
+                File newItem = new File(dir, name);
+                if (!lexists(newItem)) {
+                    moveItem(oldItem, newItem);
+                } else if (oldItem.isDirectory() && !isSymlink(oldItem)
+                        && newItem.isDirectory() && !isSymlink(newItem)) {
+                    File[] kids = oldItem.listFiles();
+                    if (kids == null) { complete = false; continue; }
+                    for (File kid : kids) {
+                        File dest = new File(newItem, kid.getName());
+                        if (!lexists(dest)) moveItem(kid, dest);
+                        else complete = false; // 同名冲突，bak 保留
+                    }
+                } else {
+                    complete = false;
+                }
+            }
+            return complete;
+        }
+
+        /**
+         * 崩溃恢复（调用方已持工作区锁）：整体替换在 dir-&gt;bak 与
+         * staging-&gt;dir 之间崩溃时 bak 是唯一副本。主目录缺失/不完整
+         * 先恢复 bak（不完整主目录整体挪开保留、不删除）；主目录
+         * 完整才合并 bak 保留项后清旧 bak。绝不先删 bak。
+         * 返回说明（可能为空串），恢复失败抛错且两者都保留。
+         */
+        private String recoverReplaceBak(String safePkg, File dir)
+                throws Exception {
+            File[] kids = workspaceRoot().listFiles();
+            if (kids == null) return "";
+            java.util.List<File> baks = new ArrayList<File>();
+            for (File k : kids)
+                if (k.getName().startsWith(safePkg + ".replace-bak-"))
+                    baks.add(k);
+            if (baks.isEmpty()) return "";
+            java.util.Collections.sort(baks,
+                    new java.util.Comparator<File>() {
+                        public int compare(File a, File b) {
+                            long d = b.lastModified() - a.lastModified();
+                            if (d != 0) return d > 0 ? 1 : -1;
+                            return b.getName().compareTo(a.getName());
+                        }
+                    });
+            StringBuilder note = new StringBuilder();
+            if (!isCompleteWs(dir)) {
+                File newest = baks.get(0);
+                if (!newest.isDirectory() || isSymlink(newest)) {
+                    note.append("发现旧备份但主目录不完整，未自动恢复/删除，")
+                            .append("备份保留在: ")
+                            .append(newest.getAbsolutePath()).append("\n");
+                    return note.toString();
+                }
+                if (lexists(dir)) {
+                    String ts = backupTimestamp();
+                    File aside = null;
+                    for (int i = 0; i < 100 && aside == null; i++) {
+                        File cand = new File(workspaceRoot(), safePkg
+                                + ".recovered-incomplete-" + ts
+                                + (i == 0 ? "" : "-" + i));
+                        if (!lexists(cand)) aside = cand;
+                    }
+                    if (aside == null || !dir.renameTo(aside))
+                        throw new java.io.IOException(
+                                "主目录不完整且挪开失败，未恢复备份"
+                                + "（两者都保留）: 主目录=" + dir
+                                + " 备份=" + newest);
+                    if (!newest.renameTo(dir)) {
+                        boolean back = aside.renameTo(dir);
+                        throw new java.io.IOException(
+                                "崩溃备份恢复失败，备份保留在: " + newest
+                                + "，不完整主目录"
+                                + (back ? "已挪回原处"
+                                        : "保留在: " + aside));
+                    }
+                    File snapDir = new File(dir, ".snapshots");
+                    File stashed = null;
+                    if (!lexists(snapDir) || (snapDir.isDirectory()
+                            && !isSymlink(snapDir))) {
+                        snapDir.mkdirs();
+                        File dest = new File(snapDir,
+                                ".recovered-incomplete-" + ts);
+                        if (!lexists(dest) && aside.renameTo(dest))
+                            stashed = dest;
+                    }
+                    note.append("已从崩溃备份恢复工作区；不完整主目录保留在: ")
+                            .append(stashed != null
+                                    ? stashed.getAbsolutePath()
+                                    : aside.getAbsolutePath())
+                            .append("\n");
+                } else {
+                    if (!newest.renameTo(dir))
+                        throw new java.io.IOException(
+                                "崩溃备份恢复失败，备份保留在: " + newest
+                                + "，未打开以免误删");
+                    note.append("已从崩溃备份恢复工作区（主目录曾缺失）: ")
+                            .append(dir.getAbsolutePath()).append("\n");
+                }
+                baks.remove(0);
+                origHashCache.remove(dir.getAbsolutePath());
+            }
+            if (isCompleteWs(dir)) {
+                for (File bak : baks) {
+                    boolean merged = bak.isDirectory() && !isSymlink(bak)
+                            ? mergePreserveInto(bak, dir) : true;
+                    if (!merged) {
+                        note.append("旧备份含与主目录冲突的保留项，未删除，保留在: ")
+                                .append(bak.getAbsolutePath()).append("\n");
+                    } else if (!Packer.deleteTree(bak)) {
+                        note.append("旧备份删除失败，保留在: ")
+                                .append(bak.getAbsolutePath()).append("\n");
+                    } else {
+                        note.append("已清理旧崩溃备份（主目录完整）: ")
+                                .append(bak.getName()).append("\n");
+                    }
+                }
+            } else if (!baks.isEmpty()) {
+                note.append("主目录仍不完整，旧备份保留未删: ")
+                        .append(baks).append("\n");
+            }
+            return note.toString();
+        }
+
+        /**
+         * 整体替换前备份旧工作区用户文件到保留目录
+         * （.snapshots/.force-reopen-&lt;ts&gt;，随 .snapshots 保留；
+         * .snapshots 不可用时放工作区根同级）。有基线哈希时只备份
+         * 新增/修改/链接/用户空目录；无基线无法辨识时整区备份
+         * （除 .snapshots/out 防递归）；已有 active 快照整区捕获时
+         * 只补快照排除的 _splits。备份失败抛错，调用方不替换。
+         * 返回说明（备份路径等），无可备份内容也明示。
+         */
+        private String backupBeforeReplace(File dir, String safePkg)
+                throws Exception {
+            if (!lexists(dir)) return "";
+            String ts = backupTimestamp();
+            if (!dir.isDirectory() || isSymlink(dir)) {
+                File dest = null;
+                for (int i = 0; i < 100 && dest == null; i++) {
+                    File cand = new File(workspaceRoot(), safePkg
+                            + ".force-reopen-" + ts
+                            + (i == 0 ? "" : "-" + i));
+                    if (!lexists(cand)) dest = cand;
+                }
+                if (dest == null)
+                    throw new java.io.IOException(
+                            "取不到备份路径，未替换: " + dir);
+                Packer.copyTree(dir, dest);
+                if (!lexists(dest))
+                    throw new java.io.IOException(
+                            "备份后目标不存在，未替换: " + dest);
+                return "替换前已备份原工作区路径（文件/链接）到: "
+                        + dest.getAbsolutePath() + "\n";
+            }
+            File hf = new File(dir, ".orig_hashes");
+            java.util.Map<String, String> orig = null;
+            java.util.Map<String, Long> sizes = null;
+            if (hf.isFile() && !isSymlink(hf)) {
+                orig = origHashes(dir);
+                sizes = origSizes(dir);
+                if (orig.isEmpty()) orig = null;
+            }
+            Snapshot.Active a = activeSnap.current();
+            boolean activeCovering = !a.isEmpty()
+                    && insideActiveWs(a, dir.getAbsolutePath());
+            java.util.List<String> rels = new ArrayList<String>();
+            java.util.List<String> candDirs = new ArrayList<String>();
+            java.util.List<String> unbacked = new ArrayList<String>();
+            long[] total = {0L};
+            boolean[] splitsSkipped = {false};
+            boolean splitsOnly = false;
+            if (orig == null && activeCovering) {
+                File splits = new File(dir, "_splits");
+                if (!lexists(splits))
+                    return "已有 active 快照捕获旧工作区，未另行备份用户文件\n";
+                rels.add("_splits");
+                total[0] = dirSize(splits);
+                splitsOnly = true;
+            } else {
+                java.util.Set<String> origDirs =
+                        new java.util.HashSet<String>();
+                if (orig != null) for (String key : orig.keySet()) {
+                    int slash = key.lastIndexOf('/');
+                    while (slash > 0) {
+                        origDirs.add(key.substring(0, slash));
+                        slash = key.lastIndexOf('/', slash - 1);
+                    }
+                }
+                scanBackup(dir, "", orig, sizes, origDirs, rels,
+                        candDirs, unbacked, total, splitsSkipped);
+            }
+            if (rels.isEmpty() && candDirs.isEmpty()) {
+                String n = orig == null
+                        ? "旧工作区除保留的 .snapshots/out 外无内容，未备份"
+                        : "旧工作区无用户新增/修改文件，未备份";
+                if (splitsSkipped[0])
+                    n += "（_splits 未备份，可重新解包）";
+                if (!unbacked.isEmpty())
+                    n += "\n警告: 以下特殊文件无法备份、替换后将消失: "
+                            + unbacked;
+                return n + "\n";
+            }
+            long usable = workspaceRoot().getUsableSpace();
+            if (usable > 0 && total[0] > usable)
+                throw new java.io.IOException("备份空间不足（需约 "
+                        + total[0] + " 字节，可用 " + usable
+                        + " 字节），未替换、旧工作区未动");
+            File snapDir = new File(dir, ".snapshots");
+            File backupDir = null;
+            if (!lexists(snapDir) || (snapDir.isDirectory()
+                    && !isSymlink(snapDir))) {
+                snapDir.mkdirs();
+                backupDir = uniqueChildDir(snapDir, ".force-reopen-" + ts);
+            }
+            if (backupDir == null)
+                backupDir = uniqueChildDir(workspaceRoot(),
+                        safePkg + ".force-reopen-" + ts);
+            if (backupDir == null)
+                throw new java.io.IOException(
+                        "取不到备份目录，未替换: " + dir);
+            for (String rel : rels) {
+                checkInterrupted();
+                File src = new File(dir, rel);
+                File dst = new File(backupDir, rel);
+                Packer.copyTree(src, dst);
+                if (!lexists(dst))
+                    throw new java.io.IOException("备份后文件不存在，未替换: "
+                            + rel + " 备份在: " + backupDir);
+                if (src.isFile() && !isSymlink(src)
+                        && dst.length() != src.length())
+                    throw new java.io.IOException(
+                            "备份校验失败（大小不一致），未替换: " + rel
+                            + " 备份在: " + backupDir);
+            }
+            for (String d : candDirs) new File(backupDir, d).mkdirs();
+            String note;
+            if (splitsOnly) {
+                note = "已有 active 快照捕获旧工作区；快照排除的 "
+                        + "_splits 已备份到: "
+                        + backupDir.getAbsolutePath() + "\n";
+            } else if (orig == null) {
+                note = "无法辨识解包产物与用户文件（无基线哈希），"
+                        + "已整区备份旧工作区（除 .snapshots/out）"
+                        + rels.size() + " 项/" + total[0] + " 字节到: "
+                        + backupDir.getAbsolutePath() + "\n";
+            } else {
+                note = "替换前已备份用户新增/修改文件 " + rels.size()
+                        + " 个（" + total[0] + " 字节）到: "
+                        + backupDir.getAbsolutePath()
+                        + "（.snapshots/out 随工作区保留"
+                        + (splitsSkipped[0]
+                                ? "；_splits 未备份，可重新解包" : "")
+                        + "）\n";
+            }
+            if (!unbacked.isEmpty())
+                note += "警告: 以下特殊文件无法备份、替换后将消失: "
+                        + unbacked + "\n";
+            try {
+                writeBytesAtomic(new File(backupDir.getParentFile(),
+                        backupDir.getName() + ".txt"),
+                        ("强制重开/整体替换前备份\n来源工作区: "
+                                + dir.getAbsolutePath() + "\n" + note)
+                                .getBytes("UTF-8"));
+            } catch (Exception ignored) {}
+            return note;
+        }
+
+        /** 扫描旧工作区收集待备份相对路径（不跟随链接）。 */
+        private void scanBackup(File dir, String prefix,
+                java.util.Map<String, String> orig,
+                java.util.Map<String, Long> sizes,
+                java.util.Set<String> origDirs,
+                java.util.List<String> rels,
+                java.util.List<String> candDirs,
+                java.util.List<String> unbacked, long[] total,
+                boolean[] splitsSkipped) throws Exception {
+            File[] kids = dir.listFiles();
+            if (kids == null)
+                throw new java.io.IOException(
+                        "无法列出旧工作区目录，未备份也未替换: " + dir);
+            java.util.Arrays.sort(kids);
+            for (File f : kids) {
+                checkInterrupted();
+                String name = f.getName();
+                String rel = prefix.isEmpty() ? name : prefix + "/" + name;
+                if (prefix.isEmpty() && (name.equals(".snapshots")
+                        || name.equals("out")))
+                    continue;
+                if (prefix.isEmpty() && name.equals("_splits")
+                        && orig != null) {
+                    splitsSkipped[0] = true;
+                    continue;
+                }
+                if (isSymlink(f)) {
+                    rels.add(rel);
+                } else if (f.isDirectory()) {
+                    if (orig != null && !origDirs.contains(rel))
+                        candDirs.add(rel);
+                    scanBackup(f, rel, orig, sizes, origDirs, rels,
+                            candDirs, unbacked, total, splitsSkipped);
+                } else if (f.isFile()) {
+                    if (orig == null) {
+                        rels.add(rel);
+                        total[0] += f.length();
+                    } else if (rel.equals(".opened")
+                            || rel.equals(".orig_hashes")) {
+                        continue;
+                    } else if (!orig.containsKey(rel)) {
+                        rels.add(rel);
+                        total[0] += f.length();
+                    } else {
+                        Long sz = sizes == null ? null : sizes.get(rel);
+                        boolean modified = (sz != null
+                                && sz.longValue() != f.length())
+                                || !sha256(f).equals(orig.get(rel));
+                        if (modified) {
+                            rels.add(rel);
+                            total[0] += f.length();
+                        }
+                    }
+                } else {
+                    unbacked.add(rel);
+                }
+            }
+        }
+
+        /**
+         * 解包 zip 到 staging（须为空目录），返回解出的相对路径清单。
+         * 越界条目/重复条目直接报错，不静默跳过/覆盖。
+         */
+        private java.util.List<String> extractZipTo(String apkPath, File staging)
+                throws Exception {
+            java.util.List<String> extracted = new ArrayList<String>();
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            String canon = staging.getCanonicalPath();
+            ZipFile zip = new ZipFile(apkPath);
+            try {
+                Enumeration<? extends ZipEntry> en = zip.entries();
+                while (en.hasMoreElements()) {
+                    checkInterrupted();
+                    ZipEntry e = en.nextElement();
+                    String name = e.getName();
+                    File out = new File(staging, name);
+                    String outCanon = out.getCanonicalPath();
+                    if (!outCanon.equals(canon)
+                            && !outCanon.startsWith(canon + File.separator))
+                        throw new java.io.IOException(
+                                "APK 含越界条目，已拒绝解包: " + name);
+                    if (e.isDirectory()) { out.mkdirs(); continue; }
+                    if (!seen.add(name))
+                        throw new java.io.IOException(
+                                "APK 含重复条目，已拒绝解包: " + name);
+                    InputStream in = zip.getInputStream(e);
+                    try { extractEntry(in, out); } finally { in.close(); }
+                    extracted.add(name);
+                }
+            } finally { zip.close(); }
+            return extracted;
+        }
+
+        /** 基线只算本次解包清单 rels，不扫目录（残留文件不进基线）。 */
+        private void writeOrigHashes(File dir, java.util.List<String> rels)
+                throws Exception {
+            java.util.List<String> sorted = new ArrayList<String>(rels);
+            java.util.Collections.sort(sorted);
+            StringBuilder sb = new StringBuilder();
+            for (String rel : sorted) {
+                checkInterrupted();
+                File f = new File(dir, rel);
+                if (!f.isFile() || isSymlink(f)) continue;
+                sb.append(escapeHashRel(rel)).append('\t')
+                        .append(sha256(f)).append('\t')
+                        .append(f.length()).append('\n');
+            }
+            writeBytesAtomic(new File(dir, ".orig_hashes"),
+                    sb.toString().getBytes("UTF-8"));
         }
         private String escapeHashRel(String rel) {
             return rel.replace("\\", "\\\\").replace("\t", "\\t")
@@ -2136,7 +3060,9 @@ public class MainActivity extends Activity {
                     arr = new JSONArray();
                     for (String x : installed) arr.put(x);
                 }
-                File ws = new File(r);
+                // r 首行是工作区路径，force 时后续行是备份/恢复说明
+                File ws = new File(r.split("\n", 2)[0]);
+                recoverSplitBak(ws);
                 java.util.Set<String> usedNames = new java.util.HashSet<String>();
                 for (int i = 0; i < arr.length(); i++) {
                     String sp = arr.optString(i);
@@ -2144,22 +3070,19 @@ public class MainActivity extends Activity {
                     if (!usedNames.add(name)) name = name + "-" + i;
                     File dir = new File(ws, "_splits/" + name);
                     if (dir.exists() && !force) continue;
-                    if (force && dir.exists()) deleteRec(dir);
-                    dir.mkdirs();
-                    ZipFile zip = new ZipFile(sp);
-                    Enumeration<? extends ZipEntry> en = zip.entries();
-                    byte[] buf = new byte[65536];
-                    String canon = dir.getCanonicalPath();
-                    while (en.hasMoreElements()) {
+                    // 暂存解包整体替换：失败/取消不留半个 split，
+                    // 旧 split 在换入成功前保持完整
+                    File staging = new File(ws, "_splits/" + name
+                            + ".tmp-open-" + System.nanoTime());
+                    staging.mkdirs();
+                    try {
+                        extractZipTo(sp, staging);
                         checkInterrupted();
-                        ZipEntry e = en.nextElement();
-                        File out = new File(dir, e.getName());
-                        if (!out.getCanonicalPath().startsWith(canon + File.separator)) continue;
-                        if (e.isDirectory()) { out.mkdirs(); continue; }
-                        InputStream in = zip.getInputStream(e);
-                        try { extractEntry(in, out); } finally { in.close(); }
+                        Packer.swapDirPreserving(staging, dir, null);
+                        staging = null;
+                    } finally {
+                        if (staging != null) Packer.deleteTree(staging);
                     }
-                    zip.close();
                 }
                 return r;
             } catch (InterruptedException e) {
@@ -2167,6 +3090,41 @@ public class MainActivity extends Activity {
             } catch (Exception e) { return "ERROR: split 解包失败: " + e.getMessage(); }
         }
 
+
+        /** split 子目录崩溃 bak 恢复：dir 缺失时 bak 是唯一副本先恢复；
+         *  dir 已存在（换入完成）才清旧 bak；暂存残留可重建直接清。 */
+        private void recoverSplitBak(File ws) {
+            File splits = new File(ws, "_splits");
+            File[] kids = splits.listFiles();
+            if (kids == null) return;
+            java.util.Map<String, java.util.List<File>> baks =
+                    new java.util.HashMap<String, java.util.List<File>>();
+            for (File k : kids) {
+                String n = k.getName();
+                int i = n.indexOf(".replace-bak-");
+                if (i > 0) {
+                    String base = n.substring(0, i);
+                    java.util.List<File> l = baks.get(base);
+                    if (l == null) { l = new ArrayList<File>(); baks.put(base, l); }
+                    l.add(k);
+                } else if (n.contains(".tmp-open-")) {
+                    Packer.deleteTree(k);
+                }
+            }
+            for (java.util.Map.Entry<String, java.util.List<File>> e : baks.entrySet()) {
+                File dir = new File(splits, e.getKey());
+                java.util.List<File> l = e.getValue();
+                java.util.Collections.sort(l, new java.util.Comparator<File>() {
+                    public int compare(File a, File b) {
+                        return Long.compare(b.lastModified(), a.lastModified());
+                    }
+                });
+                if (!lexists(dir) && !l.isEmpty()) {
+                    if (l.get(0).renameTo(dir)) l.remove(0);
+                }
+                if (lexists(dir)) for (File bak : l) Packer.deleteTree(bak);
+            }
+        }
 
         @JavascriptInterface
         public String reopenMerge(String apkPath, String pkg) {
@@ -2194,6 +3152,8 @@ public class MainActivity extends Activity {
                 if (safePkg.isEmpty() || safePkg.contains(".."))
                     return "ERROR: 包名不合法";
                 File dir = new File(workspaceRoot(), safePkg);
+                // 合并前同样先恢复崩溃 bak，不往不完整主目录里合并
+                String recoverNote = recoverReplaceBak(safePkg, dir).trim();
                 java.util.Map<String, String> orig = origHashes(dir);
                 captureChecked(dir.getAbsolutePath());
                 tmp = new File(workspaceRoot(), safePkg + ".tmp-merge-"
@@ -2317,7 +3277,8 @@ public class MainActivity extends Activity {
                         + (userDeleted > 0 ? "，你删掉的文件未恢复 " + userDeleted + " 个" : "")
                         + (userCreatedKept > 0 ? "，你新建的同路径文件未覆盖 " + userCreatedKept + " 个" : "")
                         + (keptDeleted > 0 ? "，新版已删但你改过而保留 " + keptDeleted + " 个" : "")
-                        + (conflicts > 0 ? "，文件/目录互换等冲突保留 " + conflicts + " 个" : "");
+                        + (conflicts > 0 ? "，文件/目录互换等冲突保留 " + conflicts + " 个" : "")
+                        + (recoverNote.isEmpty() ? "" : "\n" + recoverNote);
             } catch (InterruptedException e) {
                 return started
                         ? "PARTIAL 已取消：已更新 " + updated + " 个文件，基线未更新，可重新合并（你的修改/删除仍会被识别）"
@@ -2488,6 +3449,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String writeFile(String path, String content) {
+            java.util.concurrent.locks.ReentrantLock lock = null;
+            try { lock = lockWsForPath(path); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，未落盘）";
+            }
+            try { return writeFileLocked(path, content); }
+            finally { if (lock != null) lock.unlock(); }
+        }
+        private String writeFileLocked(String path, String content) {
             try {
                 checkInterrupted();
                 File target = new File(path);
@@ -2510,6 +3481,10 @@ public class MainActivity extends Activity {
                 JSONArray arr = new JSONArray();
                 if (dirs != null) for (File d : dirs) {
                     if (!d.isDirectory()) continue;
+                    String dn = d.getName();
+                    if (dn.contains(".tmp-open-") || dn.contains(".tmp-merge-")
+                            || dn.contains(".replace-bak-")
+                            || dn.contains(".replace-tmp-")) continue;
                     JSONObject o = new JSONObject();
                     o.put("name", d.getName());
                     o.put("path", d.getAbsolutePath());
@@ -2567,25 +3542,10 @@ public class MainActivity extends Activity {
                     if (!mfOrApk.isFile()) return false;
                     data = java.nio.file.Files.readAllBytes(mfOrApk.toPath());
                 }
-                String[] markers = {"splitName", "isSplitRequired",
-                        "requiredSplitTypes", "splitTypes", "configForSplit"};
-                for (String marker : markers) {
-                    if (containsBytes(data, marker.getBytes("UTF-8"))
-                            || containsBytes(data, marker.getBytes("UTF-16LE")))
-                        return true;
-                }
-                return false;
+                // 结构化判定：只认 manifest 根元素 android 命名空间
+                // split 属性，不做字符串池子串匹配误判
+                return Axml.hasSplitAttrs(data);
             } catch (Exception e) { return false; }
-        }
-        private boolean containsBytes(byte[] hay, byte[] needle) {
-            if (needle.length == 0) return true;
-            outer:
-            for (int i = 0; i + needle.length <= hay.length; i++) {
-                for (int j = 0; j < needle.length; j++)
-                    if (hay[i + j] != needle[j]) continue outer;
-                return true;
-            }
-            return false;
         }
         /** 已安装应用的 split 路径（兜底来源），无/未装返回空数组。 */
         private String[] installedSplits(String pkg) {
@@ -2606,23 +3566,12 @@ public class MainActivity extends Activity {
                                     String ksPath, String ksPass,
                                     String alias, String keyPass,
                                     boolean toStorageOutput) {
-            String lockKey;
+            java.util.concurrent.locks.ReentrantLock lock;
             try {
-                lockKey = new File(wsPath == null ? "" : wsPath)
-                        .getCanonicalPath();
-            } catch (Exception e) { lockKey = String.valueOf(wsPath); }
-            java.util.concurrent.locks.ReentrantLock lock = packLocks.get(lockKey);
-            if (lock == null) {
-                java.util.concurrent.locks.ReentrantLock fresh =
-                        new java.util.concurrent.locks.ReentrantLock();
-                lock = packLocks.putIfAbsent(lockKey, fresh);
-                if (lock == null) lock = fresh;
-            }
-            try {
-                lock.lockInterruptibly();
+                lock = lockWs(wsPath);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return Verify.failed("打包已取消（等待同工作区打包锁时取消，未做修改）");
+                return Verify.failed("打包已取消（等待同工作区锁时取消，未做修改）");
             }
             try {
                 return packInternalLocked(wsPath, outputName, newName, newCode,
@@ -2663,11 +3612,17 @@ public class MainActivity extends Activity {
                     manifest = new File(ws, "AndroidManifest.xml");
                     manifestBackup = java.nio.file.Files.readAllBytes(manifest.toPath());
                     Axml.Info cur = Axml.parse(manifestBackup);
-                    if (newCode > 0 && cur.versionCode > 0
-                            && newCode < cur.versionCode)
-                        return Verify.failed("打包失败[版本号] versionCode 不能倒退：当前 "
-                                + cur.versionCode + "，传了 " + newCode
-                                + "，未做任何修改");
+                    // 按有效 versionCode（major<<32|minor）比，不只比 minor：
+                    // major 保留时新有效值 = major<<32|newCode
+                    long curEff = Axml.effectiveVersionCode(cur);
+                    long newEff = ((cur.versionCodeMajor < 0 ? 0L
+                            : (long) cur.versionCodeMajor) << 32)
+                            | (newCode & 0xffffffffL);
+                    if (newCode > 0 && curEff > 0 && newEff < curEff)
+                        return Verify.failed("打包失败[版本号] versionCode 不能倒退：当前有效 "
+                                + curEff + "（major=" + cur.versionCodeMajor
+                                + " minor=" + cur.versionCode + "），传了 "
+                                + newCode + "，未做任何修改");
                     Axml.Edit ed = new Axml.Edit();
                     if (!vn.isEmpty() && !vn.equals(cur.versionName)) ed.versionName = vn;
                     if (newCode > 0 && newCode != cur.versionCode)
@@ -2679,6 +3634,17 @@ public class MainActivity extends Activity {
                             manifestWarnings.append("\n警告: ").append(w);
                         writeBytesAtomic(manifest, er.data);
                         manifestPatched = true;
+                        // patch 落盘后复读与请求目标比对：写错/没写成
+                        // 直接失败（catch 恢复原 Manifest），不拿工作区
+                        // 现值当期望自证 verified
+                        java.util.List<String> vp = Verify
+                                .requestedVersionProblems(Axml.parse(
+                                        java.nio.file.Files.readAllBytes(
+                                                manifest.toPath())),
+                                        vn, newCode);
+                        if (!vp.isEmpty())
+                            throw new Exception("改版本号后复读与请求目标"
+                                    + "不一致: " + vp);
                         String pre2 = Packer.precheck(ws);
                         if (!"OK".equals(pre2))
                             throw new Exception("改版本号后预检失败: " + pre2);
@@ -2699,7 +3665,14 @@ public class MainActivity extends Activity {
                 signed = Packer.uniqueFile(outDir, name);
                 unsigned = Packer.uniqueUnsignedFile(outDir);
                 stage = "压缩";
-                Packer.zipWorkspace(ws, unsigned);
+                Packer.ZipResult zipResult =
+                        Packer.zipWorkspaceReport(ws, unsigned);
+                if (!zipResult.skippedSymlinks.isEmpty())
+                    manifestWarnings.append("\n警告: 符号链接未打入包: ")
+                            .append(zipResult.skippedSymlinks);
+                if (!zipResult.skippedExcluded.isEmpty())
+                    manifestWarnings.append("\n警告: 以下排除项未打入包: ")
+                            .append(zipResult.skippedExcluded);
                 checkInterrupted();
                 stage = "签名";
                 Packer.SignResult signResult;
@@ -2741,10 +3714,22 @@ public class MainActivity extends Activity {
                 java.util.List<String> problems = new ArrayList<String>();
                 java.util.List<String> unchecked = new ArrayList<String>();
                 if (splitLeft) unchecked.add("split 未合并，当前只是单 base 包");
+                if (!zipResult.skippedSymlinks.isEmpty())
+                    unchecked.add("符号链接未打入包: "
+                            + zipResult.skippedSymlinks);
+                // 非例行排除项（用户文件形态）未打入包：降 unverified
+                // 明示，不仍报 verified；例行元数据排除不降档
+                if (!zipResult.excludedDowngrade.isEmpty())
+                    unchecked.add("以下排除项未打入包，未验证其是否应入包: "
+                            + zipResult.excludedDowngrade);
                 try {
                     Axml.Info expected = Axml.parse(java.nio.file.Files
                             .readAllBytes(new File(ws,
                                     "AndroidManifest.xml").toPath()));
+                    // 期望版本号取请求目标（new_version_name/code），
+                    // 不取工作区 Manifest 现值：patch 写错时产物与
+                    // 请求不一致会被抓出降 failed，不假 verified
+                    Verify.applyRequestedVersion(expected, vn, newCode);
                     // 产物内 Manifest 复读（逻辑层，桌面同逻辑可测）
                     ZipFile zf = new ZipFile(signed);
                     try {
@@ -2771,9 +3756,10 @@ public class MainActivity extends Activity {
                             asSys.permissions.addAll(inApk.permissions);
                             for (Axml.Comp c : inApk.components)
                                 if (c.exported != null)
-                                    asSys.exported.put(Verify
-                                            .fullComponentName(inApk.pkg,
-                                                    c.name), c.exported);
+                                    asSys.exported.put(Verify.componentKey(
+                                            c.type, Verify.fullComponentName(
+                                                    inApk.pkg, c.name)),
+                                            c.exported);
                             java.util.List<String> mp = Verify
                                     .systemManifestProblems(asSys, expected,
                                             null);
@@ -2825,10 +3811,24 @@ public class MainActivity extends Activity {
                 String packStatus = Verify.packStatus(problems, unchecked);
                 checks.addAll(problems);
                 checks.addAll(unchecked);
-                if (Verify.FAILED.equals(packStatus))
+                if (Verify.FAILED.equals(packStatus)) {
+                    // 验证失败恢复工作区版本号，不把改过的版本留在工作区
+                    String restoreNote = "";
+                    if (manifestPatched && manifest != null
+                            && manifestBackup != null) {
+                        try {
+                            writeBytesAtomic(manifest, manifestBackup);
+                            restoreNote = "\n工作区 Manifest 已恢复原版本号";
+                        } catch (Exception re) {
+                            restoreNote = "\n警告：工作区 Manifest 恢复失败: "
+                                    + re.getMessage()
+                                    + "，当前可能是改过的版本号，请用快照回滚";
+                        }
+                    }
                     return Verify.result(packStatus,
                             "打包产物验证失败，不要安装（产物保留供排查）\n"
-                                    + packMsg, checks, warns);
+                                    + packMsg + restoreNote, checks, warns);
+                }
                 return Verify.result(packStatus, packMsg, checks, warns);
             } catch (Exception e) {
                 // 失败：恢复工作区 Manifest、删残产物；恢复/删除失败如实报告，
@@ -3103,6 +4103,30 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String fileOp(String op,String path,String arg){
+            // 源/目标可能属两个工作区：按根路径排序取锁防死锁
+            java.util.List<String> roots = new ArrayList<String>();
+            String r1 = wsRootForPath(path);
+            if (r1 != null) roots.add(r1);
+            if (("copy".equals(op) || "move".equals(op)) && arg != null) {
+                String r2 = wsRootForPath(arg);
+                if (r2 != null && !roots.contains(r2)) roots.add(r2);
+            }
+            java.util.Collections.sort(roots);
+            java.util.List<java.util.concurrent.locks.ReentrantLock> held =
+                    new ArrayList<java.util.concurrent.locks.ReentrantLock>();
+            try {
+                for (String r : roots) held.add(lockWs(r));
+            } catch (InterruptedException e) {
+                for (java.util.concurrent.locks.ReentrantLock l : held) l.unlock();
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，未做修改）";
+            }
+            try { return fileOpLocked(op, path, arg); }
+            finally {
+                for (int i = held.size() - 1; i >= 0; i--) held.get(i).unlock();
+            }
+        }
+        private String fileOpLocked(String op,String path,String arg){
             boolean mutating = false;
             try{
                 checkInterrupted();
@@ -3140,12 +4164,10 @@ public class MainActivity extends Activity {
                     if("move".equals(op))captureChecked(path);
                     if(dst.getParentFile()!=null)dst.getParentFile().mkdirs();
                     mutating=true;
-                    if("move".equals(op)&&!lexists(dst)&&f.renameTo(dst))
-                        return "OK 已移动到 "+dst.getAbsolutePath();
-                    copyRec(f,dst);
-                    if("move".equals(op)&&!deleteRecChecked(f))
-                        return "PARTIAL 已复制到 "+dst.getAbsolutePath()
-                                +"，但源删除失败（源仍在）: "+path;
+                    // 临时名复制成功才换入、旧目标备份回滚，不先删目标
+                    if("move".equals(op)) Packer.moveReplace(f,dst);
+                    else Packer.copyReplace(f,dst);
+                    if(!lexists(dst))return "ERROR: 操作后目标不存在: "+dst.getAbsolutePath();
                     return "OK 已"+("move".equals(op)?"移动":"复制")+"到 "+dst.getAbsolutePath();}
                 if("rename".equals(op)){
                     if(arg==null||arg.contains("/")||arg.contains("\\")
@@ -3159,13 +4181,10 @@ public class MainActivity extends Activity {
                     captureChecked(dst.getAbsolutePath());
                     captureChecked(path);
                     mutating=true;
-                    if(lexists(dst)&&!deleteRecChecked(dst))
-                        return "ERROR: 目标已存在且删除失败，未改名: "+arg;
-                    if(f.renameTo(dst))return "OK";
-                    copyRec(f,dst);
-                    if(!deleteRecChecked(f))
-                        return "PARTIAL 已复制为新名 "+arg+"，但源删除失败（源仍在）";
-                    return "OK";}
+                    // 不先删目标：临时名复制成功再备份换入，失败可恢复；
+                    // 仅改大小写走两段式，事后校验目标存在才报 OK
+                    Packer.moveReplace(f,dst);
+                    return lexists(dst)?"OK":"ERROR: 改名后目标不存在: "+dst.getAbsolutePath();}
                 return "ERROR: 未知操作";
             }catch(InterruptedException e){
                 return mutating
@@ -3303,11 +4322,47 @@ public class MainActivity extends Activity {
             writeBytesAtomic(f,t.getBytes("UTF-8"));
         }
 
+        // ---- LSPosed 模块合一：插件管理（配置存私有目录，Provider 只读导出）----
+        @JavascriptInterface
+        public String lsposedPluginList(){
+            try{ return PluginConfigProvider.readConfig(MainActivity.this); }
+            catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String lsposedPluginSave(String text){
+            try{
+                java.util.List<PluginConfig.Plugin> list=PluginConfig.parse(text);
+                // 空列表合法：删掉最后一个插件后保存为空配置（fail-closed，无探针生效）
+                for(PluginConfig.Plugin pl:list){
+                    if(!pl.target.isEmpty()&&!isValidPkg(pl.target))
+                        return "ERROR: 目标包名不合法: "+pl.target;
+                }
+                writeBytesAtomic(PluginConfigProvider.configFile(MainActivity.this),
+                        PluginConfig.serialize(list).getBytes("UTF-8"));
+                return "OK 已保存 "+list.size()+" 个插件。重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。";
+            }catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
+
 
         // ---- v2.6 新增桥方法 ----
 
         @JavascriptInterface
         public String runShellTimeout(String cmd, boolean root, int sec) {
+            // shell 可能改 active 工作区任意文件：与打包/编辑同一把锁，
+            // 执行期间打包等操作串行等待（可中断取消等待方）
+            Snapshot.Active a = activeSnap.current();
+            java.util.concurrent.locks.ReentrantLock lock = null;
+            if (!a.isEmpty()) {
+                try { lock = lockWs(a.ws); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return "ERROR: 已取消（等待同工作区锁时取消，命令未执行）";
+                }
+            }
+            try { return runShellTimeoutLocked(cmd, root, sec); }
+            finally { if (lock != null) lock.unlock(); }
+        }
+        private String runShellTimeoutLocked(String cmd, boolean root, int sec) {
             try {
                 if (cmd == null || cmd.trim().isEmpty()) return "ERROR: 命令为空";
                 checkInterrupted();
@@ -3316,9 +4371,11 @@ public class MainActivity extends Activity {
                 int s = Math.max(1, Math.min(3600, sec));
                 CmdResult r = root ? runSu(cmd, s * 1000L)
                         : runCmd(new String[]{"sh", "-c", cmd}, s * 1000L);
-                StringBuilder body = new StringBuilder(r.out);
+                StringBuilder body = new StringBuilder(
+                        sanitizeStopMarker(r.out));
                 if (!r.err.trim().isEmpty())
-                    body.append("\n[stderr]\n").append(r.err);
+                    body.append("\n[stderr]\n")
+                            .append(sanitizeStopMarker(r.err));
                 StringBuilder footer = new StringBuilder();
                 if (r.cancelled)
                     footer.append(r.killedConfirmed
@@ -3502,6 +4559,7 @@ public class MainActivity extends Activity {
                         apk.getAbsolutePath(), flags);
                 if (pi == null || pi.packageName == null) return null;
                 Verify.SystemManifest sys = new Verify.SystemManifest();
+                sys.sdkInt = android.os.Build.VERSION.SDK_INT;
                 sys.pkg = pi.packageName;
                 sys.versionName = pi.versionName;
                 sys.versionCode = android.os.Build.VERSION.SDK_INT >= 28
@@ -3516,18 +4574,24 @@ public class MainActivity extends Activity {
                 if (pi.requestedPermissions != null)
                     for (String p : pi.requestedPermissions)
                         sys.permissions.add(p);
+                // 键含组件类型：同名不同类型组件不互相覆盖（activity-alias
+                // 在 activities 里，Verify.componentKey 已归一）
                 if (pi.activities != null)
                     for (android.content.pm.ActivityInfo a : pi.activities)
-                        sys.exported.put(a.name, Boolean.valueOf(a.exported));
+                        sys.exported.put(Verify.componentKey("activity", a.name),
+                                Boolean.valueOf(a.exported));
                 if (pi.services != null)
                     for (android.content.pm.ServiceInfo s : pi.services)
-                        sys.exported.put(s.name, Boolean.valueOf(s.exported));
+                        sys.exported.put(Verify.componentKey("service", s.name),
+                                Boolean.valueOf(s.exported));
                 if (pi.receivers != null)
                     for (android.content.pm.ActivityInfo a : pi.receivers)
-                        sys.exported.put(a.name, Boolean.valueOf(a.exported));
+                        sys.exported.put(Verify.componentKey("receiver", a.name),
+                                Boolean.valueOf(a.exported));
                 if (pi.providers != null)
                     for (android.content.pm.ProviderInfo p : pi.providers)
-                        sys.exported.put(p.name, Boolean.valueOf(p.exported));
+                        sys.exported.put(Verify.componentKey("provider", p.name),
+                                Boolean.valueOf(p.exported));
                 return sys;
             } catch (Exception e) {
                 return null;
@@ -3608,6 +4672,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String manifestEdit(String ws, String json) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消（等待同工作区锁时取消，未修改）");
+            }
+            try { return manifestEditLocked(ws, json); }
+            finally { lock.unlock(); }
+        }
+        private String manifestEditLocked(String ws, String json) {
             try {
                 checkInterrupted();
                 // 严格类型校验：错类型明确报错未修改，绝不 optString/optBoolean
@@ -3815,6 +4889,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String arscReplace(String ws, String oldS, String newS) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消（等待同工作区锁时取消，未修改）");
+            }
+            try { return arscReplaceLocked(ws, oldS, newS); }
+            finally { lock.unlock(); }
+        }
+        private String arscReplaceLocked(String ws, String oldS, String newS) {
             try {
                 checkInterrupted();
                 File f = new File(ws, "resources.arsc");
@@ -3882,6 +4966,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String dexReplaceForce(String ws, String oldS, String newS) { return dexReplace(ws, oldS, newS, true); }
         public String dexReplace(String ws, String oldS, String newS, boolean force) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消（等待同工作区锁时取消，未修改）");
+            }
+            try { return dexReplaceLocked(ws, oldS, newS, force); }
+            finally { lock.unlock(); }
+        }
+        private String dexReplaceLocked(String ws, String oldS, String newS, boolean force) {
             java.util.List<String> written = new ArrayList<String>();
             try {
                 java.util.List<File> dexes = wsDexFiles(ws);
@@ -3893,6 +4987,8 @@ public class MainActivity extends Activity {
                 java.util.List<String> checks = new ArrayList<String>();
                 java.util.List<String> unmodifiedInvalid =
                         new ArrayList<String>();
+                java.util.List<String> dexWarnings =
+                        new ArrayList<String>();
                 int total = 0;
                 int substringTotal = 0;
                 for (File f : dexes) {
@@ -3902,6 +4998,8 @@ public class MainActivity extends Activity {
                     DexTools.ReplaceCheck rc =
                             DexTools.replaceCheck(data, oldS, newS, force);
                     substringTotal += rc.substringEntries;
+                    for (String w : rc.warnings)
+                        dexWarnings.add(f.getName() + ": " + w);
                     if (!rc.ok)
                         return Verify.failed("预检未通过，未写入任何 dex："
                                 + f.getName() + ": " + rc.error
@@ -3910,7 +5008,7 @@ public class MainActivity extends Activity {
                                         + "，先修复原 dex 再替换）" : ""));
                     int n = DexTools.replaceString(data, oldS, newS, force);
                     if (n > 0) {
-                        // 第4步：改 dex 后完整 validate。替换前已无效、
+                        // 第4步：改 dex 后 validate（结构/引用索引）。替换前已无效、
                         // 替换后仍无效同样不落盘报失败并提示原 dex 问题，
                         // 不再像旧版那样照常写入报 OK。
                         String verr = DexTools.validateError(data);
@@ -3919,7 +5017,7 @@ public class MainActivity extends Activity {
                             return Verify.failed(Verify.dexReplaceProblem(
                                     f.getName(), verrBefore, verr)
                                     + "，未写入任何 dex");
-                        checks.add(f.getName() + " 替换后完整 validate 通过"
+                        checks.add(f.getName() + " 替换后validate（结构/引用索引） 通过"
                                 + (verrBefore != null
                                     ? "（原 dex 无效：" + verrBefore
                                         + "，替换后已修复）" : ""));
@@ -3946,25 +5044,29 @@ public class MainActivity extends Activity {
                     writeBytesAtomic((File) w[0], (byte[]) w[1]);
                     written.add(((File) w[0]).getName());
                 }
-                // 落盘后复读每个已写 dex 再完整 validate 一遍
+                // 落盘后复读每个已写 dex 再validate（结构/引用索引） 一遍
                 for (Object[] w : pending) {
                     File df = (File) w[0];
                     String verr = DexTools.validateError(java.nio.file.Files
                             .readAllBytes(df.toPath()));
                     if (verr != null)
                         return Verify.failed(df.getName()
-                                + " 已落盘但复读完整 validate 失败：" + verr
+                                + " 已落盘但复读validate（结构/引用索引） 失败：" + verr
                                 + "，请用快照回滚", checks);
-                    checks.add(df.getName() + " 落盘复读完整 validate 通过");
+                    checks.add(df.getName() + " 落盘复读validate（结构/引用索引） 通过");
                 }
                 String msg = "dex 字符串已替换共 " + total
                         + " 处（按不同 string_data 偏移计），checksum/SHA-1 已修复\n" + sb;
                 if (!unmodifiedInvalid.isEmpty()) {
                     checks.addAll(unmodifiedInvalid);
-                    return Verify.partial(msg
+                    return Verify.result(Verify.PARTIAL, msg
                             + "（未命中的 dex 原已无效，工作区 dex 集未全部有效）",
-                            checks);
+                            checks, dexWarnings);
                 }
+                if (!dexWarnings.isEmpty())
+                    return Verify.result(Verify.UNVERIFIED, msg
+                            + "（含注解共用警告，注解语义未验证，见 warnings）",
+                            checks, dexWarnings);
                 return Verify.verified(msg, checks);
             } catch (InterruptedException e) {
                 return written.isEmpty()
@@ -4088,6 +5190,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String replaceIcon(String ws, String imagePath) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，未修改）";
+            }
+            try { return replaceIconLocked(ws, imagePath); }
+            finally { lock.unlock(); }
+        }
+        private String replaceIconLocked(String ws, String imagePath) {
             int done = 0;
             java.util.List<String> unhandled = new ArrayList<String>();
             java.util.List<String> iconNotes = new ArrayList<String>();
@@ -4238,10 +5350,7 @@ public class MainActivity extends Activity {
         }
         /** 文本中是否含包名完整 token（com.example 不匹配 com.example2）。 */
         private boolean containsPkgToken(String text, String pkg) {
-            if (text == null || pkg == null || pkg.isEmpty()) return false;
-            return java.util.regex.Pattern.compile(
-                    "(?<![A-Za-z0-9_.])" + java.util.regex.Pattern.quote(pkg)
-                            + "(?![A-Za-z0-9_.])").matcher(text).find();
+            return MainActivity.containsPkgToken(text, pkg);
         }
         // 存活判断扫所有行，取第一行纯数字 pid（警告行在前也不误判/漏判）
         private String parsePidFirstLine(String out) {
@@ -4282,43 +5391,37 @@ public class MainActivity extends Activity {
         private String crashSegment(String pkg) {
             return crashSegment(pkg, System.currentTimeMillis() - 600000L);
         }
-        // 只取 sinceMs 之后、且段内含目标包名的 FATAL 段，避免拿旧崩溃/别的应用崩溃冒充
+        /**
+         * 只取 sinceMs 之后、且段内含目标包名的 FATAL 段，避免拿旧崩溃/
+         * 别的应用崩溃冒充。返回崩溃段；可靠取得 logcat 且无新崩溃段
+         * 返回 ""；logcat 取不到/不可靠（无 root 只能看本应用、超时、
+         * 取消、空输出、异常）返回 null——没取到不当无崩溃，探活降
+         * partial，不报 verified。
+         */
         private String crashSegment(String pkg, long sinceMs) {
             try {
                 String cmd = "logcat -d -v epoch -t 4000";
                 CmdResult r;
+                boolean reliable = true;
                 try { r = runSu(cmd, 30000); }
                 catch (Exception e) {
+                    // 无 root 普通 logcat 只能看本应用日志，目标应用崩溃
+                    // 段可能根本不在里面：找到段可信，找不到不算无崩溃
                     r = runCmd(new String[]{"sh", "-c", cmd}, 30000);
+                    reliable = false;
                 }
-                if (r.cancelled) return "";
-                String[] lines = r.out.split("\n");
-                double sinceSec = sinceMs / 1000.0;
-                for (int i = lines.length - 1; i >= 0; i--) {
-                    if (!lines[i].contains("FATAL EXCEPTION")) continue;
-                    double ts = -1;
-                    java.util.regex.Matcher m = java.util.regex.Pattern
-                            .compile("^(\\d+\\.\\d+)\\s").matcher(lines[i]);
-                    if (m.find()) ts = Double.parseDouble(m.group(1));
-                    // 时间戳缺失或早于启动时刻：旧崩溃不冒充本次崩溃
-                    if (ts < 0 || ts < sinceSec) continue;
-                    int end = Math.min(lines.length, i + 80);
-                    for (int k = i + 1; k < end; k++) {
-                        if (lines[k].contains("FATAL EXCEPTION")) { end = k; break; }
-                    }
-                    // 包名精确匹配且只看段头几行（Process: 行），
-                    // 不拿段内后面别的应用/子串包名冒充
-                    boolean pkgMatch = pkg == null || pkg.isEmpty();
-                    for (int k = i; k < Math.min(end, i + 6) && !pkgMatch; k++)
-                        if (containsPkgToken(lines[k], pkg)) pkgMatch = true;
-                    if (!pkgMatch) continue;
-                    StringBuilder sb = new StringBuilder("\n--- 崩溃段（启动后）---\n");
-                    for (int k = i; k < end; k++)
-                        sb.append(lines[k]).append('\n');
-                    return sb.toString();
-                }
+                String seg = findCrashSegment(r.out, pkg, sinceMs);
+                if (seg != null) return seg;
+                // 输出截断（超上限只留头部）或 -t 4000 窗口满且最早
+                // 日志晚于启动时刻（崩溃段可能已被刷出窗口）：
+                // 没找到不当无崩溃，降 partial
+                if (!reliable || r.cancelled || r.timeout || r.exit != 0
+                        || r.truncated
+                        || !logcatWindowCovers(r.out, sinceMs, 4000)
+                        || r.out == null || r.out.trim().isEmpty())
+                    return null;
                 return "";
-            } catch (Exception e) { return ""; }
+            } catch (Exception e) { return null; }
         }
         private String installErrorExplain(String out) {
             java.util.regex.Matcher m = java.util.regex.Pattern
@@ -4382,9 +5485,12 @@ public class MainActivity extends Activity {
         public void keepAlive(boolean on) {
             try {
                 Intent i = new Intent(MainActivity.this, KeepAliveService.class);
-                KeepAliveService.wanted = on;
+                KeepAliveService running = KeepAliveService.setWanted(on);
                 if (on) startForegroundService(i);
-                else if (KeepAliveService.running != null) KeepAliveService.running.stopSelf();
+                else {
+                    if (running != null) running.stopSelf();
+                    stopService(i);
+                }
             } catch (Exception ignored) {}
         }
 
@@ -4552,7 +5658,8 @@ public class MainActivity extends Activity {
                     ? "启动探活：新进程存活 pid=" + pid + "，启动后无新崩溃段"
                     : "启动探活未确认存活（pidBefore=" + pidBefore
                             + "，pidAfter=" + pid + "，崩溃段"
-                            + (crash == null || crash.isEmpty() ? "无" : "有")
+                            + (crash == null ? "未知（logcat 取不到/不可靠）"
+                                : crash.isEmpty() ? "无" : "有")
                             + "）";
             return new String[]{status, msg, check};
         }
@@ -4617,11 +5724,22 @@ public class MainActivity extends Activity {
         }
 
 
-        /** Agent 运行中（active 快照有 owner）手工回滚/清理同工作区：拦截。 */
+        /**
+         * Agent 运行中（active 快照有 owner 令牌，格式不限）手工回滚/
+         * 清理同工作区：拦截。owner 为空是手工登记，不拦手工操作。
+         */
         private String agentActiveBlock(String ws, String action) {
             Snapshot.Active a = activeSnap.current();
-            if (!a.isEmpty() && a.owner.startsWith("r")
+            if (!a.isEmpty() && !a.owner.isEmpty()
                     && activeSnap.isActiveFor(ws))
+                return "ERROR: Agent 运行中，已拦截" + action
+                        + "（快照 " + a.id + " 正在捕获，先停止 Agent 并等确认结束再操作）";
+            return null;
+        }
+        /** Agent 运行中（任意工作区）手工改 active 登记：拦截，防绕过回滚设防。 */
+        private String agentActiveAnyBlock(String action) {
+            Snapshot.Active a = activeSnap.current();
+            if (!a.isEmpty() && !a.owner.isEmpty())
                 return "ERROR: Agent 运行中，已拦截" + action
                         + "（快照 " + a.id + " 正在捕获，先停止 Agent 并等确认结束再操作）";
             return null;
@@ -4631,6 +5749,12 @@ public class MainActivity extends Activity {
             return snapshotBegin(ws, label, "");
         }
         public String snapshotBegin(String ws, String label, String owner) {
+            // 手工建快照（无 owner）不得在 Agent 运行中抢 active 登记
+            if ((owner == null || owner.isEmpty())
+                    && agentActiveAnyBlock("手工建快照") != null)
+                return Verify.failed(agentActiveAnyBlock("手工建快照")
+                        .replaceFirst("^ERROR: ", "")
+                        + "；本次未建快照、无快照不可回滚");
             // 票据在 begin 开始时发：迟到完成的旧 begin 不覆盖新任务 active
             final long ticket = activeSnap.beginTicket();
             // 与解包同锁：解包未落盘完不快照，旧解包不得在快照后落盘污染
@@ -4647,7 +5771,8 @@ public class MainActivity extends Activity {
                     throw new Exception("快照创建返回空 id");
                 // 票据更旧的迟到 begin 不覆盖新任务 active（set 返回 false）
                 if (!activeSnap.set(ws, id, owner, ticket))
-                    return Verify.failed("快照创建失败: 已有更新的任务登记，本快照未生效");
+                    return Verify.failed("快照创建失败: 已有更新的任务登记，"
+                            + "本快照未生效（无快照不可回滚）");
                 // cleanLimits 接线：自动保留最近 10 个完好快照（损坏/active/
                 // .begin 不删）；本次快照与当前 active 都保护，迟到旧 begin
                 // 的清理不误删新任务 active。清理失败不影响快照已创建。
@@ -4665,7 +5790,9 @@ public class MainActivity extends Activity {
                 // 但不误清更新任务的 active
                 activeSnap.clearIfTicketNotNewer(ticket);
                 String m = e.getMessage();
-                return Verify.failed("快照创建失败: " + (m == null ? e.getClass().getSimpleName() : m));
+                return Verify.failed("快照创建失败: "
+                        + (m == null ? e.getClass().getSimpleName() : m)
+                        + "（无快照不可回滚）");
             } finally { lock.unlock(); }
         }
 
@@ -4778,6 +5905,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String mergeSplits(String ws) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，未合并）";
+            }
+            try { return mergeSplitsLocked(ws); }
+            finally { lock.unlock(); }
+        }
+        private String mergeSplitsLocked(String ws) {
             // counts: copied, libOverwritten, conflicts, identical
             int[] counts = new int[4];
             StringBuilder conflictList = new StringBuilder();
@@ -4820,6 +5957,11 @@ public class MainActivity extends Activity {
                 if (splitDirs.isEmpty())
                     return "ERROR: _splits 里没有 split 子目录，空转未合并（未写 .merged 标记）。"
                             + "合法途径：从应用列表或文件重新打开该应用让 split 重新解包到 _splits 后再合并。";
+                // split 与 base 包名/有效版本须一致，混装不同版本 split
+                // 合并出的包必坏，先校验不合并
+                String versionProblem = splitVersionProblem(ws, splitDirs);
+                if (versionProblem != null)
+                    return "ERROR: split 与 base 不匹配，未合并：" + versionProblem;
                 // 合并前整区捕获一次，冲突覆盖/新增都可回滚；失败不合并
                 captureChecked(new File(ws).getAbsolutePath());
                 java.util.Collections.sort(splitDirs);
@@ -4885,6 +6027,63 @@ public class MainActivity extends Activity {
                         : "ERROR: " + e.getMessage();
             }
         }
+        /** split Manifest 包名/有效 versionCode 与 base 比对，问题返回说明。 */
+        private String splitVersionProblem(String ws,
+                java.util.List<File> splitDirs) {
+            try {
+                File baseMf = new File(ws, "AndroidManifest.xml");
+                if (!baseMf.isFile()) return null;
+                Axml.Info base = Axml.parse(
+                        java.nio.file.Files.readAllBytes(baseMf.toPath()));
+                long baseEff = Axml.effectiveVersionCode(base);
+                for (File d : splitDirs) {
+                    File mf = new File(d, "AndroidManifest.xml");
+                    if (!mf.isFile()) continue;
+                    Axml.Info sp = Axml.parse(
+                            java.nio.file.Files.readAllBytes(mf.toPath()));
+                    if (base.pkg != null && sp.pkg != null
+                            && !base.pkg.equals(sp.pkg))
+                        return d.getName() + " 包名 " + sp.pkg
+                                + " 与 base " + base.pkg + " 不同";
+                    long spEff = Axml.effectiveVersionCode(sp);
+                    if (baseEff > 0 && spEff > 0 && baseEff != spEff)
+                        return d.getName() + " 有效 versionCode " + spEff
+                                + " 与 base " + baseEff + " 不同（混装版本）";
+                }
+            } catch (Exception e) {
+                return "split Manifest 解析失败: " + e.getMessage();
+            }
+            return null;
+        }
+
+        /**
+         * split 名是否声明 rel 的 ABI（如 split_config.arm64_v8a 对
+         * lib/arm64-v8a/）。精确边界匹配：子串命中不算（x86_64 含
+         * x86、armeabi_v7a 含 armeabi 都不是声明该 ABI），ABI 前须
+         * 是分隔符、后须是分隔符/结尾且不能是下划线续接。
+         */
+        private boolean splitMatchesAbi(String splitName, String rel) {
+            String[] parts = rel.split("/");
+            if (parts.length < 3 || !"lib".equals(parts[0])) return false;
+            String abi = parts[1].replace('-', '_')
+                    .toLowerCase(java.util.Locale.US);
+            String name = splitName.replace('-', '_')
+                    .toLowerCase(java.util.Locale.US);
+            int from = 0;
+            while (true) {
+                int i = name.indexOf(abi, from);
+                if (i < 0) return false;
+                boolean beforeOk = i == 0
+                        || !Character.isLetterOrDigit(name.charAt(i - 1));
+                int end = i + abi.length();
+                boolean afterOk = end == name.length()
+                        || (name.charAt(end) != '_'
+                            && !Character.isLetterOrDigit(name.charAt(end)));
+                if (beforeOk && afterOk) return true;
+                from = i + 1;
+            }
+        }
+
         private String finishMerge(String ws, File splits, int[] counts,
                                    StringBuilder conflictList,
                                    java.util.Map<String, String> libWinner,
@@ -4980,11 +6179,24 @@ public class MainActivity extends Activity {
                         && sha256(f).equals(sha256(dst))) {
                     counts[3]++; // 已相同（含重合并已合并文件），不算冲突
                 } else if (rel.startsWith("lib/") && rel.endsWith(".so")) {
+                    String prevWinner = libWinner.get(rel);
+                    if (prevWinner != null
+                            && !splitMatchesAbi(splitName, rel)) {
+                        // 已有 split 的 .so 且本 split 不声明该 ABI：
+                        // 不按名字母序后者覆盖，记冲突保留先到者
+                        counts[2]++;
+                        if (counts[2] <= 50)
+                            conflictList.append("  ").append(splitName)
+                                    .append(": ").append(rel)
+                                    .append("（与 ").append(prevWinner)
+                                    .append(" 的 .so 不同，未覆盖）\n");
+                        continue;
+                    }
                     copyRec(f, dst);
                     counts[0]++; counts[1]++;
                     libWinner.put(rel, splitName + "（覆盖 "
-                            + (libWinner.containsKey(rel)
-                                ? libWinner.get(rel) : "base") + "）");
+                            + (prevWinner != null ? prevWinner : "base")
+                            + "）");
                 } else {
                     counts[2]++;
                     if (counts[2] <= 50)
@@ -5266,6 +6478,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String renameProject(String path, String newName) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(path); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，未改名）";
+            }
+            try { return renameProjectLocked(path, newName); }
+            finally { lock.unlock(); }
+        }
+        private String renameProjectLocked(String path, String newName) {
             try {
                 String safe = newName.replaceAll("[^A-Za-z0-9_.-]", "_");
                 if (safe.isEmpty() || safe.contains("..")) return "ERROR: 名称不合法";
@@ -5281,6 +6503,16 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface
         public String deleteProject(String path) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(path); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，未删除）";
+            }
+            try { return deleteProjectLocked(path); }
+            finally { lock.unlock(); }
+        }
+        private String deleteProjectLocked(String path) {
             try {
                 File f = new File(path);
                 if (!f.getParentFile().equals(workspaceRoot()))
@@ -5344,17 +6576,23 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void httpPost(final String url, final String headersJson,
                              final String body, final String id) {
-            httpCancelled.remove(id);
-            activeHttpIds.add(id);
+            final Object token = httpGate.register(id);
+            if (token == null) {
+                jsCallback("window.__aiCallback && window.__aiCallback("
+                        + JSONObject.quote(id) + ",false,0,"
+                        + JSONObject.quote("重复的请求 id，已拒绝: " + id)
+                        + ",'{}')");
+                return;
+            }
             new Thread(new Runnable() {
                 public void run() {
                     boolean ok = false;
                     int status = 0;
                     String resp = "";
                     String respHeaders = "{}";
+                    HttpURLConnection c = null;
                     try {
-                        HttpURLConnection c = (HttpURLConnection)
-                                new URL(url).openConnection();
+                        c = (HttpURLConnection) new URL(url).openConnection();
                         httpConns.put(id, c);
                         c.setRequestMethod("POST");
                         c.setDoOutput(true);
@@ -5384,13 +6622,13 @@ public class MainActivity extends Activity {
                         InputStream in = ok ? c.getInputStream() : c.getErrorStream();
                         if (in != null) resp = readAll(in);
                     } catch (Exception e) {
-                        resp = Boolean.TRUE.equals(httpCancelled.get(id))
+                        ok = false;
+                        resp = httpGate.isCancelled(token)
                                 ? "已取消" : String.valueOf(e.getMessage());
                     } finally {
-                        httpConns.remove(id);
-                        httpCancelled.remove(id);
-                        activeHttpIds.remove(id);
+                        if (c != null) httpConns.remove(id, c);
                     }
+                    if (!httpGate.claimFinish(id, token)) return;
                     final String js = "window.__aiCallback && window.__aiCallback("
                             + JSONObject.quote(id) + "," + ok + "," + status + ","
                             + JSONObject.quote(resp) + ","

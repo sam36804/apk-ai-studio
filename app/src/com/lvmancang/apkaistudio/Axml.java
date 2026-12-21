@@ -89,6 +89,11 @@ public class Axml {
         public String label;
         public boolean labelIsRef;
         public List<String> permissions = new ArrayList<String>();
+        /** 权限 -> android:maxSdkVersion；-1=有无上限声明（系统在任何 SDK 都应
+         *  列出）；无此键=未声明该权限。仅有带上限声明时值为上限（多条取最大），
+         *  设备 SDK 高于上限时系统解析不列该权限，不算缺失。 */
+        public Map<String, Integer> permissionMaxSdk =
+                new HashMap<String, Integer>();
         public List<Comp> components = new ArrayList<Comp>();
         public String applicationClass;
         public boolean debuggable;
@@ -193,7 +198,20 @@ public class Axml {
                     }
                 } else if (isPermissionElem(elem)) {
                     String p = doc.attrString(c, "name", true);
-                    if (p != null && !info.permissions.contains(p)) info.permissions.add(p);
+                    if (p != null) {
+                        if (!info.permissions.contains(p))
+                            info.permissions.add(p);
+                        Integer maxSdk = doc.attrInt(c, "maxSdkVersion");
+                        Integer prev = info.permissionMaxSdk.get(p);
+                        if (maxSdk == null)
+                            info.permissionMaxSdk.put(p, Integer.valueOf(-1));
+                        else if (prev == null)
+                            info.permissionMaxSdk.put(p, maxSdk);
+                        else if (prev.intValue() >= 0)
+                            info.permissionMaxSdk.put(p, Integer.valueOf(
+                                    Math.max(prev.intValue(),
+                                            maxSdk.intValue())));
+                    }
                 } else if ("application".equals(elem)) {
                     int ai = doc.findAttr(c, "label", true);
                     if (ai >= 0) {
@@ -231,6 +249,11 @@ public class Axml {
                     f.comp = comp;
                 } else if ("intent-filter".equals(elem)) {
                     f.isIntentFilter = true;
+                    // owner 必须是直接父组件，嵌套在 meta-data 等里面的
+                    // intent-filter 不认作组件入口
+                    if (stack.isEmpty()
+                            || stack.get(stack.size() - 1).comp == null)
+                        f.owner = null;
                 } else if ("action".equals(elem) || "category".equals(elem)) {
                     Frame filter = nearestFilter(stack);
                     if (filter != null) {
@@ -248,7 +271,10 @@ public class Axml {
                         while (stack.size() > s) {
                             Frame f = stack.remove(stack.size() - 1);
                             if (f.isIntentFilter && f.hasMain && f.hasLauncher
-                                    && f.owner != null && info.entryActivity == null) {
+                                    && f.owner != null && info.entryActivity == null
+                                    && ("activity".equals(f.owner.type)
+                                        || "activity-alias".equals(f.owner.type))) {
+                                // service/receiver 带 MAIN/LAUNCHER 不是入口
                                 info.entryActivity = f.owner.name;
                             }
                         }
@@ -352,8 +378,15 @@ public class Axml {
         }
         for (String perm : addPerms) {
             String existing = ed.permissionDeclaration(perm);
-            if (existing != null) {
+            if (existing != null && existing.startsWith("uses-permission ")
+                    || "uses-permission".equals(existing)) {
                 ed.warnings.add("权限已存在，未重复添加: " + perm + "（" + existing + "）");
+            } else if (existing != null) {
+                // 只有 sdk-23/-m 变体声明：API<23 不生效，不算已声明，
+                // 补一条普通 uses-permission 并明示
+                ed.addPermission(perm);
+                ed.warnings.add("权限原只有 " + existing
+                        + " 变体声明，已补普通 uses-permission: " + perm);
             } else {
                 ed.addPermission(perm);
             }
@@ -427,15 +460,37 @@ public class Axml {
                 throw new IllegalArgumentException(field + " 含空权限名");
             }
             String t = p.trim();
-            for (int i = 0; i < t.length(); i++) {
-                char c = t.charAt(i);
-                if (!(Character.isLetterOrDigit(c) || c == '.' || c == '_' || c == '-')) {
-                    throw new IllegalArgumentException(field + " 权限名非法: " + p);
-                }
+            // 权限名须为点分标识符段（段以字母/_ 开头）：1..-x、.a、a.、
+            // a..b 这类过松名字 aapt/系统不认，添加了也是假成功
+            if (!t.matches("[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*")) {
+                throw new IllegalArgumentException(field + " 权限名非法: " + p);
             }
             if (!out.contains(t)) out.add(t);
         }
         return out;
+    }
+
+    /**
+     * Manifest 根元素是否声明 split 属性（splitName/isSplitRequired/
+     * requiredSplitTypes/splitTypes/configForSplit，android 命名空间）。
+     * 结构化判定，不做字符串池子串匹配（同名普通字符串不误判）。
+     */
+    public static boolean hasSplitAttrs(byte[] data) {
+        try {
+            Doc doc = Doc.parse(data);
+            String[] markers = {"splitName", "isSplitRequired",
+                    "requiredSplitTypes", "splitTypes", "configForSplit"};
+            for (Chunk c : doc.chunks) {
+                if (c.type != CHUNK_START_ELEMENT) continue;
+                if (!"manifest".equals(doc.elemName(c))) continue;
+                for (String m : markers)
+                    if (doc.findAttr(c, m, true) >= 0) return true;
+                return false;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 某权限是否已声明（三种 uses-permission 变体都算）。 */
@@ -814,11 +869,13 @@ public class Axml {
             int ai = findAttr(c, attrName, strings);
             if (ai < 0) return null;
             int off = attrOff(c, ai);
-            int raw = (int) u32(c.bytes, off + 8);
-            if (raw >= 0 && raw < strings.size()) return strings.get(raw);
             int dt = c.bytes[off + 15] & 0xff;
             int dv = (int) u32(c.bytes, off + 16);
             if (dt == TYPE_STRING && dv >= 0 && dv < strings.size()) return strings.get(dv);
+            if (dt == 0) {
+                int raw = (int) u32(c.bytes, off + 8);
+                if (raw >= 0 && raw < strings.size()) return strings.get(raw);
+            }
             return null;
         }
 
@@ -993,7 +1050,9 @@ public class Axml {
         }
 
         void addPermission(String perm) {
-            if (permissionDeclaration(perm) != null) return;
+            String decl = permissionDeclaration(perm);
+            if (decl != null && (decl.startsWith("uses-permission ")
+                    || "uses-permission".equals(decl))) return;
             int elemIdx = intern("uses-permission");
             int permIdx = intern(perm);
             int nameIdx = ensureAttrName("name", RES_NAME);
@@ -1340,6 +1399,53 @@ public class Axml {
                 System.arraycopy(data, xmlSize, doc.trailing, 0, doc.trailing.length);
             }
             if (doc.pool == null) throw new IllegalArgumentException("no string pool in axml");
+            // 结构校验：恰好一个顶层元素、嵌套配平；同元素重复属性
+            // （同 ns+同名）拒绝——只改第一处会留第二处旧值假成功
+            int depth = 0;
+            int roots = 0;
+            java.util.List<String> elemStack = new java.util.ArrayList<String>();
+            for (Chunk c : doc.chunks) {
+                if (c.type == CHUNK_START_ELEMENT) {
+                    if (depth == 0) roots++;
+                    depth++;
+                    elemStack.add(doc.elemName(c));
+                    if (c.bytes.length < 36)
+                        throw new IllegalArgumentException(
+                                "start element chunk too short");
+                    int count = u16(c.bytes, 28);
+                    java.util.Set<String> seen =
+                            new java.util.HashSet<String>();
+                    for (int i = 0; i < count; i++) {
+                        int aoff = attrOff(c, i);
+                        if (aoff + 20 > c.bytes.length) break;
+                        String key = (int) u32(c.bytes, aoff) + "/"
+                                + (int) u32(c.bytes, aoff + 4);
+                        if (!seen.add(key))
+                            throw new IllegalArgumentException(
+                                    "duplicate attribute in element "
+                                    + doc.elemName(c) + ": "
+                                    + doc.poolStr((int) u32(c.bytes, aoff + 4)));
+                    }
+                } else if (c.type == CHUNK_END_ELEMENT) {
+                    depth--;
+                    if (depth < 0)
+                        throw new IllegalArgumentException(
+                                "unbalanced end element " + doc.elemName(c));
+                    String open = elemStack.isEmpty() ? null
+                            : elemStack.remove(elemStack.size() - 1);
+                    if (open != null && !open.equals(doc.elemName(c)))
+                        throw new IllegalArgumentException(
+                                "mismatched element nesting: " + open
+                                + " vs " + doc.elemName(c));
+                }
+            }
+            if (roots != 1)
+                throw new IllegalArgumentException(
+                        "axml must have exactly one root element, found "
+                        + roots);
+            if (depth != 0)
+                throw new IllegalArgumentException(
+                        "unbalanced axml elements, depth=" + depth);
             // 校验 element chunk 基本结构
             for (Chunk c : doc.chunks) {
                 if (c.type == CHUNK_START_ELEMENT) {
@@ -1394,12 +1500,13 @@ public class Axml {
 
         String attrStringValue(Chunk c, int ai) {
             int off = attrOff(c, ai);
-            String raw = poolStr((int) u32(c.bytes, off + 8));
-            if (raw != null) return raw;
             int dt = c.bytes[off + 15] & 0xff;
             int dv = (int) u32(c.bytes, off + 16);
+            // typedValue 是系统实际读的值，rawValue 只是原文；
+            // raw 优先会让改坏 typed 的文件自证通过
             if (dt == TYPE_STRING) return poolStr(dv);
             if (dt == TYPE_REFERENCE) return "@" + hex8(dv);
+            if (dt == 0) return poolStr((int) u32(c.bytes, off + 8));
             return null;
         }
 
@@ -1413,14 +1520,7 @@ public class Axml {
             if (ai < 0) return null;
             int dt = attrDataType(c, ai);
             if (dt == TYPE_INT_DEC || dt == TYPE_INT_HEX) return attrData(c, ai);
-            String s = attrStringValue(c, ai);
-            if (s != null) {
-                try {
-                    return Integer.valueOf(s.trim());
-                } catch (NumberFormatException e) {
-                    return null;
-                }
-            }
+            // typed 不是整数时不拿 raw 字符串冒充（系统读 typed）
             return null;
         }
 
@@ -1431,9 +1531,6 @@ public class Axml {
             if (dt == TYPE_INT_BOOLEAN || dt == TYPE_INT_DEC || dt == TYPE_INT_HEX) {
                 return attrData(c, ai) != 0;
             }
-            String s = attrStringValue(c, ai);
-            if ("true".equals(s)) return Boolean.TRUE;
-            if ("false".equals(s)) return Boolean.FALSE;
             return null;
         }
     }

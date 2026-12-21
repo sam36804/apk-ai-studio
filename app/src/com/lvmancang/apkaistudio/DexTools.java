@@ -92,7 +92,10 @@ public class DexTools {
                 || "039".equals(v) || "040".equals(v) || "041".equals(v);
     }
 
-    /** 校验 magic/版本 / file_size / section 边界与重叠 / id 表排序 / Adler32 / SHA-1，全部通过返回 true（不抛异常）。 */
+    /** 校验 magic/版本 / file_size / section 边界与重叠 / id 表排序 /
+     *  引用索引完整性（type/proto/field/method/class_defs 的索引与偏移
+     *  越界）/ Adler32 / SHA-1，全部通过返回 true（不抛异常）。
+     *  含指令内引用索引，不含字节码语义，不称完整校验。 */
     public static boolean validate(byte[] data) {
         return validateError(data) == null;
     }
@@ -207,11 +210,615 @@ public class DexTools {
                     return "proto_ids not sorted at index " + i;
                 }
             }
+            String sdErr = validateStringData(data, dex, secs, names);
+            if (sdErr != null) return sdErr;
+            String mapErr = validateMap(data, dex);
+            if (mapErr != null) return mapErr;
+            String refErr = validateReferences(data, dex);
+            if (refErr != null) return refErr;
             dex.clearStringCache();
             return null;
         } catch (IllegalArgumentException e) {
             return e.getMessage();
         }
+    }
+
+
+    /**
+     * string_data 区间校验：每个 string_id 指向的 string_data_item
+     * （uleb128 长度+MUTF-8+终止符）不得互相重叠（共享同一偏移除外，
+     * 那是合法去重）、不得压 header/id section。重叠意味着改一串
+     * 会踩坏另一串，等长替换的假通过来源之一。
+     */
+    private static String validateStringData(byte[] data, Dex dex,
+            long[][] secs, String[] names) {
+        java.util.Map<Long, Long> byOff =
+                new java.util.TreeMap<Long, Long>();
+        for (int i = 0; i < dex.stringCount; i++) {
+            long off = u32(data, dex.stringIdsOff + i * 4);
+            if (off < 0x70 || off >= data.length)
+                return "string_data offset out of bounds at index " + i
+                        + ": " + off;
+            if (byOff.containsKey(Long.valueOf(off))) continue;
+            int[] cur = {(int) off};
+            int utf16Len;
+            try {
+                utf16Len = readUleb128(data, cur);
+                String str = decodeMutf8(data, cur[0]);
+                if (str.length() != utf16Len)
+                    return "string_data utf16 length mismatch at index " + i
+                            + ": declared " + utf16Len + " actual "
+                            + str.length();
+                // 终止符位置：重新扫描到 0
+                int end = cur[0];
+                while (end < data.length && data[end] != 0) end++;
+                if (end >= data.length)
+                    return "string_data not terminated at index " + i;
+                byOff.put(Long.valueOf(off), Long.valueOf(end + 1L));
+            } catch (IllegalArgumentException e) {
+                return "string_data invalid at index " + i + ": "
+                        + e.getMessage();
+            }
+        }
+        long prevOff = -1, prevEnd = -1;
+        for (java.util.Map.Entry<Long, Long> e : byOff.entrySet()) {
+            long off = e.getKey().longValue();
+            long end = e.getValue().longValue();
+            if (off < prevEnd)
+                return "string_data overlap: [" + prevOff + "," + prevEnd
+                        + ") vs [" + off + "," + end + ")";
+            for (int i = 0; i < 6; i++) {
+                long so = secs[i][0], ss = secs[i][1];
+                if (ss > 0 && off < so + ss && so < end)
+                    return "string_data overlaps " + names[i]
+                            + " section at offset " + off;
+            }
+            prevOff = off;
+            prevEnd = end;
+        }
+        return null;
+    }
+
+    /**
+     * map_list 校验：条目按 offset 递增、type 已知、size/offset 在文件内；
+     * call_site_ids 指向的 encoded_array 与 method_handles 条目索引合法。
+     */
+    private static String validateMap(byte[] data, Dex dex) {
+        if (dex.mapOff == 0) return null;
+        if (dex.mapOff + 4 > data.length) return "map_off out of bounds";
+        long mapSize = u32(data, (int) dex.mapOff);
+        if (mapSize > 0x10000) return "map size too large: " + mapSize;
+        if (dex.mapOff + 4 + mapSize * 12 > data.length)
+            return "map_list out of bounds";
+        long prevOff = -1;
+        for (long i = 0; i < mapSize; i++) {
+            long at = dex.mapOff + 4 + i * 12;
+            int type = u16(data, (int) at);
+            long size = u32(data, (int) at + 4);
+            long off = u32(data, (int) at + 8);
+            if (size > 0 && off < prevOff)
+                return "map_list not sorted by offset at entry " + i;
+            if (size > 0) prevOff = off;
+            if (size > 0 && type != 0x0000 && (off < 0x70 || off >= data.length))
+                return "map_list entry offset out of bounds: type=0x"
+                        + Integer.toHexString(type) + " off=" + off;
+            // 已知 type 的条目大小下限检查（固定大小条目）
+            int itemSize = mapItemSize(type);
+            if (itemSize > 0 && size > 0 && type != 0x0000
+                    && off + size * itemSize > data.length)
+                return "map_list section out of bounds: type=0x"
+                        + Integer.toHexString(type);
+        }
+        for (int i = 0; i < dex.callSiteCount; i++) {
+            long off = u32(data, dex.callSiteOff + i * 4);
+            String e = validateEncodedArray(data, dex, off);
+            if (e != null) return "call_site invalid at index " + i + ": " + e;
+        }
+        for (int i = 0; i < dex.methodHandleCount; i++) {
+            int at = dex.methodHandleOff + i * 8;
+            int kind = u16(data, at);
+            int idx = u16(data, at + 4);
+            if (kind > 8)
+                return "method_handle kind out of range at index " + i
+                        + ": " + kind;
+            // kind 0-3 field，4-8 method
+            if (kind <= 3 && idx >= dex.fieldCount)
+                return "method_handle field_idx out of bounds at index " + i;
+            if (kind >= 4 && idx >= dex.methodCount)
+                return "method_handle method_idx out of bounds at index " + i;
+        }
+        return null;
+    }
+
+    private static int mapItemSize(int type) {
+        switch (type) {
+            case 0x0000: return 0x70;   // header
+            case 0x0001: return 4;      // string_id
+            case 0x0002: return 4;      // type_id
+            case 0x0003: return 12;     // proto_id
+            case 0x0004: return 8;      // field_id
+            case 0x0005: return 8;      // method_id
+            case 0x0006: return 32;     // class_def
+            case 0x0007: return 4;      // call_site_id
+            case 0x0008: return 8;      // method_handle
+            default: return 0;          // data 区变长条目不按固定大小查
+        }
+    }
+
+    /**
+     * 引用完整性（力所能及范围）：proto/field/method/class_defs 里每个
+     * 索引都须落在对应 id 表内；annotations 目录/集合/条目、
+     * static_values encoded_array、code_item（insns/tries/handlers）
+     * 做全范围边界与索引检查。指令内引用（const-string/invoke 等的
+     * 索引）与字节码语义不在此范围——validate 通过只证明结构与
+     * id 引用不越界，不证明字节码语义有效。
+     */
+    private static String validateReferences(byte[] data, Dex dex) {
+        for (int i = 0; i < dex.protoCount; i++) {
+            int off = dex.protoIdsOff + i * 12;
+            long shorty = u32(data, off);
+            if (shorty >= dex.stringCount)
+                return "proto shorty_idx out of bounds at index " + i
+                        + ": " + shorty + " >= string_count " + dex.stringCount;
+            long ret = u32(data, off + 4);
+            if (ret >= dex.typeCount)
+                return "proto return_type_idx out of bounds at index " + i
+                        + ": " + ret + " >= type_count " + dex.typeCount;
+            int[] params = protoParams(data, off); // 越界抛 IllegalArgumentException
+            for (int t : params)
+                if (t >= dex.typeCount)
+                    return "proto parameter type_idx out of bounds at index "
+                            + i + ": " + t + " >= type_count " + dex.typeCount;
+        }
+        for (int i = 0; i < dex.fieldCount; i++) {
+            int off = dex.fieldIdsOff + i * 8;
+            int cls = u16(data, off), type = u16(data, off + 2);
+            long name = u32(data, off + 4);
+            if (cls >= dex.typeCount)
+                return "field class_idx out of bounds at index " + i
+                        + ": " + cls + " >= type_count " + dex.typeCount;
+            if (type >= dex.typeCount)
+                return "field type_idx out of bounds at index " + i
+                        + ": " + type + " >= type_count " + dex.typeCount;
+            if (name >= dex.stringCount)
+                return "field name_idx out of bounds at index " + i
+                        + ": " + name + " >= string_count " + dex.stringCount;
+        }
+        for (int i = 0; i < dex.methodCount; i++) {
+            int off = dex.methodIdsOff + i * 8;
+            int cls = u16(data, off), proto = u16(data, off + 2);
+            long name = u32(data, off + 4);
+            if (cls >= dex.typeCount)
+                return "method class_idx out of bounds at index " + i
+                        + ": " + cls + " >= type_count " + dex.typeCount;
+            if (proto >= dex.protoCount)
+                return "method proto_idx out of bounds at index " + i
+                        + ": " + proto + " >= proto_count " + dex.protoCount;
+            if (name >= dex.stringCount)
+                return "method name_idx out of bounds at index " + i
+                        + ": " + name + " >= string_count " + dex.stringCount;
+        }
+        // class_defs 实际产物不保证按 class_idx 排序（真实 dex 有乱序，
+        // ART 可装），只查重复定义不查排序，避免误杀
+        java.util.Set<Long> seenClassIdx = new java.util.HashSet<Long>();
+        for (int i = 0; i < dex.classCount; i++) {
+            int off = dex.classDefsOff + i * 32;
+            long cls = u32(data, off);
+            if (cls >= dex.typeCount)
+                return "class_def class_idx out of bounds at index " + i
+                        + ": " + cls + " >= type_count " + dex.typeCount;
+            if (!seenClassIdx.add(Long.valueOf(cls)))
+                return "duplicate class_def class_idx at index " + i
+                        + ": " + cls;
+            long sup = u32(data, off + 8);
+            if (sup != 0xffffffffL && sup >= dex.typeCount)
+                return "class_def superclass_idx out of bounds at index " + i
+                        + ": " + sup + " >= type_count " + dex.typeCount;
+            long ifaces = u32(data, off + 12);
+            if (ifaces != 0) {
+                if (ifaces + 4 > data.length)
+                    return "class_def interfaces_off out of bounds at index "
+                            + i + ": " + ifaces;
+                long n = u32(data, (int) ifaces);
+                if (n > 0x10000 || ifaces + 4 + n * 2 > data.length)
+                    return "class_def interfaces list out of bounds at index "
+                            + i;
+                for (int k = 0; k < n; k++) {
+                    int t = u16(data, (int) ifaces + 4 + k * 2);
+                    if (t >= dex.typeCount)
+                        return "class_def interface type_idx out of bounds"
+                                + " at index " + i + ": " + t
+                                + " >= type_count " + dex.typeCount;
+                }
+            }
+            long src = u32(data, off + 16);
+            if (src != 0xffffffffL && src >= dex.stringCount)
+                return "class_def source_file_idx out of bounds at index "
+                        + i + ": " + src + " >= string_count "
+                        + dex.stringCount;
+            long ann = u32(data, off + 20);
+            if (ann != 0) {
+                String annErr = validateAnnotationsDirectory(data, dex, ann);
+                if (annErr != null)
+                    return "class_def annotations invalid at index "
+                            + i + ": " + annErr;
+            }
+            long classData = u32(data, off + 24);
+            if (classData != 0) {
+                // readClassData 查 field/method 索引与 code_off 边界，
+                // 越界抛 IllegalArgumentException 由 validateSections 转原因
+                if (classData >= data.length)
+                    return "class_def class_data_off out of bounds at index "
+                            + i + ": " + classData;
+                ClassData cd = dex.readClassData((int) classData);
+                for (int codeOff : cd.codeOffs) {
+                    if (codeOff == 0) continue;
+                    String codeErr = validateCodeItem(data, dex, codeOff);
+                    if (codeErr != null)
+                        return "code_item invalid at class index "
+                                + i + ": " + codeErr;
+                }
+            }
+            long staticValues = u32(data, off + 28);
+            if (staticValues != 0) {
+                String svErr = validateEncodedArray(data, dex, staticValues);
+                if (svErr != null)
+                    return "class_def static_values invalid at index "
+                            + i + ": " + svErr;
+            }
+        }
+        return null;
+    }
+
+
+    /** annotations_directory_item 全查：目录头、field/method/parameter
+     *  条目范围与索引、每个 annotation_set 及其条目。返回错误原因或 null。 */
+    private static String validateAnnotationsDirectory(byte[] data, Dex dex,
+            long off) {
+        if (off + 16 > data.length)
+            return "annotations_directory out of bounds: " + off;
+        long classAnn = u32(data, (int) off);
+        long fieldsSize = u32(data, (int) off + 4);
+        long methodsSize = u32(data, (int) off + 8);
+        long paramsSize = u32(data, (int) off + 12);
+        if (fieldsSize > 0x10000 || methodsSize > 0x10000
+                || paramsSize > 0x10000)
+            return "annotations_directory counts too large";
+        long entriesEnd = off + 16 + (fieldsSize + methodsSize
+                + paramsSize) * 8;
+        if (entriesEnd > data.length)
+            return "annotations_directory entries out of bounds";
+        if (classAnn != 0) {
+            String e = validateAnnotationSet(data, dex, classAnn);
+            if (e != null) return "class annotations: " + e;
+        }
+        long cur = off + 16;
+        for (long k = 0; k < fieldsSize; k++, cur += 8) {
+            long idx = u32(data, (int) cur);
+            if (idx >= dex.fieldCount)
+                return "field annotation field_idx out of bounds: " + idx;
+            String e = validateAnnotationSet(data, dex,
+                    u32(data, (int) cur + 4));
+            if (e != null) return "field annotations: " + e;
+        }
+        for (long k = 0; k < methodsSize; k++, cur += 8) {
+            long idx = u32(data, (int) cur);
+            if (idx >= dex.methodCount)
+                return "method annotation method_idx out of bounds: " + idx;
+            String e = validateAnnotationSet(data, dex,
+                    u32(data, (int) cur + 4));
+            if (e != null) return "method annotations: " + e;
+        }
+        for (long k = 0; k < paramsSize; k++, cur += 8) {
+            long idx = u32(data, (int) cur);
+            if (idx >= dex.methodCount)
+                return "parameter annotation method_idx out of bounds: " + idx;
+            long refList = u32(data, (int) cur + 4);
+            if (refList == 0) continue;
+            if (refList + 4 > data.length)
+                return "annotation_set_ref_list out of bounds";
+            long n = u32(data, (int) refList);
+            if (n > 0x10000 || refList + 4 + n * 4 > data.length)
+                return "annotation_set_ref_list entries out of bounds";
+            for (long j = 0; j < n; j++) {
+                long setOff = u32(data, (int) refList + 4 + (int) j * 4);
+                if (setOff == 0) continue;
+                String e = validateAnnotationSet(data, dex, setOff);
+                if (e != null) return "parameter annotations: " + e;
+            }
+        }
+        return null;
+    }
+
+    private static String validateAnnotationSet(byte[] data, Dex dex,
+            long off) {
+        if (off == 0) return "annotation_set offset is 0";
+        if (off + 4 > data.length) return "annotation_set out of bounds";
+        long n = u32(data, (int) off);
+        if (n > 0x10000 || off + 4 + n * 4 > data.length)
+            return "annotation_set entries out of bounds";
+        for (long k = 0; k < n; k++) {
+            long itemOff = u32(data, (int) off + 4 + (int) k * 4);
+            if (itemOff + 1 > data.length)
+                return "annotation_item out of bounds";
+            int visibility = data[(int) itemOff] & 0xff;
+            if (visibility > 2)
+                return "annotation visibility out of range: " + visibility;
+            int[] cur = {(int) itemOff + 1}; // visibility 字节
+            String e = validateEncodedAnnotation(data, dex, cur, 0);
+            if (e != null) return e;
+        }
+        return null;
+    }
+
+    private static String validateEncodedAnnotation(byte[] data, Dex dex,
+            int[] cur, int depth) {
+        if (depth > 16) return "encoded_annotation nesting too deep";
+        try {
+            int typeIdx = readUleb128(data, cur);
+            if (typeIdx >= dex.typeCount)
+                return "annotation type_idx out of bounds: " + typeIdx;
+            int size = readUleb128(data, cur);
+            if (size > 0x10000) return "annotation element count too large";
+            for (int k = 0; k < size; k++) {
+                int nameIdx = readUleb128(data, cur);
+                if (nameIdx >= dex.stringCount)
+                    return "annotation element name_idx out of bounds: "
+                            + nameIdx;
+                String e = validateEncodedValue(data, dex, cur, depth + 1);
+                if (e != null) return e;
+            }
+            return null;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    private static String validateEncodedArray(byte[] data, Dex dex,
+            long off) {
+        if (off <= 0 || off >= data.length)
+            return "encoded_array offset out of bounds: " + off;
+        int[] cur = {(int) off};
+        try {
+            int size = readUleb128(data, cur);
+            if (size > 0x100000) return "encoded_array size too large";
+            for (int k = 0; k < size; k++) {
+                String e = validateEncodedValue(data, dex, cur, 0);
+                if (e != null) return e;
+            }
+            return null;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    /** encoded_value 边界与索引检查（不验语义）。 */
+    private static String validateEncodedValue(byte[] data, Dex dex,
+            int[] cur, int depth) {
+        if (depth > 16) return "encoded_value nesting too deep";
+        if (cur[0] >= data.length) return "encoded_value out of bounds";
+        int header = data[cur[0]++] & 0xff;
+        int type = header & 0x1f;
+        int arg = header >>> 5;
+        // value_arg 须在该类型合法范围（size-1 上限）：超限 ART 拒绝，
+        // 只按 arg+1 跳字节会把畸形注解判通过
+        int maxArg;
+        switch (type) {
+            case 0x00: maxArg = 0; break;                    // byte
+            case 0x02: case 0x03: maxArg = 1; break;         // short/char
+            case 0x04: case 0x10: maxArg = 3; break;         // int/float
+            case 0x06: case 0x11: maxArg = 7; break;         // long/double
+            case 0x15: case 0x17: case 0x18: case 0x19:
+            case 0x1a: case 0x1b: maxArg = 3; break;         // 索引类
+            case 0x16: maxArg = 1; break;                    // method handle
+            case 0x1c: case 0x1d: case 0x1e: maxArg = 0; break;
+            case 0x1f: maxArg = 1; break;                    // boolean
+            default: maxArg = -1; break;
+        }
+        if (maxArg >= 0 && arg > maxArg)
+            return "encoded_value arg out of range: type=0x"
+                    + Integer.toHexString(type) + " arg=" + arg;
+        try {
+            switch (type) {
+                case 0x00: // byte
+                    return skipEncodedBytes(data, cur, 1);
+                case 0x02: case 0x03: case 0x04: case 0x06:
+                case 0x10: case 0x11: // short/char/int/long/float/double
+                    return skipEncodedBytes(data, cur, arg + 1);
+                case 0x15: // method type -> proto idx
+                    return checkEncodedIndex(data, cur, arg,
+                            dex.protoCount, "method_type proto_idx");
+                case 0x16: // method handle（索引查 map 表，见 validateMap）
+                    return checkEncodedIndex(data, cur, arg,
+                            dex.methodHandleCount, "method_handle_idx");
+                case 0x17:
+                    return checkEncodedIndex(data, cur, arg,
+                            dex.stringCount, "string_idx");
+                case 0x18:
+                    return checkEncodedIndex(data, cur, arg,
+                            dex.typeCount, "type_idx");
+                case 0x19: case 0x1b:
+                    return checkEncodedIndex(data, cur, arg,
+                            dex.fieldCount, "field_idx");
+                case 0x1a:
+                    return checkEncodedIndex(data, cur, arg,
+                            dex.methodCount, "method_idx");
+                case 0x1c: { // array
+                    int size = readUleb128(data, cur);
+                    if (size > 0x100000) return "encoded_array size too large";
+                    for (int k = 0; k < size; k++) {
+                        String e = validateEncodedValue(data, dex, cur,
+                                depth + 1);
+                        if (e != null) return e;
+                    }
+                    return null;
+                }
+                case 0x1d: // annotation
+                    return validateEncodedAnnotation(data, dex, cur, depth);
+                case 0x1e: // null
+                    return arg == 0 ? null : "VALUE_NULL with nonzero arg";
+                case 0x1f: // boolean
+                    return arg <= 1 ? null : "VALUE_BOOLEAN arg out of range";
+                default:
+                    return "unknown encoded_value type 0x"
+                            + Integer.toHexString(type);
+            }
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    private static String skipEncodedBytes(byte[] data, int[] cur, int n) {
+        if (cur[0] + n > data.length) return "encoded_value bytes out of bounds";
+        cur[0] += n;
+        return null;
+    }
+
+    private static String checkEncodedIndex(byte[] data, int[] cur, int arg,
+            int count, String what) {
+        int n = arg + 1;
+        if (cur[0] + n > data.length) return "encoded_value bytes out of bounds";
+        long idx = 0;
+        for (int i = 0; i < n; i++)
+            idx |= (long) (data[cur[0] + i] & 0xff) << (8 * i);
+        cur[0] += n;
+        if (idx >= count)
+            return "encoded_value " + what + " out of bounds: " + idx
+                    + " >= " + count;
+        return null;
+    }
+
+    /** code_item 全范围：头/insns/tries/handlers/debug 偏移。 */
+    private static String validateCodeItem(byte[] data, Dex dex, int off) {
+        if (off + 16 > data.length) return "code_item header out of bounds";
+        int triesSize = u16(data, off + 6);
+        long debugOff = u32(data, off + 8);
+        long insnsSize = u32(data, off + 12);
+        long insnsOff = (long) off + 16;
+        long insnsEnd = insnsOff + insnsSize * 2;
+        if (insnsEnd > data.length)
+            return "code_item insns out of bounds: size=" + insnsSize;
+        if (debugOff != 0 && debugOff >= data.length)
+            return "code_item debug_info_off out of bounds: " + debugOff;
+        String insnErr = validateInsns(data, dex, (int) insnsOff, insnsSize);
+        if (insnErr != null) return insnErr;
+        if (triesSize == 0) return null;
+        long triesOff = insnsEnd + ((insnsSize % 2 != 0) ? 2 : 0);
+        long handlersOff = triesOff + (long) triesSize * 8;
+        if (handlersOff > data.length)
+            return "code_item try_items out of bounds";
+        int[] cur = {(int) handlersOff};
+        try {
+            int handlerCount = readUleb128(data, cur);
+            if (handlerCount > 0x10000)
+                return "encoded_catch_handler count too large";
+            java.util.Set<Integer> handlerStarts =
+                    new java.util.HashSet<Integer>();
+            for (int h = 0; h < handlerCount; h++) {
+                handlerStarts.add(Integer.valueOf(
+                        (int) (cur[0] - handlersOff)));
+                int size = readSleb128(data, cur);
+                // Math.abs(Integer.MIN_VALUE) 仍为负数会跳过全部 pair 检查
+                long pairsL = size < 0 ? -(long) size : size;
+                if (pairsL > 0x10000)
+                    return "encoded_catch_handler pairs too large";
+                int pairs = (int) pairsL;
+                for (int k = 0; k < pairs; k++) {
+                    int typeIdx = readUleb128(data, cur);
+                    if (typeIdx >= dex.typeCount)
+                        return "catch handler type_idx out of bounds: "
+                                + typeIdx;
+                    int addr = readUleb128(data, cur);
+                    if (addr >= insnsSize)
+                        return "catch handler addr out of bounds: " + addr;
+                }
+                if (size <= 0) {
+                    int catchAll = readUleb128(data, cur);
+                    if (catchAll >= insnsSize)
+                        return "catch_all addr out of bounds: " + catchAll;
+                }
+            }
+            for (int k = 0; k < triesSize; k++) {
+                long tryOff = triesOff + (long) k * 8;
+                long startAddr = u32(data, (int) tryOff);
+                int insnCount = u16(data, (int) tryOff + 4);
+                int handlerOff = u16(data, (int) tryOff + 6);
+                if (startAddr >= insnsSize
+                        || startAddr + insnCount > insnsSize)
+                    return "try_item range out of bounds at " + k;
+                if (!handlerStarts.contains(Integer.valueOf(handlerOff)))
+                    return "try_item handler_off not a handler start at "
+                            + k + ": " + handlerOff;
+            }
+            return null;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    /** 指令流解码 + 指令内引用索引校验（string/type/field/method/proto/
+     *  call_site/method_handle）。未知/截断指令报失败，不假绿。 */
+    private static String validateInsns(byte[] d, Dex dex, int insnsOff, long insnsSizeL) {
+        if (insnsSizeL > Integer.MAX_VALUE) return "insns too large";
+        int insnsSize = (int) insnsSizeL;
+        int pc = 0;
+        while (pc < insnsSize) {
+            int unit = u16(d, insnsOff + pc * 2);
+            int op = unit & 0xff;
+            if (unit == 0x0100 || unit == 0x0200 || unit == 0x0300) {
+                int w = payloadWidth(d, insnsOff, insnsSize, pc, unit);
+                if (w <= 0 || pc + w > insnsSize) return "payload out of bounds at pc=" + pc;
+                pc += w; continue;
+            }
+            int w = OPCODE_WIDTH[op];
+            if (w <= 0 || pc + w > insnsSize)
+                return "insn truncated at pc=" + pc + " op=0x" + Integer.toHexString(op);
+            int idx = w >= 2 ? u16(d, insnsOff + (pc + 1) * 2) : -1;
+            String kind = null; int limit = -1; long ref = idx;
+            if (op == 0x1a) { kind = "string"; limit = dex.stringCount; }
+            else if (op == 0x1b) { kind = "string"; limit = dex.stringCount;
+                ref = idx | ((long) u16(d, insnsOff + (pc + 2) * 2) << 16); }
+            else if (op == 0x1c || op == 0x1f || op == 0x20 || op == 0x22
+                    || op == 0x23 || op == 0x24 || op == 0x25) {
+                kind = "type"; limit = dex.typeCount; }
+            else if (op >= 0x52 && op <= 0x6d) { kind = "field"; limit = dex.fieldCount; }
+            else if ((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78)
+                    || op == 0xfa || op == 0xfb) { kind = "method"; limit = dex.methodCount; }
+            else if (op == 0xfc || op == 0xfd) { kind = "call_site"; limit = dex.callSiteCount; }
+            else if (op == 0xfe) { kind = "method_handle"; limit = dex.methodHandleCount; }
+            else if (op == 0xff) { kind = "proto"; limit = dex.protoCount; }
+            if (kind != null && ref >= limit)
+                return "insn " + kind + "_idx out of bounds at pc=" + pc
+                        + ": " + ref + " >= " + limit;
+            if (op == 0xfa || op == 0xfb) {
+                int proto = u16(d, insnsOff + (pc + 3) * 2);
+                if (proto >= dex.protoCount)
+                    return "insn proto_idx out of bounds at pc=" + pc + ": " + proto;
+            }
+            pc += w;
+        }
+        return null;
+    }
+
+    private static int readSleb128(byte[] data, int[] cur) {
+        long result = 0;
+        int shift = 0;
+        for (int n = 0; n < 5; n++) {
+            if (cur[0] >= data.length)
+                throw new IllegalArgumentException("sleb128 out of bounds");
+            int b = data[cur[0]++] & 0xff;
+            result |= (long) (b & 0x7f) << shift;
+            shift += 7;
+            if ((b & 0x80) == 0) {
+                if (shift < 64 && (b & 0x40) != 0)
+                    result |= -(1L << shift);
+                if (result > Integer.MAX_VALUE
+                        || result < Integer.MIN_VALUE)
+                    throw new IllegalArgumentException("sleb128 too large");
+                return (int) result;
+            }
+        }
+        throw new IllegalArgumentException("sleb128 too long");
     }
 
     private static int compareField(byte[] d, Dex dex, int a, int b) {
@@ -556,6 +1163,11 @@ public class DexTools {
          * 与 arsc 的 substringEntries 同口径。
          */
         public int substringEntries;
+        /**
+         * 非致命警告（如该串与注解字符串值共用、替换会连带改注解值）。
+         * ok=true 时也可能非空，调用方应明示并考虑降档，不冒充无副作用。
+         */
+        public List<String> warnings = new ArrayList<String>();
     }
 
     /**
@@ -571,20 +1183,27 @@ public class DexTools {
         for (int i = 0; i < dex.stringCount; i++) {
             if (exactString.equals(dex.string(i))) target.add(i);
         }
-        List<String> out = identifierUses(dex, target);
+        List<String> out = identifierUses(dex, target, new boolean[5]);
         dex.clearStringCache();
         return out;
     }
 
     private static final int MAX_IDENTIFIER_USES_LISTED = 100;
 
-    private static List<String> identifierUses(Dex dex, Set<Integer> target) {
+    /**
+     * flags 输出（长度&gt;=5）：[0]=注解元素名 [1]=注解字符串值
+     * [2]=source_file [3]=call-site 方法名 [4]=type/method/field/proto
+     * 硬标识符引用。调用方据此区分「注解独占引用」与共用引用。
+     */
+    private static List<String> identifierUses(Dex dex, Set<Integer> target,
+                                               boolean[] flags) {
         List<String> out = new ArrayList<String>();
         if (target.isEmpty()) return out;
         byte[] data = dex.data;
         int total = 0;
         for (int i = 0; i < dex.typeCount; i++) {
             if (target.contains((int) u32(data, dex.typeIdsOff + i * 4))) {
+                flags[4] = true;
                 total++;
                 if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
                     out.add("type descriptor " + safeType(dex, i) + " (type_ids[" + i + "])");
@@ -593,6 +1212,7 @@ public class DexTools {
         }
         for (int i = 0; i < dex.methodCount; i++) {
             if (target.contains((int) u32(data, dex.methodIdsOff + i * 8 + 4))) {
+                flags[4] = true;
                 total++;
                 if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
                     out.add("method " + safeMethod(dex, i) + " (method_ids[" + i + "])");
@@ -601,6 +1221,7 @@ public class DexTools {
         }
         for (int i = 0; i < dex.fieldCount; i++) {
             if (target.contains((int) u32(data, dex.fieldIdsOff + i * 8 + 4))) {
+                flags[4] = true;
                 total++;
                 if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
                     out.add("field " + safeField(dex, i) + " (field_ids[" + i + "])");
@@ -609,6 +1230,7 @@ public class DexTools {
         }
         for (int i = 0; i < dex.protoCount; i++) {
             if (target.contains((int) u32(data, dex.protoIdsOff + i * 12))) {
+                flags[4] = true;
                 total++;
                 if (out.size() < MAX_IDENTIFIER_USES_LISTED) {
                     out.add("proto shorty \"" + safeString(dex,
@@ -617,11 +1239,280 @@ public class DexTools {
                 }
             }
         }
+        // 注解元素名 / 注解字符串值（如 Signature）/ source_file /
+        // call-site 方法名也是标识符引用，漏检会把改名当纯常量替换
+        for (String u : extraIdentifierUses(dex, target, flags)) {
+            total++;
+            if (out.size() < MAX_IDENTIFIER_USES_LISTED) out.add(u);
+        }
         if (total > out.size()) {
             out.add("... and " + (total - out.size()) + " more identifier uses (total "
                     + total + ")");
         }
         return out;
+    }
+
+    /** extra 引用列表上限：超出只记一条截断说明，防畸形 dex OOM。 */
+    private static final int MAX_EXTRA_USES_LISTED = 200;
+    /** extra 扫描步数预算（注解元素/值/call-site 值计数）。 */
+    private static final int MAX_EXTRA_SCAN_STEPS = 1000000;
+
+    private static void addExtraUse(List<String> out, String msg) {
+        if (out.size() < MAX_EXTRA_USES_LISTED) out.add(msg);
+        else if (out.size() == MAX_EXTRA_USES_LISTED)
+            out.add("... more extra identifier uses (truncated)");
+    }
+
+    /**
+     * 额外标识符引用扫描。flags: [0]=注解元素名 [1]=注解字符串值
+     * （Signature 等）[2]=source_file [3]=call-site 方法名。
+     * 逐类/逐 call-site 局部容错：单个畸形结构只跳过它本身，
+     * 不整段中止漏掉后续引用；结果列表与扫描步数都有上限，
+     * 畸形 dex 不会把内存/时间打爆（validate 另行报畸形）。
+     */
+    private static List<String> extraIdentifierUses(Dex dex,
+            Set<Integer> target, boolean[] flags) {
+        List<String> out = new ArrayList<String>();
+        byte[] data = dex.data;
+        int[] budget = {MAX_EXTRA_SCAN_STEPS};
+        for (int i = 0; i < dex.classCount; i++) {
+            if (budget[0]-- <= 0) break;
+            try {
+                int off = dex.classDefsOff + i * 32;
+                long src = u32(data, off + 16);
+                if (src != 0xffffffffL && target.contains((int) src)) {
+                    flags[2] = true;
+                    addExtraUse(out, "source_file of " + safeType(dex,
+                            (int) u32(data, off)));
+                }
+                long ann = u32(data, off + 20);
+                if (ann != 0)
+                    scanAnnDir(dex, target, flags, ann, out, budget);
+            } catch (Exception ignored) {
+                // 单个 class_def 畸形：跳过它，继续扫其余类
+            }
+        }
+        for (int i = 0; i < dex.callSiteCount; i++) {
+            if (budget[0]-- <= 0) break;
+            try {
+                long off = u32(data, dex.callSiteOff + i * 4);
+                if (off <= 0 || off >= data.length) continue;
+                int[] cur = {(int) off};
+                int size = readUleb128(data, cur);
+                for (int k = 0; k < size && k < 1024; k++) {
+                    if (budget[0]-- <= 0) break;
+                    if (cur[0] >= data.length) break;
+                    int header = data[cur[0]] & 0xff;
+                    int type = header & 0x1f;
+                    int arg = header >>> 5;
+                    if (k == 1 && type == 0x17) {
+                        long idx = 0;
+                        for (int b = 0; b <= arg; b++) {
+                            if (cur[0] + 1 + b >= data.length) break;
+                            idx |= (long) (data[cur[0] + 1 + b] & 0xff)
+                                    << (8 * b);
+                        }
+                        if (target.contains((int) idx)) {
+                            flags[3] = true;
+                            addExtraUse(out,
+                                    "call-site method name (call_site_ids["
+                                    + i + "])");
+                        }
+                    }
+                    skipEncodedValue(dex, cur, 0);
+                }
+            } catch (Exception ignored) {
+                // 单个 call-site 畸形：跳过它，继续扫其余
+            }
+        }
+        return out;
+    }
+
+    private static void scanAnnDir(Dex dex, Set<Integer> target,
+            boolean[] flags, long off, List<String> out, int[] budget) {
+        byte[] data = dex.data;
+        if (off + 16 > data.length) return;
+        long classAnn = u32(data, (int) off);
+        long fields = u32(data, (int) off + 4);
+        long methods = u32(data, (int) off + 8);
+        long params = u32(data, (int) off + 12);
+        if (fields > 0x10000 || methods > 0x10000 || params > 0x10000) return;
+        if (classAnn != 0)
+            scanAnnSet(dex, target, flags, classAnn, out, budget);
+        long cur = off + 16;
+        for (long k = 0; k < fields + methods; k++, cur += 8) {
+            if (budget[0]-- <= 0) return;
+            if (cur + 8 > data.length) return;
+            try {
+                scanAnnSet(dex, target, flags,
+                        u32(data, (int) cur + 4), out, budget);
+            } catch (Exception ignored) {}
+        }
+        for (long k = 0; k < params; k++, cur += 8) {
+            if (budget[0]-- <= 0) return;
+            if (cur + 8 > data.length) return;
+            long refList = u32(data, (int) cur + 4);
+            if (refList == 0 || refList + 4 > data.length) continue;
+            long n = u32(data, (int) refList);
+            if (n > 0x10000 || refList + 4 + n * 4 > data.length) continue;
+            for (long j = 0; j < n; j++) {
+                if (budget[0]-- <= 0) return;
+                long setOff = u32(data, (int) refList + 4 + (int) j * 4);
+                if (setOff == 0) continue;
+                try {
+                    scanAnnSet(dex, target, flags, setOff, out, budget);
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private static void scanAnnSet(Dex dex, Set<Integer> target,
+            boolean[] flags, long off, List<String> out, int[] budget) {
+        byte[] data = dex.data;
+        if (off == 0 || off + 4 > data.length) return;
+        long n = u32(data, (int) off);
+        if (n > 0x10000 || off + 4 + n * 4 > data.length) return;
+        for (long k = 0; k < n; k++) {
+            if (budget[0]-- <= 0) return;
+            long itemOff = u32(data, (int) off + 4 + (int) k * 4);
+            if (itemOff + 1 > data.length) continue;
+            int[] cur = {(int) itemOff + 1};
+            try {
+                scanEncodedAnnotation(dex, target, flags, cur, out, 0,
+                        budget);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static void scanEncodedAnnotation(Dex dex, Set<Integer> target,
+            boolean[] flags, int[] cur, List<String> out, int depth,
+            int[] budget) {
+        if (depth > 16 || budget[0]-- <= 0) return;
+        int typeIdx = readUleb128(dex.data, cur);
+        String annType = safeType(dex, typeIdx);
+        int size = readUleb128(dex.data, cur);
+        if (size > 0x10000) return;
+        for (int k = 0; k < size; k++) {
+            if (budget[0]-- <= 0) return;
+            int nameIdx = readUleb128(dex.data, cur);
+            if (target.contains(nameIdx)) {
+                flags[0] = true;
+                addExtraUse(out, "annotation element name in " + annType);
+            }
+            scanEncodedValueStrings(dex, target, flags, cur, out,
+                    annType, depth + 1, budget);
+        }
+    }
+
+    private static void scanEncodedValueStrings(Dex dex,
+            Set<Integer> target, boolean[] flags, int[] cur,
+            List<String> out, String annType, int depth, int[] budget) {
+        if (depth > 16 || cur[0] >= dex.data.length
+                || budget[0]-- <= 0) return;
+        int header = dex.data[cur[0]] & 0xff;
+        int type = header & 0x1f;
+        int arg = header >>> 5;
+        if (type == 0x17) { // string
+            long idx = 0;
+            for (int b = 0; b <= arg; b++) {
+                if (cur[0] + 1 + b >= dex.data.length) break;
+                idx |= (long) (dex.data[cur[0] + 1 + b] & 0xff) << (8 * b);
+            }
+            if (target.contains((int) idx)) {
+                flags[1] = true;
+                addExtraUse(out, "annotation string value in " + annType
+                        + ("Ldalvik/annotation/Signature;".equals(annType)
+                            ? " (generic Signature)" : ""));
+            }
+            cur[0] += 1 + arg + 1;
+            return;
+        }
+        if (type == 0x1c) { // array
+            cur[0]++;
+            int size = readUleb128(dex.data, cur);
+            if (size > 0x100000) return;
+            for (int k = 0; k < size; k++) {
+                if (budget[0] <= 0) return;
+                scanEncodedValueStrings(dex, target, flags, cur, out,
+                        annType, depth + 1, budget);
+            }
+            return;
+        }
+        if (type == 0x1d) { // nested annotation
+            cur[0]++;
+            scanEncodedAnnotation(dex, target, flags, cur, out, depth,
+                    budget);
+            return;
+        }
+        skipEncodedValue(dex, cur, depth);
+    }
+
+    /**
+     * 该串是否被 const-string/jumbo 指令引用（与注解共用同一
+     * string_id 时区分「注解独占」与「常量共用」）。畸形 code_item
+     * 跳过；扫描量有上限，超限按未找到处理（偏保守、仍禁替换）。
+     */
+    private static boolean hasConstStringRef(Dex dex, Set<Integer> target) {
+        byte[] data = dex.data;
+        long scannedUnits = 0;
+        for (int ci = 0; ci < dex.classCount; ci++) {
+            try {
+                int classDataOff = (int) u32(data,
+                        dex.classDefsOff + ci * 32 + 24);
+                if (classDataOff == 0) continue;
+                ClassData cd = dex.readClassData(classDataOff);
+                for (int mi = 0; mi < cd.codeOffs.size(); mi++) {
+                    int codeOff = cd.codeOffs.get(mi);
+                    if (codeOff <= 0 || codeOff + 16 > data.length)
+                        continue;
+                    long insnsSize = u32(data, codeOff + 12);
+                    long insnsOff = (long) codeOff + 16;
+                    if (insnsOff + insnsSize * 2 > data.length) continue;
+                    scannedUnits += insnsSize;
+                    if (scannedUnits > 20000000L) return false;
+                    if (codeRefsString(data, (int) insnsOff,
+                            (int) insnsSize, target)) return true;
+                }
+            } catch (Exception ignored) {
+                // 单个类畸形：跳过，继续扫其余类
+            }
+        }
+        return false;
+    }
+
+    private static void skipEncodedValue(Dex dex, int[] cur, int depth) {
+        if (depth > 16 || cur[0] >= dex.data.length)
+            throw new IllegalArgumentException("encoded_value out of bounds");
+        int header = dex.data[cur[0]++] & 0xff;
+        int type = header & 0x1f;
+        int arg = header >>> 5;
+        switch (type) {
+            case 0x1c: {
+                int size = readUleb128(dex.data, cur);
+                for (int k = 0; k < size; k++)
+                    skipEncodedValue(dex, cur, depth + 1);
+                break;
+            }
+            case 0x1d: {
+                readUleb128(dex.data, cur);
+                int size = readUleb128(dex.data, cur);
+                for (int k = 0; k < size; k++) {
+                    readUleb128(dex.data, cur);
+                    skipEncodedValue(dex, cur, depth + 1);
+                }
+                break;
+            }
+            case 0x1e: case 0x1f:
+                break;
+            case 0x00:
+                cur[0] += 1;
+                break;
+            default:
+                cur[0] += arg + 1;
+                break;
+        }
+        if (cur[0] > dex.data.length)
+            throw new IllegalArgumentException("encoded_value out of bounds");
     }
 
     private static String safeString(Dex dex, int idx) {
@@ -783,7 +1674,9 @@ public class DexTools {
      * 故任何改变 shorty 内容的替换都会在此被拒，除非新旧相同）。
      */
     private static void validateIdentifierReplacement(Dex dex, Set<Integer> target,
-                                                      String oldString, String newString) {
+                                                      String oldString, String newString,
+                                                      boolean[] flags,
+                                                      List<String> warnings) {
         byte[] data = dex.data;
         for (int i = 0; i < dex.typeCount; i++) {
             if (!target.contains((int) u32(data, dex.typeIdsOff + i * 4))) continue;
@@ -843,6 +1736,36 @@ public class DexTools {
                         + "），新串 \"" + abbrev(newString) + "\" 会与类型表脱节，已拒绝");
             }
             break;
+        }
+        if (flags[0]) {
+            String err = simpleNameReplacementError(oldString, newString, false);
+            if (err != null)
+                throw new IllegalArgumentException(
+                        "非法标识符：新串作为注解元素名不合法：" + err);
+        }
+        if (flags[3]) {
+            String err = simpleNameReplacementError(oldString, newString, true);
+            if (err != null)
+                throw new IllegalArgumentException(
+                        "非法标识符：新串作为 call-site 方法名不合法：" + err);
+        }
+        if ((flags[1] || flags[2]) && !newString.equals(oldString)) {
+            // 注解字符串值/source_file 独占引用才禁：改它只会与
+            // 类型/源码信息脱节。共用时（同时被 const-string 或硬
+            // 标识符引用）等长替换必然连带改注解值，允许但明示警告，
+            // 不再一律拒绝把常见 const-string 替换堵死。
+            boolean shared = flags[0] || flags[3] || flags[4]
+                    || hasConstStringRef(dex, target);
+            if (!shared) {
+                throw new IllegalArgumentException("非法标识符：该串仅被注解字符串值"
+                        + "（如 Signature 泛型签名）或 source_file 独占引用，"
+                        + "等长替换会与类型/源码信息脱节，已拒绝（旧: \""
+                        + abbrev(oldString) + "\"）");
+            }
+            if (warnings != null)
+                warnings.add("该串同时被注解字符串值（如 Signature）或 "
+                        + "source_file 引用，替换会连带改变注解值/源码文件名，"
+                        + "请确认这正是预期（注解语义未验证）");
         }
     }
 
@@ -963,15 +1886,24 @@ public class DexTools {
         // 检查顺序：标识符引用/合法性在长度之前。先告诉用户"这是标识符、引用在
         // 哪里、新名是否合法"，再谈等长；否则长度报错会掩盖改标识符的危险。
         Set<Integer> targetSet = new HashSet<Integer>(targetIdx);
-        check.identifierUses = identifierUses(dex, targetSet);
-        if (!check.identifierUses.isEmpty() && !force) {
+        boolean[] flags = new boolean[5];
+        check.identifierUses = identifierUses(dex, targetSet, flags);
+        // 仅注解字符串值/source_file 引用、且同时被 const-string
+        // 共用：这是改常量、注解值连带变化，放行并警告（见
+        // validateIdentifierReplacement），不要求 force。
+        boolean annValueSharedConst = (flags[1] || flags[2])
+                && !flags[0] && !flags[3] && !flags[4]
+                && hasConstStringRef(dex, targetSet);
+        if (!check.identifierUses.isEmpty() && !force
+                && !annValueSharedConst) {
             throw new IllegalStateException("警告：该字符串是标识符，引用处："
                     + joinComma(check.identifierUses)
                     + "，替换会连带改类名/方法名/字段名，已拒绝；确要改请用 force"
-                    + "（force 仍校验新名合法性）");
+                    + "（force 仍校验新名合法性；注解独占引用 force 也不放行）");
         }
         if (!check.identifierUses.isEmpty()) {
-            validateIdentifierReplacement(dex, targetSet, oldString, newString);
+            validateIdentifierReplacement(dex, targetSet, oldString,
+                    newString, flags, check.warnings);
         }
         byte[] oldBytes = encodeMutf8(oldString);
         byte[] newBytes = encodeMutf8(newString);
@@ -1086,7 +2018,7 @@ public class DexTools {
         return out.toByteArray();
     }
 
-    /** MUTF-8 解码（到 0x00 终止符为止）；兼容四字节标准 UTF-8。畸形抛 IllegalArgumentException。 */
+    /** MUTF-8 解码（到 0x00 终止符为止）；四字节标准 UTF-8 非法（须代理对）。畸形抛 IllegalArgumentException。 */
     public static String decodeMutf8(byte[] data, int off) {
         StringBuilder sb = new StringBuilder();
         int i = off;
@@ -1117,22 +2049,10 @@ public class DexTools {
                 sb.append((char) v); // 代理半个字符原样加入，成对时自然组成代理对
                 i += 3;
             } else if ((c & 0xf8) == 0xf0) {
-                if (i + 3 >= data.length) throw new IllegalArgumentException("bad utf8 sequence at " + i);
-                int c2 = data[i + 1] & 0xff;
-                int c3 = data[i + 2] & 0xff;
-                int c4 = data[i + 3] & 0xff;
-                if ((c2 & 0xc0) != 0x80 || (c3 & 0xc0) != 0x80 || (c4 & 0xc0) != 0x80) {
-                    throw new IllegalArgumentException("bad utf8 continuation at " + i);
-                }
-                int cp = ((c & 0x07) << 18) | ((c2 & 0x3f) << 12) | ((c3 & 0x3f) << 6) | (c4 & 0x3f);
-                if (cp >= 0x10000) {
-                    cp -= 0x10000;
-                    sb.append((char) (0xd800 + (cp >> 10)));
-                    sb.append((char) (0xdc00 + (cp & 0x3ff)));
-                } else {
-                    sb.append((char) cp);
-                }
-                i += 4;
+                // MUTF-8 无四字节形式：补充平面字符须写成代理对各三字节，
+                // 四字节标准 UTF-8 是非法 dex 字符串，ART 拒绝
+                throw new IllegalArgumentException(
+                        "four-byte utf8 not allowed in mutf8 at " + i);
             } else {
                 throw new IllegalArgumentException("bad mutf8 lead byte 0x" + Integer.toHexString(c) + " at " + i);
             }
@@ -1176,6 +2096,7 @@ public class DexTools {
         int methodCount, methodIdsOff;
         int classCount, classDefsOff;
         long linkSize, linkOff, mapOff, dataSize, dataOff;
+        int callSiteCount, callSiteOff, methodHandleCount, methodHandleOff;
         /**
          * 字符串缓存：Map 而非按 stringCount 预分配的数组（畸形 count 不会先
          * 吃掉几十 MB 引用数组），且条数有上限，超限整表清空后重填，
@@ -1224,6 +2145,27 @@ public class DexTools {
             dex.dataSize = u32(data, 104);
             dex.dataOff = u32(data, 108);
             checkSectionOverlap(data, dex);
+            // map_list 里取 call_site_ids(0x0007)/method_handles(0x0008)，
+            // 供标识符漏检与 encoded method_handle 索引校验
+            if (dex.mapOff != 0 && dex.mapOff + 4 <= data.length) {
+                long mapSize = u32(data, (int) dex.mapOff);
+                for (long i = 0; i < mapSize && i < 0x10000; i++) {
+                    long at = dex.mapOff + 4 + i * 12;
+                    if (at + 12 > data.length) break;
+                    int type = u16(data, (int) at);
+                    long size = u32(data, (int) at + 4);
+                    long off = u32(data, (int) at + 8);
+                    if (type == 0x0007 && size <= 0x100000
+                            && off + size * 4 <= data.length) {
+                        dex.callSiteCount = (int) size;
+                        dex.callSiteOff = (int) off;
+                    } else if (type == 0x0008 && size <= 0x100000
+                            && off + size * 8 <= data.length) {
+                        dex.methodHandleCount = (int) size;
+                        dex.methodHandleOff = (int) off;
+                    }
+                }
+            }
             return dex;
         }
 

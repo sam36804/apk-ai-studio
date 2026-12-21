@@ -213,8 +213,12 @@ public class Arsc {
         int packageCount;
         Axml.Pool pool;
         int poolChunkOff;
+        int poolChunkSize;
+        int tableSize;
         int poolHeaderSize;
         int stringsStart; // 相对 pool chunk 起点
+        /** 池 chunk 结束位置（绝对）：字符串不得越过它写进下一个 chunk。 */
+        int poolEnd() { return poolChunkOff + poolChunkSize; }
         List<String> chunkDesc = new ArrayList<String>();
 
         static Table parse(byte[] data) {
@@ -241,6 +245,7 @@ public class Arsc {
             if (pkgCount > 0x10000) throw new IllegalArgumentException("package count too large: " + pkgCount);
             t.packageCount = (int) pkgCount;
             int tableSize = (int) size;
+            t.tableSize = tableSize;
             int off = headerSize;
             while (off + 8 <= tableSize) {
                 int ct = Axml.u16(data, off);
@@ -256,6 +261,7 @@ public class Arsc {
                     System.arraycopy(data, off, chunk, 0, (int) cs);
                     t.pool = Axml.Pool.parse(chunk);
                     t.poolChunkOff = off;
+                    t.poolChunkSize = (int) cs;
                     t.poolHeaderSize = Axml.u16(chunk, 2);
                     t.stringsStart = (int) Axml.u32(chunk, 20);
                 }
@@ -268,7 +274,7 @@ public class Arsc {
         /** entry 的池内相对 offset（long，避免 &gt;2GB 畸形值 cast 成负数后误算位置）。 */
         long entryOffset(byte[] data, int index) {
             long at = (long) poolChunkOff + poolHeaderSize + (long) index * 4;
-            if (at < 0 || at + 4 > data.length) {
+            if (at < 0 || at + 4 > poolEnd()) {
                 throw new IllegalArgumentException("string offset table out of bounds index=" + index);
             }
             return Axml.u32(data, (int) at);
@@ -281,7 +287,7 @@ public class Arsc {
          */
         void checkEntryWritable(byte[] data, int index, String newString) {
             long pos = (long) poolChunkOff + stringsStart + entryOffset(data, index);
-            if (pos < 0 || pos >= data.length) {
+            if (pos < 0 || pos >= poolEnd()) {
                 throw new IllegalArgumentException("string offset out of bounds index=" + index);
             }
             int p = (int) pos;
@@ -289,7 +295,7 @@ public class Arsc {
                 int[] cur = {p};
                 int charLen = readLen8(data, cur);
                 int byteLen = readLen8(data, cur);
-                if (cur[0] + byteLen >= data.length || data[cur[0] + byteLen] != 0) {
+                if (cur[0] + byteLen >= poolEnd() || data[cur[0] + byteLen] != 0) {
                     throw new IllegalArgumentException("utf8 pool string malformed index=" + index);
                 }
                 if (newString.length() != charLen) {
@@ -302,20 +308,20 @@ public class Arsc {
                             + " bytes (CESU-8), new=" + newBytes + " bytes (must be equal)");
                 }
             } else {
-                if (p + 2 > data.length) {
+                if (p + 2 > poolEnd()) {
                     throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
                 }
                 long len = Axml.u16(data, p);
                 int q = p + 2;
                 if ((len & 0x8000) != 0) {
-                    if (q + 2 > data.length) {
+                    if (q + 2 > poolEnd()) {
                         throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
                     }
                     // 畸形长度用 long 算，int 的 len*2 溢出会绕过边界检查
                     len = ((len & 0x7fff) << 16) | Axml.u16(data, q);
                     q += 2;
                 }
-                if ((long) q + len * 2 + 2 > data.length) {
+                if ((long) q + len * 2 + 2 > poolEnd()) {
                     throw new IllegalArgumentException("utf16 pool string malformed index=" + index
                             + " len=" + len);
                 }
@@ -340,7 +346,7 @@ public class Arsc {
         void writeString(byte[] data, int index, String newString) {
             long relOff = Axml.u32(data, poolChunkOff + poolHeaderSize + index * 4);
             long pos = (long) poolChunkOff + stringsStart + relOff;
-            if (pos < 0 || pos >= data.length) {
+            if (pos < 0 || pos >= poolEnd()) {
                 throw new IllegalArgumentException("string offset out of bounds index=" + index);
             }
             int p = (int) pos;
@@ -348,7 +354,7 @@ public class Arsc {
                 p = skipLen8(data, p);
                 p = skipLen8(data, p);
                 byte[] bytes = Axml.encodeUtf8Cesu(newString);
-                if (p + bytes.length >= data.length || data[p + bytes.length] != 0) {
+                if (p + bytes.length >= poolEnd() || data[p + bytes.length] != 0) {
                     throw new IllegalArgumentException("utf8 pool string malformed index=" + index);
                 }
                 System.arraycopy(bytes, 0, data, p, bytes.length);
@@ -356,7 +362,7 @@ public class Arsc {
                 int len = Axml.u16(data, p);
                 p += 2;
                 if ((len & 0x8000) != 0) p += 2;
-                if ((long) p + (long) newString.length() * 2 + 2 > data.length) {
+                if ((long) p + (long) newString.length() * 2 + 2 > poolEnd()) {
                     throw new IllegalArgumentException("utf16 pool string malformed index=" + index);
                 }
                 for (int i = 0; i < newString.length(); i++) {

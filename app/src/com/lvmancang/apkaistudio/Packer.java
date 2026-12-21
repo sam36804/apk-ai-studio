@@ -27,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.zip.Adler32;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -109,7 +110,11 @@ public class Packer {
 
     /** tmp 改名覆盖 target；失败抛异常且 target 原内容保持（备份恢复），不半截。 */
     static void renameReplace(File tmp, File target) throws Exception {
-        if (tmp.renameTo(target)) return;
+        if (tmp.renameTo(target)) {
+            if (!lexists(target))
+                throw new IOException("重命名替换后目标不存在: " + target);
+            return;
+        }
         File parent = target.getAbsoluteFile().getParentFile();
         File bak = new File(parent, target.getName() + ".bak-"
                 + System.nanoTime());
@@ -127,6 +132,8 @@ public class Packer {
             }
             throw new IOException("重命名替换失败（原文件已恢复）: " + target);
         }
+        if (!lexists(target))
+            throw new IOException("重命名替换后目标不存在，旧备份保留在: " + bak);
         if (backedUp) bak.delete();
     }
 
@@ -159,6 +166,26 @@ public class Packer {
         }
         if (dexes.isEmpty())
             return "ERROR: 阶段=dex 工作区没有 dex 文件";
+        // multidex 序号须从 classes.dex 起连续：缺 classes2.dex 却有
+        // classes3.dex 时 ART 只加载到缺口前，后面的 dex 静默不加载。
+        java.util.Set<String> dexNames = new TreeSet<String>();
+        for (File d : dexes) dexNames.add(d.getName());
+        if (!dexNames.contains("classes.dex"))
+            return "ERROR: 阶段=dex 缺 classes.dex（只有 "
+                    + dexNames + "），ART 不会加载这些 dex";
+        for (int i = 2; ; i++) {
+            if (!dexNames.contains("classes" + i + ".dex")) {
+                for (String n : dexNames) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("classes([0-9]+)\\.dex").matcher(n);
+                    if (m.matches() && Integer.parseInt(m.group(1)) > i)
+                        return "ERROR: 阶段=dex multidex 序号不连续：缺 classes"
+                                + i + ".dex 却有 " + n
+                                + "，ART 加载到缺口即停";
+                }
+                break;
+            }
+        }
         Collections.sort(dexes);
         for (File dex : dexes) {
             String err = validateDex(dex);
@@ -238,16 +265,33 @@ public class Packer {
     }
 
     /**
-     * 顶层 dex 文件名大小写校验：Android 只认小写 classes.dex / classes2.dex…，
-     * classes.DEX 这类打进包也不会被加载。命中返回错误说明（含改名建议），否则 null。
+     * 顶层 dex 文件名规范校验：Android 只加载 classes.dex /
+     * classes2.dex / classes3.dex…（小写、序号从 2 起无前导零）。
+     * foo.dex、classes0/1/01.dex、classes.DEX 打进包也不会被加载，
+     * 预检/打包直接拒绝并给改名建议，不静默带进包报成功。
+     * 非 .dex 文件返回 null。
      */
     static String badDexName(String name) {
         String lower = name.toLowerCase(Locale.US);
-        if (lower.matches("classes[0-9]*\\.dex") && !lower.equals(name)) {
-            return "dex 文件名大小写不对: " + name + "，请改名为 " + lower
-                    + "（Android 只加载小写 classes*.dex）";
+        if (!lower.endsWith(".dex")) return null;
+        if (lower.equals("classes.dex") && lower.equals(name)) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("classes([0-9]+)\\.dex").matcher(lower);
+        if (m.matches()) {
+            String num = m.group(1);
+            boolean canonical = !num.startsWith("0")
+                    && Integer.parseInt(num) >= 2;
+            if (canonical && lower.equals(name)) return null;
+            if (canonical)
+                return "dex 文件名大小写不对: " + name + "，请改名为 " + lower
+                        + "（Android 只加载小写 classes*.dex）";
+            return "dex 文件名不规范: " + name
+                    + "（序号须从 2 起且无前导零，如 classes2.dex），"
+                    + "Android 不会加载它";
         }
-        return null;
+        return "dex 文件名不规范: " + name
+                + "（Android 只加载 classes.dex/classes2.dex…），"
+                + "请改名或移出工作区顶层";
     }
 
     private static long u32le(byte[] d, int off) {
@@ -329,6 +373,14 @@ public class Packer {
         public int entries;
         /** 未打入包的符号链接（相对路径），不跟随以免成环/指到工作区外。 */
         public List<String> skippedSymlinks = new ArrayList<String>();
+        /** 未打入包的排除项（顶层 .snapshots/out/_splits 等只记顶层名，
+         *  任意层级临时文件/签名文件逐条记），不静默丢文件。 */
+        public List<String> skippedExcluded = new ArrayList<String>();
+        /** 排除项中非例行元数据者（.git/report.md/临时文件形态等用户
+         *  文件）：调用方据此降档，不得仍报 verified。例行排除
+         *  （.opened/.orig_hashes/out/.snapshots/_splits/旧签名文件/
+         *  本工具占位文件）不进此表，否则任何工作区都无法 verified。 */
+        public List<String> excludedDowngrade = new ArrayList<String>();
     }
 
     /**
@@ -353,16 +405,29 @@ public class Packer {
         if (outParent != null && !outParent.isDirectory()) outParent.mkdirs();
         ZipResult result = new ZipResult();
         result.file = out;
-        CountingOutputStream cos = new CountingOutputStream(
-                new FileOutputStream(out));
-        ZipOutputStream zos = new ZipOutputStream(cos);
+        // 先写同目录临时文件，全部成功才改名覆盖 out：中途失败/取消不留
+        // 一个能打开的残包冒充产物，out 原有内容（占位/旧包）也不被截断。
+        File tmpOut = uniqueTempFile(outParent, ".zip-tmp", ".apk");
+        boolean done = false;
         try {
-            zipDir(ws, ws, "", zos, cos, out.getCanonicalFile(),
-                    failOnSymlink, result, new HashSet<String>());
+            CountingOutputStream cos = new CountingOutputStream(
+                    new FileOutputStream(tmpOut));
+            ZipOutputStream zos = new ZipOutputStream(cos);
+            try {
+                zipDir(ws, ws, "", zos, cos, out.getCanonicalFile(),
+                        failOnSymlink, result, new HashSet<String>());
+                zos.finish();
+            } finally {
+                zos.close();
+            }
+            if (Thread.currentThread().isInterrupted())
+                throw new IOException("已取消（压缩中断，产物不完整）");
+            renameReplace(tmpOut, out);
+            done = true;
+            return result;
         } finally {
-            zos.close();
+            if (!done) tmpOut.delete();
         }
-        return result;
     }
 
     // STORED 条目数据对齐：用 extra 填充使数据起始偏移对齐
@@ -387,9 +452,8 @@ public class Packer {
      * 不打进 base 包的路径：
      * 顶层：.opened、.orig_hashes、out/、.snapshots/、_splits/、.git/、report.md、
      * terminal-output.txt、chat-export.md（工坊导出的终端/聊天记录，不进包）；
-     * 任意层级：.git 目录、*.tmp / *.tmp-* 临时文件、.DS_Store。
-     * （assets/report.md、assets/*.tmp 之外的正常资源不受影响——*.tmp 在 assets 里
-     * 也排除，临时文件不该进包。）
+     * 任意层级：.git 目录、本工具临时文件（*.tmp-<数字> 等）、.DS_Store。
+     * （assets/report.md、assets/*.tmp 等正常资源不受影响。）
      */
     private static boolean isExcludedFromZip(String rel) {
         int slash = rel.indexOf('/');
@@ -402,8 +466,32 @@ public class Packer {
         String name = slash < 0 ? rel : rel.substring(rel.lastIndexOf('/') + 1);
         if (name.equals(".git") || name.equals(".DS_Store")) return true;
         String lower = name.toLowerCase(Locale.US);
-        if (lower.endsWith(".tmp") || lower.contains(".tmp-")) return true;
+        // 只排除本工具的临时文件形态（*.tmp-<数字>、*.copy-tmp-*、
+        // *.snap-tmp-*、.zip-tmp-*、.unsigned-*/.signed-* 占位）；
+        // 普通 *.tmp 可能是合法 assets，不静默丢。
+        if (lower.matches(".*\\.tmp-[0-9]+")
+                || lower.contains(".copy-tmp-")
+                || lower.contains(".snap-tmp-")
+                || lower.startsWith(".zip-tmp-")
+                || lower.startsWith(".unsigned-")
+                || lower.startsWith(".signed-")) return true;
         return false;
+    }
+
+    /** 例行排除（工坊元数据/产物/快照/占位）：不打入包是预期行为，
+     *  不降档。其余排除项（用户文件形态）降档明示。 */
+    private static boolean isRoutineExcluded(String rel) {
+        int slash = rel.indexOf('/');
+        String top = slash < 0 ? rel : rel.substring(0, slash);
+        if (top.equals(".opened") || top.equals(".orig_hashes")
+                || top.equals("out") || top.equals(".snapshots")
+                || top.equals("_splits")) return true;
+        String name = slash < 0 ? rel
+                : rel.substring(rel.lastIndexOf('/') + 1);
+        String lower = name.toLowerCase(Locale.US);
+        return lower.startsWith(".zip-tmp-")
+                || lower.startsWith(".unsigned-")
+                || lower.startsWith(".signed-");
     }
 
     /** META-INF 顶层签名文件（重签名时必须去掉）；services/ 等合法文件保留。 */
@@ -431,7 +519,15 @@ public class Packer {
             if (Thread.currentThread().isInterrupted())
                 throw new IOException("已取消（压缩中断，产物不完整）");
             String rel = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
-            if (isExcludedFromZip(rel)) continue;
+            if (isExcludedFromZip(rel)) {
+                // 顶层大目录只记顶层名，文件级排除逐条记，不静默丢
+                if (!result.skippedExcluded.contains(rel))
+                    result.skippedExcluded.add(rel);
+                if (!isRoutineExcluded(rel)
+                        && !result.excludedDowngrade.contains(rel))
+                    result.excludedDowngrade.add(rel);
+                continue;
+            }
             if (java.nio.file.Files.isSymbolicLink(f.toPath())) {
                 if (failOnSymlink) {
                     throw new IOException("工作区含符号链接，未打包（不跟随以免成环"
@@ -442,16 +538,40 @@ public class Packer {
                 continue;
             }
             if (f.isDirectory()) {
+                File[] kids = f.listFiles();
+                if (kids == null)
+                    throw new IOException("无法列出目录（权限或 IO 错误），打包中止: " + f);
+                if (kids.length == 0) {
+                    // 空目录也打目录条目，不静默丢（assets 空目录等）
+                    String dirRel = rel + "/";
+                    if (!seenEntries.add(dirRel))
+                        throw new IOException("zip 条目重名，打包中止: " + dirRel);
+                    ZipEntry de = new ZipEntry(dirRel);
+                    de.setTime(f.lastModified());
+                    de.setMethod(ZipEntry.STORED);
+                    de.setSize(0);
+                    de.setCompressedSize(0);
+                    de.setCrc(0);
+                    zos.putNextEntry(de);
+                    zos.closeEntry();
+                    result.entries++;
+                    continue;
+                }
                 zipDir(root, f, rel, zos, cos, outFile, failOnSymlink, result, seenEntries);
                 continue;
             }
-            if (!f.isFile()) continue;
+            if (!f.isFile())
+                throw new IOException("工作区含特殊文件（非普通文件/目录/链接），"
+                        + "无法打包: " + rel);
             if (f.getCanonicalFile().equals(outFile)) continue; // 产物自身不打进包
             if (prefix.isEmpty()) {
                 String badDex = badDexName(f.getName());
                 if (badDex != null) throw new IOException(badDex);
             }
-            if (isSignatureFile(rel)) continue;
+            if (isSignatureFile(rel)) {
+                result.skippedExcluded.add(rel + "（旧签名文件，重签名时去除）");
+                continue;
+            }
             if (!seenEntries.add(rel)) {
                 throw new IOException("zip 条目重名，打包中止: " + rel);
             }
@@ -476,14 +596,297 @@ public class Packer {
             } else {
                 e.setMethod(ZipEntry.DEFLATED);
             }
+            long expectSize = stored ? e.getSize() : -1;
+            long expectCrc = stored ? e.getCrc() : -1;
+            long mtimeBefore = f.lastModified();
+            long sizeBefore = f.length();
             zos.putNextEntry(e);
+            CRC32 verifyCrc = new CRC32();
+            long written = 0;
             FileInputStream in = new FileInputStream(f);
             int n;
-            while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+            while ((n = in.read(buf)) > 0) {
+                zos.write(buf, 0, n);
+                verifyCrc.update(buf, 0, n);
+                written += n;
+            }
             in.close();
             zos.closeEntry();
+            // STORED 两遍读不一致（压缩期间文件被改）或普通文件大小变化：
+            // 产物与工作区不一致，整包作废（临时文件删除，不留残包）
+            if (stored && (written != expectSize
+                    || verifyCrc.getValue() != expectCrc))
+                throw new IOException("打包期间文件被改动（STORED 两遍读不一致）: "
+                        + rel + "，已中止打包");
+            if (!stored && (written != sizeBefore
+                    || f.length() != sizeBefore
+                    || f.lastModified() != mtimeBefore))
+                throw new IOException("打包期间文件被改动: " + rel
+                        + "，已中止打包");
             result.entries++;
         }
+    }
+
+    // ---------- 整体替换（临时目录 + 备份回滚，失败可恢复） ----------
+
+    static boolean lexists(File f) {
+        return f.exists() || java.nio.file.Files.isSymbolicLink(f.toPath());
+    }
+
+    /** 递归删除（链接只删本身）；列不出目录返回 false，不假装删干净。 */
+    public static boolean deleteTree(File f) {
+        if (f == null) return true;
+        if (java.nio.file.Files.isSymbolicLink(f.toPath()))
+            return f.delete() || !lexists(f);
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids == null) return false;
+            boolean ok = true;
+            for (File k : kids) if (!deleteTree(k)) ok = false;
+            return (f.delete() && ok) || !lexists(f);
+        }
+        return f.delete() || !lexists(f);
+    }
+
+    /** 递归复制（链接复制本身不跟随；目标须不存在或为空目录）。 */
+    public static void copyTree(File src, File dst) throws Exception {
+        if (Thread.currentThread().isInterrupted())
+            throw new IOException("已取消（复制中断）");
+        if (java.nio.file.Files.isSymbolicLink(src.toPath())) {
+            java.nio.file.Path target =
+                    java.nio.file.Files.readSymbolicLink(src.toPath());
+            if (lexists(dst) && !deleteTree(dst))
+                throw new IOException("目标已存在且删不掉，未复制链接: " + dst);
+            File parent = dst.getAbsoluteFile().getParentFile();
+            if (parent != null) parent.mkdirs();
+            java.nio.file.Files.createSymbolicLink(dst.toPath(), target);
+            return;
+        }
+        if (src.isDirectory()) {
+            if (lexists(dst) && !dst.isDirectory())
+                throw new IOException("目标是文件、源是目录，类型冲突未覆盖: " + dst);
+            if (!dst.isDirectory() && !dst.mkdirs() && !dst.isDirectory())
+                throw new IOException("建目录失败: " + dst);
+            File[] kids = src.listFiles();
+            if (kids == null)
+                throw new IOException("无法列出目录，复制中止（源未动）: " + src);
+            java.util.Arrays.sort(kids);
+            for (File k : kids) copyTree(k, new File(dst, k.getName()));
+            return;
+        }
+        if (!src.isFile())
+            throw new IOException("源不存在或不是普通文件/目录/链接: " + src);
+        File parent = dst.getAbsoluteFile().getParentFile();
+        if (parent != null) parent.mkdirs();
+        File tmp = new File(parent, dst.getName() + ".copy-tmp-"
+                + System.nanoTime());
+        try {
+            FileInputStream in = new FileInputStream(src);
+            try {
+                FileOutputStream out = new FileOutputStream(tmp);
+                try {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    long done = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (done % (8L * 1024 * 1024) < 65536
+                                && Thread.currentThread().isInterrupted())
+                            throw new IOException("已取消（复制中断）");
+                    }
+                    out.getFD().sync();
+                } finally { out.close(); }
+            } finally { in.close(); }
+            if (tmp.length() != src.length())
+                throw new IOException("复制期间源被改动，大小不一致: " + src);
+            renameReplace(tmp, dst);
+        } catch (Exception e) {
+            tmp.delete();
+            throw e;
+        }
+    }
+
+    /**
+     * 把 src 整体复制为 dst（覆盖已有 dst）：先复制到同目录临时名，
+     * 复制成功才把旧 dst 改名备份、临时名换入，换入失败恢复备份。
+     * 任一步失败 src 与旧 dst 都保持原样，不先删目标。
+     */
+    /** 词法绝对路径（归一化，不解析链接）。 */
+    private static String lexicalPath(File f) {
+        return f.getAbsoluteFile().toPath().normalize().toString();
+    }
+
+    /** 源与目标词法路径仅大小写不同（同目录、仅改大小写）。 */
+    static boolean caseOnlyPath(File src, File dst) {
+        String a = lexicalPath(src);
+        String b = lexicalPath(dst);
+        return !a.equals(b) && a.equalsIgnoreCase(b);
+    }
+
+    /** 两路径是否同一文件（大小写不敏感 FS 上 foo.txt 与 Foo.txt
+     *  是同一文件；经链接目录指向同一文件同样命中）。读不到按不同处理，
+     *  调用方另有事后存在性校验兜底不报假 OK。 */
+    static boolean isSameFileQuiet(File a, File b) {
+        try {
+            return lexists(a) && lexists(b)
+                    && java.nio.file.Files.isSameFile(a.toPath(), b.toPath());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static void copyReplace(File src, File dst) throws Exception {
+        if (src == null || !lexists(src))
+            throw new IOException("源不存在: " + src);
+        if (lexicalPath(src).equals(lexicalPath(dst))
+                || isSameFileQuiet(src, dst))
+            throw new IOException("源与目标是同一文件，未复制: "
+                    + src + " -> " + dst);
+        File parent = dst.getAbsoluteFile().getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        if (!lexists(dst)) {
+            copyTree(src, dst);
+            if (!lexists(dst))
+                throw new IOException("复制后目标不存在: " + dst);
+            return;
+        }
+        File tmp = new File(parent, dst.getName() + ".replace-tmp-"
+                + System.nanoTime());
+        try {
+            copyTree(src, tmp);
+            swapIn(tmp, dst);
+        } catch (Exception e) {
+            deleteTree(tmp);
+            throw e;
+        }
+        if (!lexists(dst))
+            throw new IOException("复制换入后目标不存在: " + dst);
+    }
+
+    /**
+     * 把 src 改名/移动为 dst（覆盖已有 dst）：目标不存在时直接改名，
+     * 跨文件系统改名失败或目标已存在时走临时名复制+备份换入，
+     * 全部成功后才删源；失败时源与旧目标都可恢复，绝不先删目标。
+     * 大小写不敏感 FS（/sdcard）上仅改大小写（foo.txt-&gt;Foo.txt）
+     * 时源与目标是同一文件：走临时名两段式改名，绝不复制换入后
+     * deleteTree(src) 把新目标删掉还报成功；事后校验目标存在。
+     */
+    public static void moveReplace(File src, File dst) throws Exception {
+        if (src == null || !lexists(src))
+            throw new IOException("源不存在: " + src);
+        if (lexicalPath(src).equals(lexicalPath(dst))) return; // 同路径无事可做
+        File parent = dst.getAbsoluteFile().getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        if (caseOnlyPath(src, dst) && isSameFileQuiet(src, dst)) {
+            File tmp = null;
+            for (int i = 0; i < 100 && tmp == null; i++) {
+                File cand = new File(parent, dst.getName()
+                        + ".case-tmp-" + System.nanoTime() + "-" + i);
+                if (!lexists(cand)) tmp = cand;
+            }
+            if (tmp == null)
+                throw new IOException("大小写改名取不到临时名，未改名: " + src);
+            if (!src.renameTo(tmp))
+                throw new IOException("大小写改名第一步失败（源未动）: " + src);
+            if (!tmp.renameTo(dst)) {
+                if (!tmp.renameTo(src))
+                    throw new IOException("大小写改名失败且恢复原名失败，"
+                            + "文件在临时名: " + tmp);
+                throw new IOException("大小写改名失败（已恢复原名）: " + src);
+            }
+            if (!lexists(dst))
+                throw new IOException("大小写改名后目标不存在: " + dst);
+            return;
+        }
+        if (isSameFileQuiet(src, dst))
+            throw new IOException("源与目标是同一文件（经链接指向），未移动: "
+                    + src + " -> " + dst);
+        if (!lexists(dst) && src.renameTo(dst)) {
+            if (!lexists(dst))
+                throw new IOException("改名后目标不存在: " + dst);
+            return;
+        }
+        copyReplace(src, dst);
+        if (!lexists(dst))
+            throw new IOException("已复制但目标不存在，未删源: " + dst);
+        if (!deleteTree(src))
+            throw new IOException("已复制到 " + dst + "，但源删除失败（源仍在）: "
+                    + src);
+        if (!lexists(dst))
+            throw new IOException("移动后目标不存在（源与目标可能为同一文件）: "
+                    + dst);
+    }
+
+    /** tmp 已备好，换入 dst：旧 dst 先备份，换入失败恢复备份。 */
+    private static void swapIn(File tmp, File dst) throws Exception {
+        File parent = dst.getAbsoluteFile().getParentFile();
+        File bak = new File(parent, dst.getName() + ".replace-bak-"
+                + System.nanoTime());
+        boolean backedUp = lexists(dst) && dst.renameTo(bak);
+        if (lexists(dst) && !backedUp)
+            throw new IOException("目标备份失败，未替换（原目标未动）: " + dst);
+        if (!tmp.renameTo(dst)) {
+            if (backedUp && !bak.renameTo(dst))
+                throw new IOException("换入失败且原目标恢复失败，备份在: " + bak);
+            throw new IOException("换入失败（原目标已恢复）: " + dst);
+        }
+        if (!lexists(dst))
+            throw new IOException("换入后目标不存在，旧备份保留在: " + bak);
+        if (backedUp && !deleteTree(bak))
+            throw new IOException("已换入新内容，但旧备份删除失败: " + bak);
+    }
+
+    /**
+     * 用已备好的 staging 目录整体替换 dir（强制重开解包用）：
+     * preserveNames 中的顶层项（如 .snapshots/out）从旧 dir 搬入新 dir，
+     * 其余旧内容（含新版已移除的残留文件）随旧 dir 一并删除，
+     * 不污染新基线。失败时尽量恢复旧 dir，恢复不了报备份路径。
+     */
+    public static void swapDirPreserving(File staging, File dir,
+                                         String[] preserveNames)
+            throws Exception {
+        if (staging == null || !staging.isDirectory())
+            throw new IOException("暂存目录不存在: " + staging);
+        File parent = dir.getAbsoluteFile().getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        if (!lexists(dir)) {
+            if (!staging.renameTo(dir) || !dir.isDirectory())
+                throw new IOException("暂存目录换入失败: " + dir);
+            return;
+        }
+        File bak = new File(parent, dir.getName() + ".replace-bak-"
+                + System.nanoTime());
+        if (!dir.renameTo(bak))
+            throw new IOException("旧目录备份失败，未替换（原目录未动）: " + dir);
+        if (!staging.renameTo(dir)) {
+            if (!bak.renameTo(dir))
+                throw new IOException("换入失败且旧目录恢复失败，备份在: " + bak);
+            throw new IOException("换入失败（旧目录已恢复）: " + dir);
+        }
+        // 搬回保留项；搬不回的不删备份，如实报错并给出备份路径
+        List<String> failedPreserve = new ArrayList<String>();
+        if (preserveNames != null) for (String name : preserveNames) {
+            File oldItem = new File(bak, name);
+            if (!lexists(oldItem)) continue;
+            File newItem = new File(dir, name);
+            if (lexists(newItem)) deleteTree(newItem);
+            if (!oldItem.renameTo(newItem)) {
+                try {
+                    copyTree(oldItem, newItem);
+                    deleteTree(oldItem);
+                } catch (Exception e) {
+                    failedPreserve.add(name);
+                }
+            }
+        }
+        if (!failedPreserve.isEmpty())
+            throw new IOException("新目录已换入，但保留项搬回失败 "
+                    + failedPreserve + "，旧内容备份在: " + bak);
+        if (!dir.isDirectory())
+            throw new IOException("换入后新目录不存在，旧内容备份保留在: " + bak);
+        if (!deleteTree(bak))
+            throw new IOException("新目录已换入，但旧目录备份删除失败: " + bak);
     }
 
     /** 签名结果：产物、实际使用的别名、签名证书 SHA-256 指纹与主题。 */
