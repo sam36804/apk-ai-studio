@@ -1255,6 +1255,7 @@ public class MainActivity extends Activity {
                     new java.util.concurrent.FutureTask<Void>(new Runnable() {
                 public void run() {
                     // 排队时已被取消认领终结：tryStart 失败，不执行、不回调（不复活）
+                    Thread.interrupted(); // 清掉线程池遗留的中断标志
                     if (!callGate.tryStart(id)) return;
                     currentCallId.set(id);
                     currentCallKind.set(k);
@@ -2739,6 +2740,7 @@ public class MainActivity extends Activity {
                     warns.add("Manifest 声明了 split 依赖，单 base 包安装可能报 INSTALL_FAILED_MISSING_SPLIT（缺少 split 分包）。");
                 java.util.List<String> problems = new ArrayList<String>();
                 java.util.List<String> unchecked = new ArrayList<String>();
+                if (splitLeft) unchecked.add("split 未合并，当前只是单 base 包");
                 try {
                     Axml.Info expected = Axml.parse(java.nio.file.Files
                             .readAllBytes(new File(ws,
@@ -4644,7 +4646,8 @@ public class MainActivity extends Activity {
                 if (id == null || id.isEmpty())
                     throw new Exception("快照创建返回空 id");
                 // 票据更旧的迟到 begin 不覆盖新任务 active（set 返回 false）
-                activeSnap.set(ws, id, owner, ticket);
+                if (!activeSnap.set(ws, id, owner, ticket))
+                    return Verify.failed("快照创建失败: 已有更新的任务登记，本快照未生效");
                 // cleanLimits 接线：自动保留最近 10 个完好快照（损坏/active/
                 // .begin 不删）；本次快照与当前 active 都保护，迟到旧 begin
                 // 的清理不误删新任务 active。清理失败不影响快照已创建。
