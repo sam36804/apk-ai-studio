@@ -1,3 +1,9 @@
+## v2.3
+- 分享接收：Manifest 注册 SEND/SEND_MULTIPLE/VIEW（APK MIME + .apk 后缀兜底 + octet-stream 分享），分享或打开 APK 自动流式导入、校验 AndroidManifest、建工作区、设为分析目标回对话页；singleTop + onNewIntent，页面未加载完回调排队不丢；文件名净化、同名加时间戳、非 APK 拒绝。
+
+## v2.2
+- 对话页新增分析目标栏与「选择应用」弹窗：已安装应用（可搜索）/已有工作区/文件管理器选 APK/输入路径，选中设为当前目标并回对话页显示名称与包名，可切换、清除；Agent 与普通聊天系统上下文带当前目标。
+
 ## v2.1
 - Agent run_command/write_file 默认直接执行不弹窗（root 同样）；新增「执行前确认」开关默认关，可开回。
 - Agent 步数上限默认 50（我的→Agent 执行可调），到上限给「继续执行」按钮。
