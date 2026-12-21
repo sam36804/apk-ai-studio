@@ -4,7 +4,7 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
-## 功能（v2.6：Agent 不卡死 + 改包补齐 + 打包安装闭环）
+## 功能（v2.7：修假成功与丢数据（复核报告 P0/P1/P2））
 - Agent 工具全部后台线程执行，界面可滚动/切换；Agent 可停止（取消 HTTP 与工具进程），单工具超时可调、超时回传已输出部分。
 - Manifest 结构化编辑：versionName 任意长度、versionCode、应用名、权限增删、组件 exported；resources.arsc 字符串浏览/搜索/等长替换；Dex 字符串等长替换并修复 checksum/SHA-1；图标替换各密度。
 - 打包安装闭环：install_apk/launch_app/force_stop 工具，打包卡片安装/安装并启动/分享，失败自动附 logcat 崩溃段；产物不覆盖、失败报阶段、支持自定义 keystore。

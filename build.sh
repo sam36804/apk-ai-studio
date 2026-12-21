@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 # 版本单一来源（界面 APP_VERSION 需同步）
-VERSION_NAME="${VERSION_NAME:-2.6}"
-VERSION_CODE="${VERSION_CODE:-29}"
+VERSION_NAME="${VERSION_NAME:-2.7}"
+VERSION_CODE="${VERSION_CODE:-30}"
 # 工具链可参数化：TOOLS / JAVA_HOME / BT / ANDROID_JAR 环境变量覆盖
 TOOLS="${TOOLS:-$HOME/workspace/kaiadan_apk/tools}"
 export JAVA_HOME="${JAVA_HOME:-$TOOLS/jdk}"
