@@ -91,7 +91,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <div id="scrim" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
   <h2>🔧 APK AI 工坊</h2>
-  <div class="small">v2.4 · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
+  <div class="small">v2.5 · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
   <div class="sect" style="margin-left:0">导航</div>
   <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
   <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
@@ -327,7 +327,7 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label">💾 存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
-  <div class="card small"><b>APK AI 工坊 v2.4</b><br>
+  <div class="card small"><b>APK AI 工坊 v2.5</b><br>
     界面大改：对话 Agent 为首页核心，应用/工具箱/终端/我的四区，工作区/分析/Dex/日志/打包作为工具融入；新增抽屉会话、附件上下文、语音输入入口、MCP 配置与连通测试、性能页、浏览器入口、主题色。<br>
     边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
@@ -1116,7 +1116,7 @@ function testMcp(i){
   var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
   if(m.token)headers['Authorization']='Bearer '+m.token;
   B.httpPost(m.url,JSON.stringify(headers),JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',
-    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.4'}}}),id);
+    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.5'}}}),id);
 }
 renderMcp();
 // 性能
