@@ -104,7 +104,38 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (intent != null && "com.lvmancang.apkaistudio.INSTALL_STATUS"
+                .equals(intent.getAction())) {
+            handleInstallStatus(intent);
+            return;
+        }
         handleShareIntent(intent);
+    }
+
+    private void handleInstallStatus(Intent intent) {
+        int status = intent.getIntExtra(
+                android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
+        String msg = intent.getStringExtra(
+                android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE);
+        if (status == android.content.pm.PackageInstaller
+                .STATUS_PENDING_USER_ACTION) {
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                try { startActivity(confirm); } catch (Exception e) {
+                    queueJs("window.__updateInstallResult && "
+                        + "window.__updateInstallResult("
+                        + JSONObject.quote("ERROR: 调起安装确认失败: "
+                            + e.getMessage()) + ")");
+                }
+                return;
+            }
+        }
+        String r = status == android.content.pm.PackageInstaller.STATUS_SUCCESS
+                ? "OK 安装成功，重启工坊即是新版"
+                : "ERROR: 安装未完成（status=" + status + "）"
+                    + (msg == null ? "" : "：" + msg);
+        queueJs("window.__updateInstallResult && window.__updateInstallResult("
+                + JSONObject.quote(r) + ")");
     }
 
     // 分享/打开 APK：复制导入、校验、回调页面设为分析目标
@@ -1860,6 +1891,10 @@ public class MainActivity extends Activity {
             if ("rootCheck".equals(m)) return rootCheck();
             if ("listApps".equals(m)) return listApps();
             if ("listProjects".equals(m)) return listProjects();
+            if ("checkUpdate".equals(m)) return checkUpdate();
+            if ("downloadUpdate".equals(m))
+                return downloadUpdate(a.optString(0), a.optString(1), a.optLong(2));
+            if ("installUpdate".equals(m)) return installUpdate(a.optString(0));
             return "ERROR: 未知异步方法 " + m;
         }
 
@@ -6571,6 +6606,200 @@ public class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Exception ignored) {}
+        }
+
+
+        // ---- v3.1.0 更新检测：GitHub Releases ----
+        private boolean updateHostOk(String host) {
+            return "github.com".equals(host) || "api.github.com".equals(host)
+                    || "objects.githubusercontent.com".equals(host)
+                    || "release-assets.githubusercontent.com".equals(host);
+        }
+        private HttpURLConnection updateConn(String url) throws Exception {
+            String cur = url;
+            for (int hop = 0; hop < 6; hop++) {
+                java.net.URL u = new java.net.URL(cur);
+                if (!"https".equals(u.getProtocol()) || !updateHostOk(u.getHost()))
+                    throw new Exception("更新地址不合法（只许 GitHub https）: " + cur);
+                HttpURLConnection c = (HttpURLConnection) u.openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(60000);
+                c.setRequestProperty("User-Agent", "APK-AI-Studio-Update");
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                int code = c.getResponseCode();
+                if (code >= 300 && code < 400) {
+                    String loc = c.getHeaderField("Location");
+                    c.disconnect();
+                    if (loc == null) throw new Exception("重定向无 Location");
+                    cur = new java.net.URL(u, loc).toString();
+                    continue;
+                }
+                return c;
+            }
+            throw new Exception("重定向次数过多");
+        }
+        private String checkUpdate() {
+            HttpURLConnection c = null;
+            try {
+                c = updateConn("https://api.github.com/repos/sam36804/"
+                        + "apk-ai-studio/releases/latest");
+                int code = c.getResponseCode();
+                InputStream in = code >= 200 && code < 300
+                        ? c.getInputStream() : c.getErrorStream();
+                String body = in == null ? "" : readAllLimited(in, 1000000);
+                if (code < 200 || code >= 300)
+                    return "ERROR: GitHub 返回 HTTP " + code + "，稍后再试";
+                return body;
+            } catch (Exception e) {
+                return "ERROR: 检查更新失败（网络？）: " + e.getMessage();
+            } finally { if (c != null) c.disconnect(); }
+        }
+        private String certSha(PackageInfo pi) throws Exception {
+            android.content.pm.Signature[] sigs = null;
+            if (android.os.Build.VERSION.SDK_INT >= 28
+                    && pi.signingInfo != null)
+                sigs = pi.signingInfo.getApkContentsSigners();
+            if ((sigs == null || sigs.length == 0) && pi.signatures != null)
+                sigs = pi.signatures;
+            if (sigs == null || sigs.length == 0) return "";
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] d = md.digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        }
+        private long versionCodeOf(PackageInfo pi) {
+            return android.os.Build.VERSION.SDK_INT >= 28
+                    ? pi.getLongVersionCode() : pi.versionCode;
+        }
+        private String downloadUpdate(String url, String name, long expectSize) {
+            HttpURLConnection c = null;
+            File part = null;
+            try {
+                String safe = sanitizeName(name);
+                File dir = new File(getCacheDir(), "updates");
+                dir.mkdirs();
+                File dst = new File(dir, safe);
+                part = new File(dir, safe + ".part");
+                c = updateConn(url);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 300)
+                    return "ERROR: 下载失败 HTTP " + code;
+                long total = c.getContentLengthLong();
+                if (total <= 0) total = expectSize;
+                InputStream in = c.getInputStream();
+                FileOutputStream fos = new FileOutputStream(part);
+                byte[] buf = new byte[65536];
+                int n; long done = 0; int lastPct = -1;
+                while ((n = in.read(buf)) > 0) {
+                    fos.write(buf, 0, n);
+                    done += n;
+                    if (done > 200L * 1024 * 1024) {
+                        fos.close(); in.close();
+                        throw new Exception("更新包过大（>200MB），已中止");
+                    }
+                    int pct = total > 0 ? (int) (done * 100 / total) : -1;
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        jsCallback("window.__updateProgress && "
+                            + "window.__updateProgress(" + pct + "," + done
+                            + "," + total + ")");
+                    }
+                }
+                fos.close(); in.close();
+                if (expectSize > 0 && done != expectSize) {
+                    part.delete();
+                    return "ERROR: 下载大小不符（" + done + " / "
+                            + expectSize + "），已删除残包";
+                }
+                int flags = android.os.Build.VERSION.SDK_INT >= 28
+                        ? PackageManager.GET_SIGNING_CERTIFICATES
+                        : PackageManager.GET_SIGNATURES;
+                PackageInfo apk = getPackageManager()
+                        .getPackageArchiveInfo(part.getAbsolutePath(), flags);
+                if (apk == null) {
+                    part.delete();
+                    return "ERROR: 下载的不是有效 APK，已删除";
+                }
+                if (!getPackageName().equals(apk.packageName)) {
+                    part.delete();
+                    return "ERROR: 更新包包名不符（" + apk.packageName
+                            + "），已删除";
+                }
+                PackageInfo self = getPackageManager()
+                        .getPackageInfo(getPackageName(), flags);
+                if (versionCodeOf(apk) <= versionCodeOf(self)) {
+                    part.delete();
+                    return "ERROR: 更新包版本不比当前新（"
+                            + apk.versionName + "），已删除";
+                }
+                String a = certSha(apk), b = certSha(self);
+                if (a.isEmpty() || !a.equals(b)) {
+                    part.delete();
+                    return "ERROR: 更新包签名与当前不一致，拒绝安装";
+                }
+                if (dst.exists()) dst.delete();
+                if (!part.renameTo(dst))
+                    return "ERROR: 下载完成但落盘失败";
+                JSONObject o = new JSONObject();
+                o.put("path", dst.getAbsolutePath());
+                o.put("versionName", apk.versionName);
+                o.put("size", done);
+                return o.toString();
+            } catch (Exception e) {
+                if (part != null) part.delete();
+                return "ERROR: 下载更新失败: " + e.getMessage();
+            } finally { if (c != null) c.disconnect(); }
+        }
+        private String installUpdate(String path) {
+            try {
+                File f = new File(path);
+                File dir = new File(getCacheDir(), "updates")
+                        .getCanonicalFile();
+                if (!f.getCanonicalFile().getParentFile().equals(dir)
+                        || !f.isFile())
+                    return "ERROR: 只能安装已下载到更新目录的包";
+                if (android.os.Build.VERSION.SDK_INT >= 26
+                        && !getPackageManager().canRequestPackageInstalls()) {
+                    Intent i = new Intent(android.provider.Settings
+                            .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                    return "NEED_PERMISSION 已打开「安装未知应用」授权页，"
+                            + "允许工坊安装后回来再点一次安装";
+                }
+                android.content.pm.PackageInstaller pi =
+                        getPackageManager().getPackageInstaller();
+                android.content.pm.PackageInstaller.SessionParams params =
+                        new android.content.pm.PackageInstaller.SessionParams(
+                            android.content.pm.PackageInstaller.SessionParams
+                                .MODE_FULL_INSTALL);
+                params.setAppPackageName(getPackageName());
+                int sid = pi.createSession(params);
+                android.content.pm.PackageInstaller.Session session =
+                        pi.openSession(sid);
+                OutputStream out = session.openWrite("update.apk", 0, f.length());
+                FileInputStream in = new FileInputStream(f);
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                session.fsync(out);
+                in.close(); out.close();
+                Intent status = new Intent(
+                        "com.lvmancang.apkaistudio.INSTALL_STATUS");
+                status.setClass(MainActivity.this, MainActivity.class);
+                int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                        | (android.os.Build.VERSION.SDK_INT >= 31
+                            ? android.app.PendingIntent.FLAG_MUTABLE : 0);
+                android.app.PendingIntent pending =
+                        android.app.PendingIntent.getActivity(
+                            MainActivity.this, sid, status, piFlags);
+                session.commit(pending.getIntentSender());
+                session.close();
+                return "OK 已提交安装，系统弹窗确认后完成";
+            } catch (Exception e) {
+                return "ERROR: 安装失败: " + e.getMessage();
+            }
         }
 
         @JavascriptInterface
