@@ -1821,6 +1821,22 @@ test('v350', '工具注册表与信封：partial不算success', async () => {
   assert(env.success === false, 'partial 被算 success');
 });
 
+test('v410','流式增量拼 tool_calls/参数/正文',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;const acc=sb.newStreamAcc();
+ sb.streamAccFeed(acc,'data: {"choices":[{"delta":{"content":"你","tool_calls":[{"index":0,"id":"c1","function":{"name":"read_","arguments":"{\\\"pa"}}]}}]}\n\n',false);
+ sb.streamAccFeed(acc,'data: {"choices":[{"delta":{"content":"好","tool_calls":[{"index":0,"function":{"name":"file","arguments":"th\\\":\\\"a\\\"}"}}]},"finish_reason":"tool_calls"}]}\n\ndata: [DONE]\n\n',true);
+ assert(acc.content==='你好'&&acc.toolCalls[0].function.name==='read_file'&&JSON.parse(acc.toolCalls[0].function.arguments).path==='a','流式拼装错 '+JSON.stringify(acc));
+ assert(sb.TOOL_SPECS.write_file.injectBlocked&&sb.TOOL_SPECS.read_file.readOnly&&sb.CONFIRM_TOOLS.write_file,'工具规格派生错 '+JSON.stringify(sb.TOOL_SPECS&&sb.TOOL_SPECS.write_file));
+});
+test('v410','method_hook 配置往返与校验',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const list=sb.lpParse('x\t1\tcom.a\tmethod_hook\tH\tcom.a.Main\tfoo\t\tboolean:true\t1\n');
+ assert(list[0].type==='method_hook'&&list[0].returnSpec==='boolean:true'&&list[0].logArgs,'解析错');
+ assert(sb.lpParse(sb.lpSerialize(list))[0].returnSpec==='boolean:true','往返错');
+ assert(!sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'foo',return_value:'int:0',log_args:true}).error,'校验误拒');
+ assert(sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'foo',return_value:'bad:1'}).error,'坏返回值未拒');
+});
+
 (async () => {
   console.log('目标: ' + htmlPath);
   let pass = 0, fail = 0; const byGroup = {};
