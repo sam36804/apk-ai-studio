@@ -1,3 +1,6 @@
+## v2.4
+Agent 工具默认开启并持久化；系统提示硬性规则（运行在手机工坊内、必须实际调用工具、禁止声称不能写入/只给脚本，自定义提示词也追加）；新增 pack_apk（打包到工作区 out/ 回报路径大小，Packer 排除 out/）与 copy/move/delete 文件工具；tool_choice=auto。
+
 ## v2.3
 - 分享接收：Manifest 注册 SEND/SEND_MULTIPLE/VIEW（APK MIME + .apk 后缀兜底 + octet-stream 分享），分享或打开 APK 自动流式导入、校验 AndroidManifest、建工作区、设为分析目标回对话页；singleTop + onNewIntent，页面未加载完回调排队不丢；文件名净化、同名加时间戳、非 APK 拒绝。
 
