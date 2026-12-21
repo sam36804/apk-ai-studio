@@ -31,6 +31,65 @@ public class LsposedJavaTest {
                 .isEmpty());
         check("method_log 字段", "com.x.Main".equals(list.get(2).cls)
                 && "onCreate".equals(list.get(2).method));
+        // ---- v3.7.1 首次落盘 + 序号双通道取新 ----
+        String first = PluginConfig.firstPersistText(null, null);
+        check("首次无文件落盘默认探针且启用",
+                first != null && PluginConfig.parse(first).size() == 1
+                        && PluginConfig.parse(first).get(0).enabled
+                        && PluginConfig.seqOf(first) == 1);
+        check("文件已存在不覆盖落盘",
+                PluginConfig.firstPersistText(
+                        "x\t0\t\tprobe\t已关\t\t\n", null) == null);
+        check("空文件(删光插件)不复活默认探针",
+                PluginConfig.firstPersistText("", null) == null);
+        String stalePrefs = PluginConfig.withSeq(
+                "p1\t1\t\tprobe\t探针\t\t\n", 3);
+        String firstOverStale = PluginConfig.firstPersistText(null, stalePrefs);
+        check("首次落盘序号盖过旧 prefs 残留",
+                PluginConfig.seqOf(firstOverStale) == 4);
+        check("序号往返+旧配置序号0",
+                PluginConfig.seqOf(PluginConfig.withSeq(text, 7)) == 7
+                        && PluginConfig.seqOf(text) == 0
+                        && PluginConfig.parse(
+                                PluginConfig.withSeq(text, 7)).size() == 3);
+        check("nextSeq 取两边最大值+1",
+                PluginConfig.nextSeq(PluginConfig.withSeq(text, 5),
+                        PluginConfig.withSeq(text, 9)) == 10
+                        && PluginConfig.nextSeq(null, null) == 1);
+        // 同步失败场景：prefs 旧序号仍启用，文件新序号已关闭 -> 取文件
+        String prefsOldOn = PluginConfig.withSeq(
+                "p1\t1\t\tprobe\t探针\t\t\n", 2);
+        String fileNewOff = PluginConfig.withSeq(
+                "p1\t0\t\tprobe\t探针\t\t\n", 3);
+        String chosen = PluginConfig.chooseConfig(prefsOldOn, fileNewOff, true);
+        check("prefs 过期取文件新配置(关掉的不复活)",
+                chosen == fileNewOff
+                        && !PluginConfig.parse(chosen).get(0).enabled);
+        check("prefs 更新时取 prefs",
+                PluginConfig.chooseConfig(fileNewOff, prefsOldOn, true)
+                        == fileNewOff);
+        check("同序号以文件为准",
+                PluginConfig.chooseConfig(
+                        PluginConfig.withSeq("p1\t1\t\tprobe\t旧\t\t\n", 4),
+                        PluginConfig.withSeq("p1\t0\t\tprobe\t新\t\t\n", 4),
+                        true).contains("新"));
+        check("旧版双0序号以文件为准(纠正旧同步失败残留)",
+                PluginConfig.chooseConfig(
+                        "p1\t1\t\tprobe\t旧启用\t\t\n",
+                        "p1\t0\t\tprobe\t新关闭\t\t\n", true)
+                        .contains("新关闭"));
+        check("文件确认不存在 fail-closed 不拿 prefs 复活",
+                PluginConfig.chooseConfig(prefsOldOn, null, true) == null);
+        check("Provider 不可达退回 prefs(主通道)",
+                PluginConfig.chooseConfig(prefsOldOn, null, false)
+                        == prefsOldOn);
+        check("两路皆无 fail-closed",
+                PluginConfig.chooseConfig(null, null, false) == null
+                        && PluginConfig.chooseConfig(null, null, true) == null);
+        check("空配置(删光)序号文本解析为空",
+                PluginConfig.parse(PluginConfig.withSeq("", 6)).isEmpty()
+                        && PluginConfig.seqOf(
+                                PluginConfig.withSeq("", 6)) == 6);
         System.out.println("----\nlsposed-java: " + pass + " pass / "
                 + fail + " fail");
         if (fail > 0) System.exit(1);

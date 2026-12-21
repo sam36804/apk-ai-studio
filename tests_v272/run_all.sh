@@ -22,16 +22,23 @@ if [ $# -ge 1 ]; then
   HTML="$1"
   echo "---- 使用指定 HTML（未拼装）: $HTML ----"
 else
-  echo "---- 拼前端 tools/assemble.py ----"
-  if ! python3 tools/assemble.py; then
-    echo "FAIL assemble 拼前端失败，终止（不测旧 bundle）"
+  echo "---- 校验前端源码/产物一致 tools/assemble.py --check ----"
+  if ! python3 tools/assemble.py --check; then
+    echo "FAIL 前端源码与产物分叉，终止（改 app/web 后先 python3 tools/assemble.py 重新生成）"
     exit 1
+  fi
+  # task.js 纯逻辑测试（新功能核心逻辑）
+  if [ -f tests_v272/task_engine_test.js ]; then
+    node tests_v272/task_engine_test.js || note_fail "[js] task_engine_test.js"
   fi
   HTML="app/assets/index.html"
 fi
 [ -f "$HTML" ] || { echo "FAIL HTML 不存在: $HTML"; exit 1; }
 
 node tests_v272/run_tests.js "$HTML" || note_fail "[js] run_tests.js"
+if [ -f tests_v272/merge_v380_test.js ]; then
+  node tests_v272/merge_v380_test.js || note_fail "[js] merge_v380_test.js"
+fi
 node tests_v272/process_tree_test.js || note_fail "[js] process_tree_test.js"
 node tests_v272/loop_test.js || note_fail "[js] loop_test.js"
 
@@ -95,7 +102,10 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/Step2JavaTest.java" \
     "$ROOT/tests_v272/Step3JavaTest.java" \
     "$ROOT/tests_v272/Step4JavaTest.java" \
-    "$ROOT/tests_v272/LsposedJavaTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/LsposedJavaTest.java" \
+    "$ROOT/tests_v272/InjectGuardTest.java" \
+    "$ROOT/tests_v272/DexIndexTest.java" \
+    "$ROOT/tests_v272/ProjectOpsTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -116,6 +126,18 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR" \
      com.lvmancang.apkaistudio.LsposedJavaTest) \
     || note_fail "[java] LsposedJavaTest"
+  (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR" \
+     com.lvmancang.apkaistudio.InjectGuardTest) \
+    || note_fail "[java] InjectGuardTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR" \
+     com.lvmancang.apkaistudio.DexIndexTest) \
+    || note_fail "[java] DexIndexTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR" \
+     com.lvmancang.apkaistudio.ProjectOpsTest) \
+    || note_fail "[java] ProjectOpsTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

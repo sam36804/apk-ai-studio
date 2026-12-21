@@ -158,6 +158,39 @@ function assert(cond, msg) { if (!cond) throw new Error(msg || '断言失败'); 
 test('baseline', 'JS 语法可编译（node vm.Script）', async () => {
   new vm.Script(src);
 });
+test('v320', '项目记忆按工作区隔离并限制长度', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/demo-a';
+  const keyA = sandbox.projectStoreKey('project_memory');
+  sandbox.lsSet(keyA, '架构：Java + WebView');
+  assert(sandbox.projectMemory() === '架构：Java + WebView', '项目记忆读取失败');
+  sandbox.wsPath = '/projects/demo-b';
+  assert(sandbox.projectMemory() === '', '不同工作区串记忆');
+  sandbox.wsPath = '/projects/demo-a';
+  assert(sandbox.projectMemory() === '架构：Java + WebView', '切回工作区后记忆丢失');
+});
+test('v320', '任务计划按工作区持久化并保留勾选状态', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/demo-a';
+  assert(sandbox.setProjectPlan(['分析结构', '修复构建']), '计划保存失败');
+  let plan = sandbox.projectPlan(); plan[0].done = true; sandbox.saveProjectPlan(plan);
+  sandbox.wsPath = '/projects/demo-b';
+  assert(sandbox.projectPlan().length === 0, '不同工作区共享任务计划');
+  sandbox.wsPath = '/projects/demo-a';
+  plan = sandbox.projectPlan();
+  assert(plan.length === 2 && plan[0].done && !plan[1].done, '计划状态未持久化');
+  assert(sandbox.setProjectPlan(['分析结构', '修复构建', '真机验证']), '计划更新失败');
+  plan = sandbox.projectPlan();
+  assert(plan.length === 3 && plan[0].done && !plan[2].done, '更新计划时未保留已有完成状态');
+});
+test('v320', 'Agent 项目记忆工具可写入并读取当前工作区', async () => {
+  const { sandbox } = load();
+  sandbox.wsPath = '/projects/agent-memory';
+  const w = await sandbox.runToolAsync('project_memory_write', { content: '构建命令：bash build.sh\n状态：待真机验证' }, null);
+  assert(/已保存/.test(w), '写入工具未报告保存成功：' + w);
+  const r = await sandbox.runToolAsync('project_memory_read', {}, null);
+  assert(/bash build.sh/.test(r) && /待真机验证/.test(r), '读取工具未返回记忆：' + r);
+});
 test('baseline', '正常 tool_calls：执行→结果回传→完成→agentRun 归 null', async () => {
   const { sandbox, rec } = load({ modelQueue: [
     { content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'todo_write', arguments: '{"items":["a"]}' } }] },
@@ -1197,6 +1230,26 @@ test('v285', '工具参数schema："false"不转true、缺content不覆盖、未
   const ok = await settle(sandbox.runToolAsync('write_file', { path: '/ws/a.txt', content: '' }, null));
   assert(ok.ok && /writeFile/.test(ok.v), '显式空 content 应可写: ' + JSON.stringify(ok));
 });
+test('v330', 'replace_text 精确补丁：参数校验、原子桥调用与结果回传', async () => {
+  const ctx = load({ bridgeHandler: (method, args) =>
+    method === 'replaceText'
+      ? (args[0] === '/ws/A.java' && args[1] === 'int a = 1;'
+          && args[2] === 'int a = 2;' && args[3] === 1
+          ? '[状态: verified] 精确补丁已原子写入；匹配 1 处；SHA-256 abc'
+          : 'ERROR: 参数不匹配')
+      : 'bridge-ok:' + method });
+  const { sandbox, rec } = ctx;
+  const bad = await settle(sandbox.runToolAsync('replace_text',
+    { path: '/ws/A.java', expected_old: '', replacement: 'x' }, null));
+  assert(bad.ok && /^ERROR:/.test(bad.v), '空 expected_old 未拒绝');
+  assert(rec.bridge.length === 0, '非法补丁仍调用 Java 桥');
+  const good = await settle(sandbox.runToolAsync('replace_text',
+    { path: '/ws/A.java', expected_old: 'int a = 1;', replacement: 'int a = 2;' }, null));
+  assert(good.ok && /\[状态: verified\]/.test(good.v), '有效补丁未返回 verified: ' + JSON.stringify(good));
+  const call = rec.bridge.find(x => x.method === 'replaceText');
+  assert(call && JSON.stringify(call.args) === JSON.stringify(['/ws/A.java','int a = 1;','int a = 2;',1]),
+    'Java 桥参数不正确: ' + JSON.stringify(call));
+});
 test('v285', 'localStorage坏数据容错：整页初始化不中断、坏项过滤、sysPrompt/草稿恢复', async () => {
   const ctx = load({ storage: {
     apkstudio_ai: '{"baseUrl":123,"model":null,"key":{}}',
@@ -1704,8 +1757,13 @@ test('v312', '公开版有新版：按钮可用且可下载安装', async () => 
   sb.updateAction();
   assert(await waitFor(() => ctx.rec.bridge.some(c => c.method === 'downloadUpdate')),
     '公开版未调用 downloadUpdate');
+  // v3.5 状态机：下载完成不自动安装，用户再点才装
+  await sleep(50);
+  assert(!ctx.rec.bridge.some(c => c.method === 'installUpdate'),
+    '公开版下载后自动安装了（应等用户确认）');
+  sb.updateAction();
   assert(await waitFor(() => ctx.rec.bridge.some(c => c.method === 'installUpdate')),
-    '公开版下载后未调用 installUpdate');
+    '公开版点安装未调用 installUpdate');
 });
 test('v312', '个人版无新版：不弹窗不误报', async () => {
   const ctx = load(updateEnv(true, 'v0.0.1')); const sb = ctx.sandbox;
@@ -1723,7 +1781,7 @@ test('v313', '有新版无APK附件：单独提示不谎报最新', async () => 
     return 'bridge-ok:' + m; } });
   const sb = ctx.sandbox;
   await sb.checkUpdate(true);
-  assert(/没有 APK 安装包附件/.test(ctx.els.updateStatus.textContent),
+  assert(/没有可用的正式安装包|没有 APK 安装包附件/.test(ctx.els.updateStatus.textContent),
     '无附件未单独提示: ' + ctx.els.updateStatus.textContent);
   assert(!/已是最新版本/.test(ctx.els.updateStatus.textContent), '无附件谎报最新');
   assert(!ctx.els.updateBox || ctx.els.updateBox.style.display !== 'block', '无附件不应弹下载窗');
@@ -1735,133 +1793,33 @@ test('v313', 'downloadUpdate不在修改互斥集', async () => {
   assert(m && /installUpdate/.test(m[0]), 'installUpdate 应仍在互斥集');
 });
 
-/* ---------- v3.3 合并：项目记忆/持久计划/replace_text（另一 AI） ---------- */
-test('v330', '项目记忆按工作区隔离并限制长度', async () => {
-  const { sandbox } = load();
-  sandbox.wsPath = '/projects/demo-a';
-  const keyA = sandbox.projectStoreKey('project_memory');
-  sandbox.lsSet(keyA, '架构：Java + WebView');
-  assert(sandbox.projectMemory() === '架构：Java + WebView', '项目记忆读取失败');
-  sandbox.wsPath = '/projects/demo-b';
-  assert(sandbox.projectMemory() === '', '不同工作区串记忆');
-  sandbox.wsPath = '/projects/demo-a';
-  assert(sandbox.projectMemory() === '架构：Java + WebView', '切回工作区后记忆丢失');
+test('v350', '任务计划：依赖校验/假完成拒绝/进度只计done', async () => {
+  const ctx = load({ storage: AI_STORAGE }); const sb = ctx.sandbox;
+  sb.wsPath = '/ws/demo';
+  assert(/已保存/.test(sb.saveTaskPlan('目标', [
+    { id: 'a', title: '分析', readOnly: true },
+    { id: 'b', title: '修改', dependsOn: ['a'] }])), '计划保存失败');
+  assert(/依赖未完成/.test(sb.updateTaskStep('b', 'done')), '依赖未完成竟可标done');
+  sb.updateTaskStep('a', 'done');
+  assert(/进度 1\/2/.test(sb.updateTaskStep('b', 'failed', '', 'boom')), '进度口径错');
+  assert(/依赖不存在/.test(sb.saveTaskPlan('x', [{ id: 'a', dependsOn: ['zz'] }])), '坏依赖未拒绝');
 });
-test('v330', '任务计划按工作区持久化并保留勾选状态', async () => {
-  const { sandbox } = load();
-  sandbox.wsPath = '/projects/demo-a';
-  assert(sandbox.setProjectPlan(['分析结构', '修复构建']), '计划保存失败');
-  let plan = sandbox.projectPlan(); plan[0].done = true; sandbox.saveProjectPlan(plan);
-  sandbox.wsPath = '/projects/demo-b';
-  assert(sandbox.projectPlan().length === 0, '不同工作区共享任务计划');
-  sandbox.wsPath = '/projects/demo-a';
-  plan = sandbox.projectPlan();
-  assert(plan.length === 2 && plan[0].done && !plan[1].done, '计划状态未持久化');
-  assert(sandbox.setProjectPlan(['分析结构', '修复构建', '真机验证']), '计划更新失败');
-  plan = sandbox.projectPlan();
-  assert(plan.length === 3 && plan[0].done && !plan[2].done, '更新计划时未保留已有完成状态');
+test('v350', '记忆边角：改名迁移/删除清键/空写拒绝', async () => {
+  const ctx = load({ storage: AI_STORAGE }); const sb = ctx.sandbox;
+  sb.wsPath = '/ws/old';
+  sb.localStorage.setItem(sb.projectStoreKey('project_memory'), '记忆内容');
+  sb.migrateProjectStore('/ws/old', '/ws/new');
+  sb.wsPath = '/ws/new';
+  assert(sb.projectMemory() === '记忆内容', '改名后记忆丢失');
+  sb.clearProjectStore('/ws/new');
+  assert(sb.projectMemory() === '', '删除后记忆残留');
 });
-test('v330', 'Agent 项目记忆工具可写入并读取当前工作区', async () => {
-  const { sandbox } = load();
-  sandbox.wsPath = '/projects/agent-memory';
-  const w = await sandbox.runToolAsync('project_memory_write', { content: '构建命令：bash build.sh\n状态：待真机验证' }, null);
-  assert(/已保存/.test(w), '写入工具未报告保存成功：' + w);
-  const r = await sandbox.runToolAsync('project_memory_read', {}, null);
-  assert(/bash build.sh/.test(r) && /待真机验证/.test(r), '读取工具未返回记忆：' + r);
+test('v350', '工具注册表与信封：partial不算success', async () => {
+  const ctx = load({ storage: AI_STORAGE }); const sb = ctx.sandbox;
+  assert(sb.TaskEngine && sb.TaskEngine.listTools().length >= 30, '注册表工具不足');
+  const env = JSON.parse(sb.toolEnvelope('pack_apk', '[状态: partial] 部分完成'));
+  assert(env.success === false, 'partial 被算 success');
 });
-test('v330', 'replace_text 精确补丁：参数校验、原子桥调用与结果回传', async () => {
-  const ctx = load({ bridgeHandler: (method, args) =>
-    method === 'replaceText'
-      ? (args[0] === '/ws/A.java' && args[1] === 'int a = 1;'
-          && args[2] === 'int a = 2;' && args[3] === 1
-          ? '[状态: verified] 精确补丁已原子写入；匹配 1 处；SHA-256 abc'
-          : 'ERROR: 参数不匹配')
-      : 'bridge-ok:' + method });
-  const { sandbox, rec } = ctx;
-  const bad = await settle(sandbox.runToolAsync('replace_text',
-    { path: '/ws/A.java', expected_old: '', replacement: 'x' }, null));
-  assert(bad.ok && /^ERROR:/.test(bad.v), '空 expected_old 未拒绝');
-  assert(rec.bridge.length === 0, '非法补丁仍调用 Java 桥');
-  const good = await settle(sandbox.runToolAsync('replace_text',
-    { path: '/ws/A.java', expected_old: 'int a = 1;', replacement: 'int a = 2;' }, null));
-  assert(good.ok && /\[状态: verified\]/.test(good.v), '有效补丁未返回 verified: ' + JSON.stringify(good));
-  const call = rec.bridge.find(x => x.method === 'replaceText');
-  assert(call && JSON.stringify(call.args) === JSON.stringify(['/ws/A.java','int a = 1;','int a = 2;',1]),
-    'Java 桥参数不正确: ' + JSON.stringify(call));
-});
-
-test('v330', '合并：记忆 append 不丢旧事实+疑似密钥拒绝+结构化 todo 持久计划+replaceText 互斥', async () => {
-  const { sandbox } = load();
-  sandbox.wsPath = '/projects/merge';
-  await sandbox.runToolAsync('project_memory_write', { content: '架构：Java' }, null);
-  const ap = await sandbox.runToolAsync('project_memory_write', { content: '构建：bash build.sh', mode: 'append' }, null);
-  assert(/已保存/.test(ap) && /架构：Java/.test(sandbox.projectMemory()) && /bash build.sh/.test(sandbox.projectMemory()), 'append 丢旧事实');
-  const bad = await sandbox.runToolAsync('project_memory_write', { content: 'api_key=abcd1234efgh5678' }, null);
-  assert(/^ERROR:/.test(bad) && !/abcd1234/.test(sandbox.projectMemory()), '疑似密钥未拒绝');
-  const td = await sandbox.runToolAsync('todo_write', { items: [{ title: '改文件', tool: 'replace_text' }, '验证'] }, null);
-  assert(/已更新/.test(td) && sandbox.projectPlan().length === 2 && sandbox.projectPlan()[0].text === '改文件', '结构化 todo 未持久化计划: ' + td);
-  assert(sandbox.BRIDGE_MUTATING.replaceText === 1, 'replaceText 未纳入桥互斥');
-});
-
-/* ---------- v3.2 任务引擎 ---------- */
-test('v320', '结构化规划+持久化+统一信封+完成报告', async () => {
-  const ctx = load({ storage: AI_STORAGE, modelQueue: [
-    { content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'todo_write',
-      arguments: JSON.stringify({ items: [{ title: '改文件', tool: 'write_file', risk: '覆盖', verify: '打包' }, '验证'] }) } }] },
-    { content: '完成' }],
-    bridgeHandler: m => m === 'snapshotBegin' ? 'snap-320' : 'bridge-ok:' + m });
-  const sb = ctx.sandbox; sb.wsPath = '/ws/test';
-  sb.sendAgent('多步任务', S);
-  assert(await waitFor(() => sb.agentRun === null), '任务未完成');
-  const hist = sb.taskHistory();
-  assert(hist.length && hist[0].status === 'done', '历史无 done 任务');
-  assert(hist[0].snapshotId === 'snap-320', '快照未记录');
-  assert(hist[0].steps.some(x => x.title === '改文件' && x.tool === 'write_file'), '结构化步骤丢失');
-  assert(hist[0].toolResults.length && hist[0].toolResults[0].operation === 'todo_write' &&
-    'success' in hist[0].toolResults[0] && 'validation' in hist[0].toolResults[0], '信封不统一');
-  assert(hist[0].report && hist[0].report.stepsTotal >= 4, '完成报告缺失');
-  assert(!sb.loadTask(), '完成后 current 应清除');
-});
-test('v320', '暂停在边界生效、继续恢复', async () => {
-  const ctx = load({ storage: AI_STORAGE, modelQueue: [
-    { content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'todo_write', arguments: '{"items":["a"]}' } }] },
-    { content: '完' }],
-    bridgeHandler: m => m === 'snapshotBegin' ? { result: 'snap-p', delay: 30 } : 'bridge-ok:' + m });
-  const sb = ctx.sandbox; sb.wsPath = '/ws/test';
-  sb.sendAgent('暂停任务', S);
-  assert(await waitFor(() => sb.agentRun && sb.agentRun.task), '任务未建');
-  sb.agentRun.pauseTask();
-  await sleep(80);
-  assert(sb.agentRun && sb.agentRun.task.status === 'paused', '未暂停');
-  assert(ctx.rec.modelReqs.length === 0, '暂停后仍调模型');
-  sb.agentRun.resumeTask();
-  assert(await waitFor(() => sb.agentRun === null), '继续后未完成');
-  assert(sb.taskHistory()[0].status === 'done', '继续后状态不对');
-});
-test('v320', '失败保留现场+重启恢复标 interrupted 不自动重跑', async () => {
-  const ctx = load({ storage: AI_STORAGE });
-  const sb = ctx.sandbox;
-  const t = sb.createTaskRecord('中断任务', '/ws/test', 'com.x');
-  t.snapshotId = 'snap-x'; sb.taskSetStep(t, 'execute', 'running'); sb.persistTask(t);
-  const restored = sb.restoreInterruptedTask();
-  assert(restored && restored.status === 'interrupted', '未标 interrupted');
-  assert(restored.snapshotId === 'snap-x', '现场快照丢失');
-  assert(sb.taskHistory().some(x => x.id === t.id), '历史未保留现场');
-  const env = sb.toolResultEnvelope('pack_apk', 'ERROR: 编译失败', 12);
-  assert(env.success === false && env.validation === 'failed' && env.errorCode, '失败信封不对');
-});
-test('v320', '连续任务无串扰', async () => {
-  const ctx = load({ storage: AI_STORAGE, modelQueue: [{ content: '一' }, { content: '二' }],
-    bridgeHandler: m => m === 'snapshotBegin' ? 'snap-' + Math.random() : 'bridge-ok:' + m });
-  const sb = ctx.sandbox; sb.wsPath = '/ws/test';
-  sb.sendAgent('任务一', S);
-  assert(await waitFor(() => sb.agentRun === null), '一未完');
-  sb.sendAgent('任务二', S);
-  assert(await waitFor(() => sb.agentRun === null), '二未完');
-  const h = sb.taskHistory();
-  assert(h.length === 2 && h[0].goal === '任务二' && h[1].goal === '任务一', '历史串扰');
-});
-
 
 (async () => {
   console.log('目标: ' + htmlPath);
