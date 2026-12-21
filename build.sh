@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 # 版本单一来源（界面 APP_VERSION 需同步）
-VERSION_NAME="${VERSION_NAME:-2.7.3}"
-VERSION_CODE="${VERSION_CODE:-33}"
+VERSION_NAME="${VERSION_NAME:-2.8.0}"
+VERSION_CODE="${VERSION_CODE:-34}"
 # 工具链可参数化：TOOLS / JAVA_HOME / BT / ANDROID_JAR 环境变量覆盖
 TOOLS="${TOOLS:-$HOME/workspace/kaiadan_apk/tools}"
 export JAVA_HOME="${JAVA_HOME:-$TOOLS/jdk}"
@@ -13,6 +13,7 @@ BT="${BT:-$TOOLS/android-sdk/build-tools/34.0.0}"
 ANDROID_JAR="${ANDROID_JAR:-$TOOLS/android-sdk/platforms/android-34/android.jar}"
 APP="$PWD/app"; BUILD="$PWD/build"
 OUT="$PWD/output/APK_AI工坊_v${VERSION_NAME}.apk"
+python3 tools/assemble.py
 rm -rf "$BUILD"; mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$PWD/output"
 "$BT/aapt2" compile --dir "$APP/res" -o "$BUILD/res.zip"
 "$BT/aapt2" link -o "$BUILD/unsigned.apk" -I "$ANDROID_JAR" \

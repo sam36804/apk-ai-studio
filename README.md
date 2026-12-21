@@ -4,6 +4,12 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## 功能（v2.8.0：diff 显示/前端拆分/虚拟渲染/Actions）
+- write_file 成功后显示可展开 diff（每侧最多100行，事后记录）；断网类错误自动重试；界面按钮加大、圆角统一（小调）。
+- 前端源码拆到 app/web/（index.tpl.html/style.css/core.js/agent.js/chat.js），构建时 tools/assemble.py 拼回 app/assets/index.html；改前端改 app/web/，直接改 index.html 会被覆盖。
+- 长聊天虚拟渲染只渲染可见部分；前台服务闪退修复；新增 GitHub Actions 自动编译（.github/workflows/build.yml）。
+- 未做：Agent 流式输出、MainActivity 拆分、解包/搜索/打包提速、界面重做。真机待验：diff 显示、长聊天滚动、前台保活。
+
 ## 功能（v2.7.3：旧按钮/旋转/返回键/超时/前台保活/Split 安装）
 - 聊天追加不重建旧按钮；旋转/深色不重建、返回键转后台、长任务前台服务保活；非流式超时不再固定90秒。
 - Split 重签后 install-multiple、暂存 /data/local/tmp（base 用内置密钥重签覆盖自定义签名，签名不同需卸载重装数据清空；改 versionCode 的 split 拒绝）。

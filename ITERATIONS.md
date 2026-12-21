@@ -1,3 +1,7 @@
+## v2.8.0（versionCode 34）
+- write_file diff 显示、断网重试；界面小调；前端拆 app/web/ 构建拼 index.html（改 web/ 勿改 index）；长聊天虚拟渲染；前台服务闪退修复；GitHub Actions 自动编译。
+- 未做：流式输出、MainActivity 拆分、提速、界面重做。
+
 ## v2.7.3（versionCode 33）
 - 旧按钮失效、旋转中断、返回键误退出、90秒超时修复；前台服务保活；Split 重签 install-multiple+暂存 /data/local/tmp；版本号快捷指令收紧；429/5xx 重试、截断提示、删死代码。
 - 真机待验：split 安装（base 内置密钥重签）、前台保活/旋转长任务。
