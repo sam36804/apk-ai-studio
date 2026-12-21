@@ -8,6 +8,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.FilterOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.security.KeyStore;
@@ -32,6 +34,7 @@ public class Packer {
         List<String> strings = new ArrayList<String>();
         int stringPoolStart = -1;
         boolean utf8 = false;
+        boolean foundVersionName = false;
         int[] stringOffsets = null;
         while (pos + 8 <= data.length) {
             int type = bb.getShort(pos) & 0xffff;
@@ -68,6 +71,7 @@ public class Packer {
                             bb.putInt(a + 16, newCode);
                         }
                         if ("versionName".equals(an)) {
+                            foundVersionName = true;
                             int rawIdx = bb.getInt(a + 8);
                             int typedIdx = bb.getInt(a + 16);
                             int idx = rawIdx >= 0 ? rawIdx : typedIdx;
@@ -87,6 +91,8 @@ public class Packer {
             }
             pos += chunkSize;
         }
+        if (!foundVersionName)
+            return "ERROR: Manifest 里找不到 versionName，未做任何修改";
         FileOutputStream fos = new FileOutputStream(manifest);
         fos.write(data);
         fos.close();
@@ -136,38 +142,83 @@ public class Packer {
         }
     }
 
+    private static class CountingOutputStream extends FilterOutputStream {
+        long count = 0;
+        CountingOutputStream(OutputStream out) { super(out); }
+        public void write(int b) throws java.io.IOException {
+            out.write(b); count++;
+        }
+        public void write(byte[] b, int off, int len) throws java.io.IOException {
+            out.write(b, off, len); count += len;
+        }
+    }
+
     public static File zipWorkspace(File ws, File out) throws Exception {
-        ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(out));
-        zipDir(ws, ws, zos);
+        CountingOutputStream cos = new CountingOutputStream(
+                new FileOutputStream(out));
+        ZipOutputStream zos = new ZipOutputStream(cos);
+        zipDir(ws, ws, zos, cos);
         zos.close();
         return out;
     }
 
-    private static void zipDir(File root, File dir, ZipOutputStream zos)
+    // STORED 条目数据对齐：用 extra 填充使数据起始偏移对齐
+    // .so 对齐 4096（页对齐可直接 mmap），resources.arsc 对齐 4
+    private static void setAlignmentExtra(ZipEntry e, String rel,
+                                          CountingOutputStream cos)
             throws Exception {
+        int align = rel.endsWith(".so") ? 4096 : 4;
+        int nameLen = rel.getBytes("UTF-8").length;
+        long headerStart = cos.count;
+        // 本地头 30 字节 + 文件名 + extra；extra 至少 4 字节头
+        long dataStartNoExtra = headerStart + 30 + nameLen;
+        int pad = (int) ((align - (dataStartNoExtra + 4) % align) % align);
+        byte[] extra = new byte[4 + pad];
+        extra[0] = 0x35; extra[1] = (byte) 0xd9; // zipalign 对齐标记 0xd935
+        extra[2] = (byte) (pad & 0xff);
+        extra[3] = (byte) ((pad >> 8) & 0xff);
+        e.setExtra(extra);
+    }
+
+    private static void zipDir(File root, File dir, ZipOutputStream zos,
+                               CountingOutputStream cos) throws Exception {
         File[] files = dir.listFiles();
         if (files == null) return;
+        java.util.Arrays.sort(files);
         for (File f : files) {
             String rel = root.toURI().relativize(f.toURI()).getPath();
-            if (f.isDirectory()) { zipDir(root, f, zos); continue; }
+            if (f.isDirectory()) { zipDir(root, f, zos, cos); continue; }
             if (rel.equals(".opened")) continue;
             String up = rel.toUpperCase();
             if (up.startsWith("META-INF/") && (up.endsWith(".SF")
                     || up.endsWith(".RSA") || up.endsWith(".DSA")
                     || up.endsWith(".EC") || up.endsWith("MANIFEST.MF"))) continue;
-            byte[] data = readAll(f);
+            boolean stored = rel.endsWith(".so")
+                    || rel.equals("resources.arsc");
             ZipEntry e = new ZipEntry(rel);
-            if (rel.endsWith(".so")) {
-                e.setMethod(ZipEntry.STORED);
-                e.setSize(data.length);
+            e.setTime(f.lastModified());
+            byte[] buf = new byte[65536];
+            if (stored) {
+                // 流式算 CRC 与大小，不整份读入内存
                 CRC32 crc = new CRC32();
-                crc.update(data);
+                long size = 0;
+                FileInputStream in = new FileInputStream(f);
+                int n;
+                while ((n = in.read(buf)) > 0) { crc.update(buf, 0, n); size += n; }
+                in.close();
+                e.setMethod(ZipEntry.STORED);
+                e.setSize(size);
+                e.setCompressedSize(size);
                 e.setCrc(crc.getValue());
+                setAlignmentExtra(e, rel, cos);
             } else {
                 e.setMethod(ZipEntry.DEFLATED);
             }
             zos.putNextEntry(e);
-            zos.write(data);
+            FileInputStream in = new FileInputStream(f);
+            int n;
+            while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
+            in.close();
             zos.closeEntry();
         }
     }
