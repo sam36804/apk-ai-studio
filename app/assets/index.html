@@ -104,6 +104,56 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h{font-size:14px}
 .md-table th,.md-table td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top;word-break:break-word}
 .md-table th{background:var(--panel2);white-space:nowrap}
 .md a{color:var(--accent);word-break:break-all}
+
+/* ===== v3.1.0 MIUI 风：浅色默认、圆角卡片、柔和阴影、毛玻璃 ===== */
+:root{--bg:#f4f4f7;--panel:#ffffff;--panel2:#f0f0f4;--line:rgba(0,0,0,.06);--text:#1a1a1e;--muted:#8a8a93;--accent:#ff6900;--accent2:#f95d00;--warn:#ff9500;--radius:24px;--shadow:0 2px 16px rgba(0,0,0,.05);--glass:rgba(255,255,255,.78)}
+body{background:var(--bg);color:var(--text);padding-bottom:104px;-webkit-tap-highlight-color:transparent}
+body.dark{--bg:#0d0d10;--panel:#1c1c20;--panel2:#26262c;--line:rgba(255,255,255,.08);--text:#f2f2f5;--muted:#98989f;--shadow:0 2px 16px rgba(0,0,0,.35);--glass:rgba(28,28,32,.78)}
+header{background:var(--glass);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);border-bottom:0;padding:14px 16px 10px}
+header h1{font-size:21px;font-weight:800;letter-spacing:.2px}
+.iconbtn{background:var(--panel2);border:0;border-radius:50%;width:38px;height:38px;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.chip{background:var(--panel);border:0;border-radius:999px;padding:8px 14px;box-shadow:var(--shadow);font-size:13px}
+.chip.on{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff}
+.card{background:var(--panel);border:0;border-radius:var(--radius);box-shadow:var(--shadow);padding:18px;margin:14px 14px 0}
+.label{font-size:16px;font-weight:800}
+button{border-radius:999px;padding:12px 20px;background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 4px 14px rgba(255,105,0,.28)}
+button.ghost{background:var(--panel2);color:var(--text);border:0;box-shadow:none}
+button.danger{background:linear-gradient(135deg,#ff3b30,#d70015);box-shadow:none}
+input,textarea,select{background:var(--panel2);border:0;border-radius:16px;padding:13px 15px;color:var(--text);outline:none}
+input:focus,textarea:focus,select:focus{box-shadow:0 0 0 2px var(--accent) inset}
+body.dark input,body.dark textarea,body.dark select{background:var(--panel2);color:var(--text)}
+.app-row,.file-row,.menurow{border-bottom:1px solid var(--line);padding:14px 4px}
+.app-ico{border-radius:14px;background:linear-gradient(135deg,var(--accent),#ffb25e)}
+.badge{background:var(--panel2);border:0;color:var(--accent2)}
+.kv{border-bottom:1px solid var(--line)}
+#editor,pre{background:var(--panel2);color:var(--text);border:0;border-radius:18px}
+body.dark #editor,body.dark pre{background:#111114;color:#d6f5df}
+.welcome{margin:22px 20px 4px}.welcome .big{font-size:28px;font-weight:800}
+.targetbar{background:var(--panel);border:0;border-radius:22px;box-shadow:var(--shadow);margin:14px;padding:14px}
+.chat-me{background:linear-gradient(135deg,var(--accent),var(--accent2));border-radius:20px 20px 6px 20px;box-shadow:0 4px 14px rgba(255,105,0,.22)}
+.chat-ai{background:var(--panel);border:0;border-radius:20px 20px 20px 6px;box-shadow:var(--shadow)}
+#composer{bottom:92px;margin:10px 14px;background:var(--glass);backdrop-filter:blur(18px) saturate(1.6);-webkit-backdrop-filter:blur(18px) saturate(1.6);border:0;border-radius:28px;box-shadow:0 8px 32px rgba(0,0,0,.12);padding:12px}
+#composer textarea{background:transparent;box-shadow:none}
+nav{left:14px;right:14px;bottom:14px;border-radius:30px;background:var(--glass);backdrop-filter:blur(20px) saturate(1.7);-webkit-backdrop-filter:blur(20px) saturate(1.7);border:0;box-shadow:0 8px 32px rgba(0,0,0,.14);padding:6px}
+nav button{border-radius:24px;padding:7px 0 5px;box-shadow:none;background:none}
+nav button.on{color:var(--accent2);background:rgba(255,105,0,.12)}
+.tool{background:var(--panel);border:0;border-radius:22px;box-shadow:var(--shadow);padding:18px 8px}
+.tool:active,.chip:active,.app-row:active,.menurow:active{transform:scale(.97)}
+.sect{color:var(--muted);font-weight:700}
+#drawer{background:var(--panel);border:0;border-radius:0 28px 28px 0;box-shadow:8px 0 32px rgba(0,0,0,.12)}
+#picker{background:var(--bg);border:0;border-radius:28px 28px 0 0}
+.toast{background:rgba(20,20,24,.88);border-radius:999px;backdrop-filter:blur(10px)}
+.think{border:0;background:var(--panel2);border-radius:14px}
+.queue-item{background:var(--panel2);border:0;border-radius:14px}
+.diff{border:0;background:var(--panel2);border-radius:16px}
+/* 更新弹窗 */
+#updateScrim{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:60;display:none;backdrop-filter:blur(4px)}
+#updateBox{position:fixed;left:20px;right:20px;top:50%;transform:translateY(-50%);background:var(--panel);border-radius:28px;box-shadow:0 16px 48px rgba(0,0,0,.25);z-index:61;display:none;padding:24px;max-height:78vh;overflow:auto}
+#updateBox h3{margin:0 0 4px;font-size:20px;font-weight:800}
+#updateNotes{white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.65;color:var(--muted);max-height:36vh;overflow:auto;background:var(--panel2);border-radius:16px;padding:12px;margin:12px 0}
+#updateBar{height:8px;border-radius:99px;background:var(--panel2);overflow:hidden;display:none;margin:12px 0}
+#updateBarFill{height:100%;width:0;background:linear-gradient(90deg,var(--accent),#ffb25e);border-radius:99px;transition:width .2s}
+.update-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff3b30;vertical-align:top;margin-left:2px}
 </style>
 </head>
 <body>
@@ -420,6 +470,11 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h{font-size:14px}
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
     <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
     <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
+  <div class="card"><div class="label">🔄 软件更新</div>
+    <div class="small">当前版本 <span class="appVer"></span> · 从 GitHub（sam36804/apk-ai-studio）检测新版本，下载后校验签名再安装。</div>
+    <div class="row" style="margin-top:10px"><button onclick="checkUpdate(true)">检查更新</button>
+    <button class="ghost" onclick="openWebUrl('https://github.com/sam36804/apk-ai-studio/releases')">看 Releases</button></div>
+    <div class="small" id="updateStatus" style="margin-top:8px"></div></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
@@ -437,7 +492,7 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h{font-size:14px}
   <button data-page="apps"><span class="ico">📱</span>应用</button>
   <button data-page="tools"><span class="ico">🧰</span>工具箱</button>
   <button data-page="term"><span class="ico">💻</span>终端</button>
-  <button data-page="me"><span class="ico">👤</span>我的</button>
+  <button data-page="me"><span class="ico">👤</span>我的<span id="updateDot" class="update-dot" style="display:none"></span></button>
 </nav>
 <div id="pickerScrim" onclick="closePicker()"></div>
 <div id="picker">
@@ -450,11 +505,23 @@ h3.md-h{font-size:16px}h4.md-h{font-size:15px}h5.md-h,h6.md-h{font-size:14px}
   <div class="sect" style="margin-left:0">已安装应用</div>
   <div id="pickerApps" class="small">加载中…</div>
 </div>
+<div id="updateScrim" onclick="closeUpdate()"></div>
+<div id="updateBox">
+  <h3 id="updateTitle">发现新版本</h3>
+  <div class="small" id="updateMeta"></div>
+  <div id="updateNotes"></div>
+  <div id="updateBar"><div id="updateBarFill"></div></div>
+  <div class="small" id="updateProg"></div>
+  <div class="row" style="margin-top:14px">
+    <button class="ghost grow" onclick="closeUpdate()">以后再说</button>
+    <button class="grow" id="updateBtn" onclick="updateAction()">下载并安装</button>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.1.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -673,15 +740,18 @@ function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+' MB':n>1024?Math.ro
 document.querySelectorAll('nav button').forEach(function(b){
   b.onclick=function(){switchPage(b.dataset.page)};
 });
-function toggleTheme(){var light=document.body.classList.toggle('light');
-lsSet('apkstudio_theme',light?'light':'dark');
-  $('themeBtn').textContent=light?'🌙':'☀️'}
+function toggleTheme(){var dark=document.body.classList.toggle('dark');
+document.body.classList.toggle('light',!dark);
+lsSet('apkstudio_theme',dark?'dark':'light');
+  $('themeBtn').textContent=dark?'☀️':'🌙'}
 function confirmExecOn(){return lsGet('apkstudio_confirm_exec')==='1'}
 function setConfirmExec(on){if(!lsSet('apkstudio_confirm_exec',on?'1':'0')){toast('设置保存失败（存储不可用）');return}toast(on?'已开启执行前确认':'已关闭确认，AI 直接执行')}
 function agentMaxSteps(){var n=parseInt(lsGet('apkstudio_agent_steps')||'50',10);return isNaN(n)||n<1?50:Math.min(n,500)}
 function setAgentMaxSteps(v){var n=parseInt(v,10);if(isNaN(n)||n<1)n=50;lsSet('apkstudio_agent_steps',String(Math.min(n,500)));toast('Agent 步数上限 '+agentMaxSteps())}
 setTimeout(function(){var c=$('confirmExec');if(c)c.checked=confirmExecOn();var m=$('agentMaxSteps');if(m)m.value=agentMaxSteps()},0);
-if(lsGet('apkstudio_theme')==='light'){document.body.classList.add('light');
+if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
+  setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
+else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
 var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件模板',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能'};
 var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools'};
@@ -1548,7 +1618,7 @@ var _saveAi=saveAi;saveAi=function(){var ok=_saveAi();refreshModelChip();return 
 var _useProfile=useProfile;useProfile=function(i){_useProfile(i);refreshModelChip()};
 refreshModelChip();
 // 主题色
-var PALETTE=[['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
+var PALETTE=[['#ff6900','#f95d00'],['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
 function applyAccent(i){
   var c=PALETTE[i]||PALETTE[0];
   document.documentElement.style.setProperty('--accent',c[0]);
@@ -1794,13 +1864,13 @@ var BRIDGE_READONLY={rootCheck:1,listApps:1,listProjects:1,listDir:1,readFile:1,
 var BRIDGE_MUTATING={writeFile:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
   arscReplace:1,replaceIcon:1,packApk:1,packApkEx:1,packVersion:1,installApk:1,launchApp:1,
   appAction:1,mergeSplits:1,snapshotBegin:1,snapshotRollback:1,snapshotClean:1,
-  snapshotCleanLimits:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
+  snapshotCleanLimits:1,downloadUpdate:1,installUpdate:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
   reopenWorkspace:1,reopenMerge:1};
 function bridgeTimeoutSec(method,args,opts){
   if(opts&&opts.timeoutSec)return opts.timeoutSec;
   if(method==='killConfirmStatus'||method==='killConfirmForce')return 20;
   if(method==='runShellTimeout')return (+(args&&args[2])||toolTimeoutSec())+60;
-  if(method==='packApkEx'||method==='packApk'||method==='installApk')return 900;
+  if(method==='packApkEx'||method==='packApk'||method==='installApk'||method==='downloadUpdate')return 900;
   if(method==='openWorkspace'||method==='openWorkspaceSplits'||method==='reopenMerge')return 600;
   if(BRIDGE_MUTATING[method])return 300;
   if(method==='searchWorkspaceEx'||method==='dexSearch'||method==='analyzeApk')return 300;
@@ -3996,6 +4066,115 @@ function compressMsgs(msgs){
     return c;
   });
 }
+
+// ---- v3.1.0 更新检测（GitHub Releases）----
+var updateInfo=null,updatePath='',updateBusy=false;
+function cmpVer(a,b){
+  function parts(v){return String(v||'').replace(/^v/i,'').split(/[-+]/)[0].split('.')
+    .map(function(x){return parseInt(x,10)||0})}
+  var x=parts(a),y=parts(b),n=Math.max(x.length,y.length);
+  for(var i=0;i<n;i++){var d=(x[i]||0)-(y[i]||0);if(d)return d>0?1:-1}
+  return 0;
+}
+function parseRelease(json){
+  var r=typeof json==='string'?JSON.parse(json):json;
+  if(!isObj(r)||typeof r.tag_name!=='string')throw new Error('Release 数据不合法');
+  var assets=Array.isArray(r.assets)?r.assets:[];
+  var apks=assets.filter(function(a){return isObj(a)&&/\.apk$/i.test(strOr(a.name))
+    &&!/个人|personal/i.test(strOr(a.name))
+    &&/^https:\/\/github\.com\//.test(strOr(a.browser_download_url))});
+  apks.sort(function(a,b){
+    function score(x){return (/apk-ai-studio/i.test(x.name)?2:0)+(/v?\d+\.\d+/.test(x.name)?1:0)}
+    return score(b)-score(a)});
+  return {version:r.tag_name.replace(/^v/i,''),name:strOr(r.name),
+    notes:strOr(r.body),htmlUrl:strOr(r.html_url),
+    publishedAt:strOr(r.published_at),
+    asset:apks.length?{name:apks[0].name,url:apks[0].browser_download_url,
+      size:+apks[0].size||0}:null};
+}
+function openWebUrl(u){if(B&&B.openBrowser)B.openBrowser(u);else window.open(u)}
+function setUpdateStatus(t){var e=$('updateStatus');if(e)e.textContent=t}
+function checkUpdate(manual){
+  if(updateBusy){toast('更新检查/下载进行中');return Promise.resolve(null)}
+  if(!B||!B.callAsync){if(manual)toast('浏览器预览模式不能检查更新');return Promise.resolve(null)}
+  updateBusy=true;if(manual)setUpdateStatus('正在连接 GitHub 检查…');
+  return bridgeCall('checkUpdate',[],null,{timeoutSec:60}).then(function(r){
+    updateBusy=false;
+    if(/^ERROR/.test(String(r))){if(manual){setUpdateStatus(String(r));toast(String(r))}return null}
+    var info;
+    try{info=parseRelease(r)}catch(e){
+      if(manual){setUpdateStatus('更新数据解析失败：'+e.message);toast('更新数据解析失败')}return null}
+    lsSet('apkstudio_update_checked',String(Date.now()));
+    if(cmpVer(info.version,APP_VERSION)>0&&info.asset){
+      updateInfo=info;updatePath='';
+      var dot=$('updateDot');if(dot)dot.style.display='inline-block';
+      setUpdateStatus('发现新版本 v'+info.version+'（当前 v'+APP_VERSION+'）');
+      if(manual||lsGet('apkstudio_update_dismissed')!==info.version)showUpdate();
+      return info;
+    }
+    setUpdateStatus('已是最新版本 v'+APP_VERSION+'（GitHub 最新 v'+info.version+'）');
+    if(manual)toast('已是最新版本 v'+APP_VERSION);
+    return info;
+  });
+}
+function showUpdate(){
+  if(!updateInfo)return;
+  $('updateTitle').textContent='🎉 发现新版本 v'+updateInfo.version;
+  $('updateMeta').textContent='当前 v'+APP_VERSION+' → v'+updateInfo.version
+    +(updateInfo.asset?' · '+fmtSize(updateInfo.asset.size):'')
+    +(updateInfo.publishedAt?' · '+updateInfo.publishedAt.slice(0,10):'');
+  $('updateNotes').textContent=updateInfo.notes||'（无更新说明）';
+  $('updateBar').style.display='none';$('updateProg').textContent='';
+  $('updateBtn').textContent=updatePath?'立即安装':'下载并安装';
+  $('updateBtn').disabled=false;
+  $('updateScrim').style.display='block';$('updateBox').style.display='block';
+}
+function closeUpdate(){
+  $('updateScrim').style.display='none';$('updateBox').style.display='none';
+  if(updateInfo)lsSet('apkstudio_update_dismissed',updateInfo.version);
+}
+window.__updateProgress=function(pct,done,total){
+  var bar=$('updateBar'),fill=$('updateBarFill'),prog=$('updateProg');
+  if(!bar)return;bar.style.display='block';
+  if(pct>=0)fill.style.width=Math.min(100,pct)+'%';
+  prog.textContent='下载中 '+fmtSize(done)+(total>0?' / '+fmtSize(total)+'（'+pct+'%）':'');
+};
+window.__updateInstallResult=function(r){
+  toast(String(r));setUpdateStatus(String(r));
+  var b=$('updateBtn');if(b)b.disabled=false;
+};
+function updateAction(){
+  if(!updateInfo||updateBusy)return;
+  if(updatePath){installUpdateUi();return}
+  updateBusy=true;$('updateBtn').disabled=true;
+  $('updateProg').textContent='开始下载…';
+  bridgeCall('downloadUpdate',[updateInfo.asset.url,updateInfo.asset.name,
+    updateInfo.asset.size],null,{timeoutSec:900}).then(function(r){
+    updateBusy=false;
+    if(/^ERROR/.test(String(r))){
+      $('updateProg').textContent=String(r);$('updateBtn').disabled=false;
+      $('updateBtn').textContent='重试下载';toast(String(r));return}
+    try{updatePath=JSON.parse(r).path||''}catch(e){updatePath=''}
+    if(!updatePath){$('updateProg').textContent='下载结果不合法';$('updateBtn').disabled=false;return}
+    $('updateProg').textContent='下载完成，签名校验通过，正在调起安装…';
+    installUpdateUi();
+  });
+}
+function installUpdateUi(){
+  if(!updatePath)return;
+  $('updateBtn').disabled=true;$('updateBtn').textContent='立即安装';
+  bridgeCall('installUpdate',[updatePath],null,{timeoutSec:120}).then(function(r){
+    $('updateBtn').disabled=false;
+    $('updateProg').textContent=String(r);
+    toast(String(r));
+    if(/^OK/.test(String(r)))closeUpdate();
+  });
+}
+// 启动自动检查（每天最多一次，静默；有新版亮红点并弹窗一次）
+setTimeout(function(){
+  var last=+lsGet('apkstudio_update_checked')||0;
+  if(Date.now()-last>24*3600*1000)checkUpdate(false);
+},4000);
 function updatePendingInjects(run){
   var pt=pendingTask();
   if(pt&&pt.kind==='agent'&&pt.text===run.text){
