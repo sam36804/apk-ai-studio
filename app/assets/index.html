@@ -154,6 +154,19 @@ nav button.on{color:var(--accent2);background:rgba(255,105,0,.12)}
 #updateBar{height:8px;border-radius:99px;background:var(--panel2);overflow:hidden;display:none;margin:12px 0}
 #updateBarFill{height:100%;width:0;background:linear-gradient(90deg,var(--accent),#ffb25e);border-radius:99px;transition:width .2s}
 .update-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff3b30;vertical-align:top;margin-left:2px}
+
+/* v3.1.1 底栏/输入区错位修复：五等分网格防 flex min-content 撑出屏幕，按钮不换行不变圆，底栏不透明防内容透出 */
+html,body{overflow-x:clip;max-width:100%}
+nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));width:auto;background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}
+body.dark nav{background:#1c1c20}
+nav button{min-width:0;width:100%;padding:7px 2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#composer{background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none;max-width:calc(100vw - 28px)}
+body.dark #composer{background:#1c1c20}
+#composer .row{flex-wrap:nowrap;min-width:0}
+#composer button{padding:9px 13px;font-size:13.5px;white-space:nowrap;flex:none}
+#composer button.grow{flex:1 1 auto;min-width:0}
+#composer .iconbtn{width:38px;height:38px;padding:0}
+#chatLog,.chat-ai,.chat-me{max-width:100%;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -521,7 +534,7 @@ nav button.on{color:var(--accent2);background:rgba(255,105,0,.12)}
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.1.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
