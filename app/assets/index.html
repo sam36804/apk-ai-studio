@@ -214,7 +214,7 @@ nav button.on{color:var(--accent);font-weight:700}
       <button class="ghost" onclick="fontStep(1)">A+</button><button class="ghost" onclick="fontStep(-1)">A-</button></div>
     <textarea id="editor" spellcheck="false" wrap="off"></textarea>
     <div id="imgPreview"></div>
-    <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button></div>
+    <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
     <div class="small" id="editorHint"></div></div>
   <div class="card"><div class="label">↩️ 快照与回滚</div>
     <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。任务后可看变更、逐文件或整任务回滚。</div>
@@ -228,13 +228,13 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>分析 / Dex 搜索</b></div>
   <div class="card"><div class="label">🔍 分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
   <div class="card"><div class="label">🧩 Dex 搜索</div>
-    <div class="small">在当前 APK 的 dex 里搜字符串 / 类名 / 方法名（静态搜索，加固包可能无结果）。字符串替换仅等长，不合并 split 的 dex。</div>
+    <div class="small">在当前 APK 的 dex 里搜字符串 / 类名 / 方法名（静态搜索，加固包可能无结果）。classes 列已定义类与仅被引用的外部类（type_ids），结果注明 defined/referenced。字符串替换为整串精确匹配（非子串）且仅等长：原字符串须与 dex 字符串池中整条完全一致，不合并 split 的 dex。</div>
     <input type="search" id="dexKw" placeholder="关键词，如 admob / onCreate / http">
     <div class="row"><select id="dexMode" style="flex:1;padding:12px;border-radius:11px"><option value="strings">字符串</option><option value="classes">类名</option><option value="methods">方法</option></select>
     <button onclick="dexSearch()">搜索</button><button class="ghost" onclick="dexToAi()">发给 AI</button></div>
     <pre id="dexOut" style="display:none"></pre>
-    <div class="label" style="margin-top:14px">Dex 字符串替换（等长）</div>
-    <input type="text" id="dexOld" placeholder="原字符串，如 https://old.example.com">
+    <div class="label" style="margin-top:14px">Dex 字符串替换（整串精确匹配、等长）</div>
+    <input type="text" id="dexOld" placeholder="原字符串整条，如 https://old.example.com（非子串）">
     <input type="text" id="dexNew" placeholder="新字符串（编码须等长）">
     <button onclick="dexReplaceUi()">替换并修复校验</button>
     <div class="label" style="margin-top:14px">类上下文</div>
@@ -244,7 +244,7 @@ nav button.on{color:var(--accent);font-weight:700}
     <div id="mfInfo" class="small">先打开工作区</div>
     <div class="small">只填要改的字段，留空不改；读取后输入框会清空，占位符显示当前值。</div>
     <input type="text" id="mfVersionName" placeholder="versionName（任意长度，留空不改）">
-    <input type="number" id="mfVersionCode" placeholder="versionCode（留空不改）">
+    <input type="text" inputmode="numeric" pattern="[0-9]*" id="mfVersionCode" placeholder="versionCode 纯整数（留空不改）">
     <input type="text" id="mfLabel" placeholder="应用名 label（留空不改）">
     <input type="text" id="mfAddPerm" placeholder="加权限，如 android.permission.CAMERA">
     <input type="text" id="mfRemovePerm" placeholder="删权限">
@@ -254,10 +254,10 @@ nav button.on{color:var(--accent);font-weight:700}
     <button class="ghost" onclick="exportReport()">导出报告 MD</button></div>
     <div class="small" id="mfResult"></div></div>
   <div class="card"><div class="label">🗂️ resources.arsc 字符串 <span class="badge warn">实验</span></div>
-    <div class="small">仅等长替换已有字符串；不合并 split 的 arsc、不新增资源、不改资源 id。split 合并也不会合并 arsc/dex（见分析报告 split 说明）。</div>
+    <div class="small">整串精确匹配（非子串）且仅等长替换已有字符串：原字符串须与 arsc 全局池中整条完全一致；不合并 split 的 arsc、不新增资源、不改资源 id。split 合并也不会合并 arsc/dex（见分析报告 split 说明）。</div>
     <div class="row"><input type="search" id="arscKw" placeholder="关键词" style="margin:0"><button onclick="arscSearch()">浏览/搜索</button></div>
     <pre id="arscOut" style="display:none"></pre>
-    <input type="text" id="arscOld" placeholder="原字符串（等长替换）"><input type="text" id="arscNew" placeholder="新字符串">
+    <input type="text" id="arscOld" placeholder="原字符串整条（精确匹配、等长替换）"><input type="text" id="arscNew" placeholder="新字符串">
     <button class="ghost" onclick="arscReplaceUi()">替换 arsc 字符串</button></div>
   <div class="card"><div class="label">🖼️ 图标替换 <span class="badge warn">实验</span></div>
     <div class="small">只替换 res/mipmap-*、drawable* 下已有的 ic_launcher*.png（没有则新建 mipmap 图标）。不合并/不改 resources.arsc 与 dex；若图标是自适应图标 XML（背景/前景分层）、vector 或 arsc 资源引用指向别处，可能只换了前景或完全不生效，打包安装后务必实看。</div>
@@ -374,7 +374,9 @@ nav button.on{color:var(--accent);font-weight:700}
   <div class="card"><div class="label">⚡ Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
-    <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div></div>
+    <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
+    <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="90" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
+    <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 读超时上限 90 秒，故设置封顶 90）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
@@ -382,7 +384,7 @@ nav button.on{color:var(--accent);font-weight:700}
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
   <div class="card small"><b>APK AI 工坊 <span class="appVer"></span></b><br>
-    <span class="appVer"></span>：修复编辑器部分加载保存截断、Agent 并发与停止、MCP 会话/SSE/分页、Manifest 只回送改过字段；Agent 工具后台执行可停止、Manifest/arsc/Dex 字符串改包、图标替换（实验）、打包安装启动闭环、快照回滚、MCP 工具调用、split 清单与合并（实验，不合并 arsc/dex）。<br>
+    <span class="appVer"></span>：小修：Agent 快照/停止等 Java 真实确认不假停止、编辑器分段加载防重复拼接、特殊文件名回滚反转义、arsc/dex 总数与整串精确匹配明示、Manifest warnings 显示、MCP session 轮换/400 自愈、hex 翻页；Agent 工具后台执行可停止、Manifest/arsc/Dex 字符串改包、图标替换（实验）、打包安装启动闭环、快照回滚、MCP 工具调用、split 清单与合并（实验，不合并 arsc/dex）。<br>
     边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v2.6 Agent 后台可停止/Manifest·arsc·Dex 改包/图标/split 合并；v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
 </section>
@@ -409,7 +411,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='2.7'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='2.7.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
@@ -422,12 +424,18 @@ function updateTargetBar(){
   $('targetBtn').textContent=has?'切换应用':'选择应用';
   $('targetClear').style.display=has?'':'none';
 }
-function clearTarget(){wsGen++;fileGen++;mfGen++;current=null;report=null;reportForWs='';wsPath='';curDir='';editPath='';
-  if(typeof setEditMode==='function')setEditMode('none');
+function clearTarget(){
+  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，先停止并等确认结束再清除目标');return false}
+  if(typeof confirmDiscardEditor==='function'&&!confirmDiscardEditor('清除目标'))return false;
+  wsGen++;fileGen++;mfGen++;current=null;report=null;reportForWs='';wsPath='';curDir='';
+  if(typeof resetEditorState==='function')resetEditorState();else editPath='';
+  if(typeof mfOrig!=='undefined')mfOrig=null;
   if(typeof mfClearInputs==='function')mfClearInputs();
+  var mfi=$('mfInfo');if(mfi)mfi.textContent='先打开工作区';
+  var mfr=$('mfResult');if(mfr)mfr.textContent='';
   var rp=$('report');if(rp)rp.textContent='暂无报告，先打开工作区';
   var ec=$('editorCard');if(ec)ec.style.display='none';
-  updateTargetBar();toast('已清除分析目标')}
+  updateTargetBar();toast('已清除分析目标');return true}
 function openPicker(){
   if(B&&!apps.length){try{apps=JSON.parse(B.listApps()||'[]')}catch(e){}}
   $('pickerScrim').style.display='block';$('picker').style.display='block';
@@ -509,7 +517,7 @@ function renderApps(){
 var searchTimer=null;$('appSearch').oninput=function(){clearTimeout(searchTimer);searchTimer=setTimeout(renderApps,150)};renderApps();
 var pickerTimer=null;$('pickerSearch').oninput=function(){clearTimeout(pickerTimer);pickerTimer=setTimeout(renderPicker,150)};
 updateTargetBar();
-function openApp(i){current=apps[i];openWorkspace(current.path,current.pkg,current.name)}
+function openApp(i){var a=apps[i];if(a)openWorkspace(a.path,a.pkg,a.name,a)}
 function pickFromSystem(){
   if(B&&B.pickApk){toast('打开系统文件管理器…');B.pickApk()}
   else toast('当前版本不支持，请更新');
@@ -517,8 +525,7 @@ function pickFromSystem(){
 window.__pickCallback=function(result){
   if(result.indexOf('ERROR')===0){toast(result);return}
   var parts=result.split('\n');
-  current={name:parts[2],pkg:parts[1],path:parts[0]};
-  openWorkspace(parts[0],parts[1],parts[2]);
+  openWorkspace(parts[0],parts[1],parts[2],{name:parts[2],pkg:parts[1],path:parts[0]});
 };
 window.__sharePending=function(){switchPage('chat');toast('收到分享的 APK，正在导入…')};
 window.__shareCallback=function(result){
@@ -527,15 +534,13 @@ window.__shareCallback=function(result){
   var parts=result.split('\n');
   var extra=parseInt(parts[3]||'1',10);
   returnToChat=true;
-  current={name:parts[2],pkg:parts[1],path:parts[0]};
   toast('已收到分享，正在打开分析：'+parts[2]+(extra>1?'（共导入 '+extra+' 个，先打开第一个）':''));
-  openWorkspace(parts[0],parts[1],parts[2]);
+  openWorkspace(parts[0],parts[1],parts[2],{name:parts[2],pkg:parts[1],path:parts[0]});
 };
 function openByPath(){
   var p=$('apkPath').value.trim();if(!p)return;
   var name=p.split('/').pop().replace(/\.apk$/i,'');
-  current={name:name,pkg:name,path:p};
-  openWorkspace(p,name,name);
+  openWorkspace(p,name,name,{name:name,pkg:name,path:p});
 }
 function openWorkspace(apkPath,pkg,name){
   if(!B)return;
@@ -607,14 +612,22 @@ function openFile(path,isDir){
   $('editorCard').scrollIntoView({behavior:'smooth'});
 }
 var editorDirty=false,editorFont=12.5;
+var editLoading=false,editSaving=false,editLoadSeq=0,hexOffset=0,hexTotal=0,hexEnd=0;var HEX_PAGE=8192;
 var editMode='none'; // none|loading|text-full|text-partial|image|hex|manifest|error
 function editFullyLoaded(){return editMode==='text-full'}
 function setEditMode(m){
   editMode=m;
   var ed=$('editor'),sb=$('saveBtn');
   if(ed)ed.readOnly=(m!=='text-full'&&m!=='text-partial');
-  if(sb){sb.disabled=!editFullyLoaded();
-    sb.textContent=m==='text-partial'?'保存（未完整加载）':(editFullyLoaded()?'保存':'保存（只读预览）')}
+  if(sb){sb.disabled=!editFullyLoaded()||editSaving;
+    sb.textContent=editSaving?'保存中…':(m==='text-partial'?'保存（未完整加载）':(editFullyLoaded()?'保存':'保存（只读预览）'))}
+  var hp=$('hexPrevBtn'),hn=$('hexNextBtn');
+  if(hp)hp.style.display=m==='hex'?'':'none';
+  if(hn)hn.style.display=m==='hex'?'':'none';
+  if(hp)hp.disabled=editLoading||hexOffset<=0;
+  if(hn)hn.disabled=editLoading||(hexTotal>0&&hexEnd>=hexTotal);
+  var lm=$('loadMoreBtn'),la=$('loadAllBtn');
+  if(lm)lm.disabled=editLoading; if(la)la.disabled=editLoading;
 }
 function markDirty(){if(editMode!=='text-full'&&editMode!=='text-partial')return;
   editorDirty=true;$('editorTitle').textContent=editPath.split('/').pop()+' ●未保存'}
@@ -624,8 +637,11 @@ function findInFile(){var q=$('findText').value;if(!q)return;var ed=$('editor');
   var line=ed.value.slice(0,i).split('\n').length;toast('第 '+line+' 行')}
 function toggleWrap(){var ed=$('editor');ed.wrap=ed.wrap==='off'?'soft':'off';toast(ed.wrap==='off'?'不换行':'自动换行')}
 function fontStep(d){editorFont=Math.max(10,Math.min(20,editorFont+d));$('editor').style.fontSize=editorFont+'px'}
-function closeEditor(){if(editorDirty&&!confirm('有未保存修改，确定关闭？'))return;
-  fileGen++;$('editorCard').style.display='none';editPath='';editorDirty=false;setEditMode('none')}
+function closeEditor(){
+  if(typeof confirmDiscardEditor==='function'){if(!confirmDiscardEditor('关闭编辑器'))return}
+  else if(editorDirty&&!confirm('有未保存修改，确定关闭？'))return;
+  if(typeof resetEditorState==='function')resetEditorState();
+  else{fileGen++;$('editorCard').style.display='none';editPath='';editorDirty=false;setEditMode('none')}}
 function saveFile(){
   if(!editPath)return;
   var r;try{r=B.writeFile(editPath,$('editor').value)}catch(e){r='ERROR: '+e.message}
@@ -672,12 +688,16 @@ function saveAi(){
   $('aiBaseUrl').value=s.baseUrl||'';$('aiModel').value=s.model||'';$('aiKey').value=s.key||'';
 }catch(e){}})();
 var aiCallbacks={},seq=0,chatHistory=[];
-var activeReq=null,chatQueue=[],holdPump=false;
-function clearChat(){chatQueue=[];
+var activeReq=null,chatQueue=[],holdPump=false,insertHeadCount=0; // 队首插入项数，保多次插入顺序
+function clearChat(){
+  var wasBusy=chatBusy();
+  chatQueue=[];insertHeadCount=0;
   if(typeof agentRun!=='undefined'&&agentRun)agentRun.discard=true;
+  if(activeReq)activeReq.discard=true;
   stopChat(true);renderQueue();chatHistory=[];$('chatLog').innerHTML='';$('chatCtxInfo').textContent='';
+  var tl=$('todoList');if(tl)tl.innerHTML='';
   if(typeof autosave==='function')autosave();
-  toast('对话已清空')}
+  toast(wasBusy?'对话已清空；当前任务停止确认中，确认前不会开始新任务':'对话已清空')}
 window.__aiCallback=function(id,ok,status,body,headers){var cb=aiCallbacks[id];delete aiCallbacks[id];if(cb)cb(ok,status,body,headers)}; // headers 转发（MCP session id 在此）
 function chatBusy(){return !!activeReq||(typeof agentRun!=='undefined'&&!!agentRun)}
 function setChatBusy(busy){
@@ -692,7 +712,7 @@ function renderQueue(){
     return '<div class="queue-item"><span class="grow">⏳ 排队 '+(i+1)+'：'+esc(q.slice(0,80))+'</span>'+
       '<button class="ghost" style="padding:4px 10px" onclick="dropQueue('+i+')">✕</button></div>'}).join('');
 }
-function dropQueue(i){chatQueue.splice(i,1);renderQueue()}
+function dropQueue(i){if(i<insertHeadCount)insertHeadCount--;chatQueue.splice(i,1);renderQueue()}
 function queueChat(){
   var t=$('chatInput').value.trim();if(!t){toast('先输入要排队的要求');return}
   chatQueue.push(t);$('chatInput').value='';renderQueue();toast('已排队，当前回复完自动发送');
@@ -700,23 +720,35 @@ function queueChat(){
 function stopChat(silent){
   if(typeof agentRun!=='undefined'&&agentRun){
     if(typeof stopAgent==='function')stopAgent();
-    if(!silent)toast('已停止 Agent（保留已完成步骤与已改文件）');return}
+    if(!silent)toast('正在停止 Agent，等 Java 确认终止后才算停（保留已完成步骤与已改文件）');return}
   if(!activeReq)return;
   var r=activeReq;
-  if(B&&B.httpCancel)B.httpCancel(r.id);
-  finishReq(r,'stopped');
-  if(!silent)toast('已停止');
+  if(r.stopping){if(!silent)toast('停止确认中，等 Java 回调…');return}
+  r.stopping=true;r.stopAt=Date.now();
+  if(r.httpCancelFn)r.httpCancelFn();
+  else if(B&&B.httpCancel)B.httpCancel(r.id);
+  var st=r.el&&r.el.querySelector('.chat-status');
+  if(st)st.textContent='⏹ 停止中，等待 Java 确认终止…（确认前不会开始下一条）';
+  r.stopTimer=setInterval(function(){
+    if(r.done){clearInterval(r.stopTimer);return}
+    var el=r.el&&r.el.querySelector('.chat-status');
+    if(el)el.textContent='⏹ 仍在等待停止确认（已 '+Math.round((Date.now()-r.stopAt)/1000)+' 秒），未假停止，下一条不会提前开始…';
+  },15000);
+  if(!B||(!B.httpCancel&&!B.httpPost&&!B.httpPostStream))finishReq(r,'stopped');
+  else if(!silent)toast('正在停止，等确认…');
 }
 function insertChat(){
   var t=$('chatInput').value.trim();if(!t){toast('先输入要插入的要求');return}
   $('chatInput').value='';
   holdPump=true;stopChat(true);holdPump=false;
-  // 插入要求排到队首，立即发送（带上被打断的已答内容上下文）
-  chatQueue.unshift('【中途插入要求，请结合上面已答内容继续】'+t);
+  chatQueue.splice(insertHeadCount,0,'【中途插入要求，请结合上面已答内容继续】'+t);
+  insertHeadCount++;
   renderQueue();pumpQueue();
+  if(chatBusy())toast('已插入队首，当前任务确认停止后立即发送');
 }
 function pumpQueue(){
   if(chatBusy()||!chatQueue.length)return;
+  if(insertHeadCount>0)insertHeadCount--;
   var t=chatQueue.shift();renderQueue();sendChat(t);
 }
 function reqStatus(r){
@@ -740,16 +772,16 @@ function renderReq(r){
 function finishReq(r,how,errText){
   if(!r||r.done)return;
   r.done=true;r.end=Date.now();
-  clearInterval(r.timer);
+  clearInterval(r.timer);if(r.stopTimer)clearInterval(r.stopTimer);
   if(activeReq===r)activeReq=null;
   setChatBusy(false);
   if(how==='ok'){
     r.doneLabel='✅ 已完成';
-    chatHistory.push({role:'user',content:r.text});
-    chatHistory.push({role:'assistant',content:r.answer});
+    if(!r.discard){chatHistory.push({role:'user',content:r.text});
+    chatHistory.push({role:'assistant',content:r.answer});}
   }else if(how==='stopped'){
     r.doneLabel='⏹ 已停止（保留已答部分）';
-    if(r.answer){
+    if(r.answer&&!r.discard){
       chatHistory.push({role:'user',content:r.text});
       chatHistory.push({role:'assistant',content:r.answer+'\n（此回答被用户中途停止，未答完）'});
     }
@@ -788,6 +820,7 @@ function applyDelta(r,msg){
 window.__aiStream=function(id,type,status,data){
   var r=activeReq;
   if(!r||r.id!==id||r.done)return;
+  if(r.stopping&&type==='chunk')return;
   if(type==='chunk'){
     r.gotChunk=true;
     var line=String(data||'');
@@ -801,6 +834,7 @@ window.__aiStream=function(id,type,status,data){
     return;
   }
   if(type==='cancelled'){finishReq(r,'stopped');return}
+  if(r.stopping&&(type==='done'||type==='error')){finishReq(r,'stopped');return}
   if(type==='error'){
     if(!r.gotChunk&&!r.answer&&!r.fellBack){fallbackNonStream(r,'流式连接失败，改非流式重试…');return}
     finishReq(r,'error','请求失败：'+String(data||'').slice(0,500));return;
@@ -827,18 +861,21 @@ function fallbackNonStream(r,note){
   r.fellBack=true;
   r.el.querySelector('.chat-status').textContent=note;
   var payload=JSON.parse(JSON.stringify(r.payload));delete payload.stream;
-  var id='cb'+(++seq);r.id=id;
-  aiCallbacks[id]=function(ok,status,body){
-    if(r.done)return;
-    if(!ok){finishReq(r,'error','请求失败（HTTP '+status+'）：'+String(body).slice(0,500));return}
-    try{
-      var d=JSON.parse(body);
-      applyDelta(r,((d.choices||[])[0]||{}).message||{});
-    }catch(e){splitThink(r,String(body))}
-    finishReq(r,'ok');
-  };
-  if(B&&B.httpPost)B.httpPost(r.url,JSON.stringify(r.headers),JSON.stringify(payload),id);
-  else finishReq(r,'error','无网络桥');
+  if(!B||!B.httpPost){finishReq(r,'error','无网络桥');return}
+  if(typeof httpPostTracked==='function'){
+    httpPostTracked(r.url,r.headers,JSON.stringify(payload),{
+      onId:function(id){r.id=id},
+      registerCancel:function(fn){r.httpCancelFn=fn}}).then(function(res){
+      r.httpCancelFn=null;
+      if(r.done)return;
+      if(r.stopping||res.cancelled){finishReq(r,'stopped');return}
+      if(!res.ok){finishReq(r,'error','请求失败（HTTP '+res.status+'）：'+String(res.body).slice(0,500));return}
+      try{var d=JSON.parse(res.body);
+        applyDelta(r,((d.choices||[])[0]||{}).message||{});
+      }catch(e){splitThink(r,String(res.body))}
+      finishReq(r,'ok');
+    });
+  }else finishReq(r,'error','无网络桥');
 }
 function sendChat(prefill){
   var s;try{s=JSON.parse(localStorage.getItem('apkstudio_ai')||'{}')}catch(e){s={}}
@@ -1196,7 +1233,12 @@ function addMcp(){
   var ss=mcpServers();ss.push({name:name,url:url,token:$('mcpToken').value.trim()});
   localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));renderMcp();if(typeof refreshMcpTools==='function')refreshMcpTools();toast('MCP 已保存（只存本机）');
 }
-function delMcp(i){var ss=mcpServers();ss.splice(i,1);localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));
+function delMcp(i){
+  var ss=mcpServers(),m=ss[i];if(!m)return;
+  if(typeof agentRun!=='undefined'&&agentRun){
+    if(!confirm('Agent 正在运行。删除 MCP 服务器「'+m.name+'」后：在途 MCP 调用仍等其真实结束（不假取消），后续步骤不再提供该服务器工具。确定删除？'))return;
+  }
+  ss.splice(i,1);localStorage.setItem('apkstudio_mcp',JSON.stringify(ss));
   renderMcp();if(typeof refreshMcpTools==='function')refreshMcpTools()} // 删后重建工具索引，防 index 串到别的服务器
 function testMcp(i){
   var m=mcpServers()[i];if(!m||!B)return;
@@ -1240,30 +1282,128 @@ function trunc(s,n){s=String(s==null?'':s);if(s.length<=n)return s;
   return s.slice(0,head)+'\n…(已截断：显示前 '+head+' 字 + 末尾 500 字，共 '+s.length+' 字，省略 '+(s.length-head-500)+' 字)\n'+s.slice(-500)}
 function toolTimeoutSec(){var n=parseInt(localStorage.getItem('apkstudio_tool_timeout')||'60',10);return isNaN(n)?60:Math.max(5,Math.min(3600,n))}
 function setToolTimeout(v){localStorage.setItem('apkstudio_tool_timeout',String(Math.max(5,Math.min(3600,parseInt(v,10)||60))));var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();toast('单工具超时 '+toolTimeoutSec()+' 秒')}
-setTimeout(function(){var t=$('toolTimeout');if(t)t.value=toolTimeoutSec();var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();
+setTimeout(function(){var ht=$('httpTimeout');if(ht)ht.value=httpTimeoutSec();var t=$('toolTimeout');if(t)t.value=toolTimeoutSec();var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();
   ['ksPath','ksPass','ksAlias','ksKeyPass'].forEach(function(id){var e=$(id);if(e){e.value=localStorage.getItem('apkstudio_'+id)||'';e.onchange=function(){localStorage.setItem('apkstudio_'+id,e.value)}}});
 },0);
+// HTTP 超时（JS 看门狗）：Java httpPost 读超时 90s 封顶，设置 10-90s。
+function httpTimeoutSec(){var n=parseInt(localStorage.getItem('apkstudio_http_timeout')||'90',10);
+  return isNaN(n)?90:Math.max(10,Math.min(90,n))}
+function setHttpTimeout(v){var n=Math.max(10,Math.min(90,parseInt(v,10)||90));
+  localStorage.setItem('apkstudio_http_timeout',String(n));toast('HTTP 超时 '+n+' 秒（等 Java 回调确认，不假超时）')}
+// 正则灾难性回溯粗筛（UI 搜索与 Agent search_workspace 共用）
+function dangerousRegex(kw){
+  kw=String(kw||'');
+  if(kw.length>200)return '正则太长（上限 200 字），请缩短';
+  if(/\([^)]*[+*][^)]*\)\s*[+*{]/.test(kw)||/\(\.\*\)[+*]/.test(kw))
+    return '正则含嵌套量词，可能灾难性回溯卡死搜索，已拦下；请改简单模式';
+  try{new RegExp(kw)}catch(e){return '正则不合法：'+e.message}
+  return '';
+}
+// 非流式 HTTP 跟踪：超时/取消只发 httpCancel，必须等 Java 真实回调才 settle（不假停止）；
+// 重定向仅跟随同源或同主机 http->https（防令牌跨源泄漏），最多 3 跳。
+function httpPostTracked(url,headers,body,opts){
+  opts=opts||{};
+  return new Promise(function(resolve){
+    if(!B||!B.httpPost){resolve({ok:false,status:0,body:'无网络桥',headers:'{}',cancelled:false});return}
+    var settled=false,cancelRequested=false,timedOut=false,curId='',redirects=0,curUrl=url;
+    var deadline=Date.now()+(opts.timeoutSec||httpTimeoutSec())*1000;
+    var waitTimer=null;
+    function finish(r){if(settled)return;settled=true;
+      if(waitTimer)clearInterval(waitTimer);resolve(r)}
+    function startWaitNote(what){
+      if(waitTimer)return;var t0=Date.now();
+      waitTimer=setInterval(function(){
+        if(settled){clearInterval(waitTimer);return}
+        toast('仍在等待 Java 确认'+what+'（已 '+Math.round((Date.now()-t0)/1000)+' 秒），未假停止…');
+      },20000);
+    }
+    function cancel(){
+      if(settled||cancelRequested)return;cancelRequested=true;
+      if(B.httpCancel&&curId)B.httpCancel(curId);
+      startWaitNote(' HTTP 终止');
+    }
+    if(opts.registerCancel)opts.registerCancel(cancel);
+    function attempt(){
+      var remain=deadline-Date.now();
+      if(remain<=0&&!cancelRequested){timedOut=true;
+        finish({ok:false,status:0,body:'HTTP 超时（已达设置上限且无在途请求）',headers:'{}',timedOut:true});return}
+      var id='cb'+(++seq);curId=id;
+      if(opts.onId)opts.onId(id);
+      var toTimer=setTimeout(function(){
+        if(settled||cancelRequested)return;timedOut=true;
+        if(B.httpCancel)B.httpCancel(id);
+        toast('HTTP 超时，正在取消并等 Java 确认…');startWaitNote(' HTTP 超时终止');
+      },Math.max(1,remain));
+      aiCallbacks[id]=function(ok,status,respBody,respHeaders){
+        clearTimeout(toTimer);
+        if(cancelRequested){finish({ok:false,status:status||0,body:'已取消',headers:respHeaders||'{}',cancelled:true});return}
+        if(timedOut){finish({ok:false,status:status||0,body:'HTTP 超时（'+(opts.timeoutSec||httpTimeoutSec())+' 秒，已取消并确认）',headers:respHeaders||'{}',timedOut:true});return}
+        if([301,302,303,307,308].indexOf(status)>=0&&redirects<3){
+          var loc='';try{loc=JSON.parse(respHeaders||'{}').location||''}catch(e){}
+          if(loc){
+            var next=null,cur=null;
+            try{next=new URL(loc,curUrl)}catch(e){}
+            try{cur=new URL(curUrl)}catch(e){}
+            var sameOrigin=next&&cur&&next.origin===cur.origin;
+            var upgrade=next&&cur&&next.hostname===cur.hostname&&cur.protocol==='http:'&&next.protocol==='https:';
+            if(next&&(sameOrigin||upgrade)){redirects++;curUrl=next.href;attempt();return}
+            finish({ok:false,status:status,body:'重定向到跨源地址，未自动跟随（防令牌泄漏）：'+loc.slice(0,200),headers:respHeaders||'{}'});return;
+          }
+        }
+        finish({ok:ok,status:status,body:String(respBody||''),headers:respHeaders||'{}',redirects:redirects});
+      };
+      try{B.httpPost(curUrl,JSON.stringify(headers||{}),body,id)}
+      catch(e){clearTimeout(toTimer);delete aiCallbacks[id];
+        finish({ok:false,status:0,body:'HTTP 调用失败：'+e.message,headers:'{}'})}
+    }
+    attempt();
+  });
+}
 // 异步桥
 var bridgeCallbacks={},bridgeCancels={};
-window.__bridgeCallback=function(id,result){var cb=bridgeCallbacks[id];delete bridgeCallbacks[id];delete bridgeCancels[id];if(cb)cb(result)};
-// owner: 'agent'|'term'|null。只有 owner 对应的停止按钮能取消它，UI 杂调用不被 Agent 停止误杀。
+window.__bridgeCallback=function(id,result){
+  var entry=bridgeCancels[id];
+  if(entry&&entry.waitTimer)clearInterval(entry.waitTimer);
+  var cb=bridgeCallbacks[id];delete bridgeCallbacks[id];delete bridgeCancels[id];
+  if(entry&&entry.owner&&typeof entry.owner==='object'&&entry.owner.pendingBridge)
+    delete entry.owner.pendingBridge[id];
+  if(cb)cb(result)};
+// owner: 'agent'|'term'|run对象|null。取消只请求 Java 终止，Promise 等真实回调才 settle，绝不假停止。
 function bridgeCall(method,args,owner){
   return new Promise(function(resolve){
     if(!B||!B.callAsync){resolve('ERROR: 无异步桥');return}
     var id='bc'+(++seq)+'_'+Date.now();
+    var kind=(owner&&typeof owner==='object')?'agent':(owner||'ui');
     bridgeCallbacks[id]=resolve;
-    bridgeCancels[id]={owner:owner||'',cancel:function(){
-      delete bridgeCallbacks[id];delete bridgeCancels[id];
+    var entry={owner:owner||'',kind:kind,cancelRequested:false,waitTimer:null,cancel:function(){
+      if(entry.cancelRequested)return;entry.cancelRequested=true;
       if(B.cancelCall)B.cancelCall(id);
-      resolve('ERROR: 已取消')}};
-    if(owner==='agent'&&agentRun)agentRun.currentCallId=id;
+      else toast('桥无取消确认 API，等待工具自然结束并回调（不假停止）…');
+      var t0=Date.now();
+      entry.waitTimer=setInterval(function(){
+        if(!bridgeCancels[id]){clearInterval(entry.waitTimer);return}
+        toast('仍在等待 Java 确认工具终止（'+method+'，已 '+Math.round((Date.now()-t0)/1000)+' 秒），未假停止，下一任务不会提前开始…');
+      },20000);
+    }};
+    bridgeCancels[id]=entry;
+    if(owner&&typeof owner==='object'){
+      owner.currentCallId=id;
+      if(!owner.pendingBridge)owner.pendingBridge={};
+      owner.pendingBridge[id]=entry;
+    }else if(owner==='agent'&&typeof agentRun!=='undefined'&&agentRun)agentRun.currentCallId=id;
     if(owner==='term')termCallId=id;
-    B.callAsync(id,method,JSON.stringify(args||[]),owner||'ui');
+    try{B.callAsync(id,method,JSON.stringify(args||[]),kind)}
+    catch(e){delete bridgeCallbacks[id];delete bridgeCancels[id];
+      if(owner&&typeof owner==='object'&&owner.pendingBridge)delete owner.pendingBridge[id];
+      resolve('ERROR: 桥调用失败：'+e.message)}
   });
 }
 function cancelBridgeByOwner(owner){
   Object.keys(bridgeCancels).forEach(function(id){
     if(bridgeCancels[id].owner===owner)bridgeCancels[id].cancel()});
+}
+function pendingBridgeCount(owner){
+  return Object.keys(bridgeCancels).filter(function(id){return bridgeCancels[id].owner===owner}).length;
 }
 // 会话自动保存/恢复
 function autosave(){
@@ -1288,13 +1428,42 @@ var _finishReq=finishReq;
 finishReq=function(r,how,err){_finishReq(r,how,err);autosave()};
 // 目标切换重置提示
 var _clearTarget=clearTarget;
-clearTarget=function(){_clearTarget();chatHistory=[];lastDex='';rawLog='';autosave();toast('已清除目标，对话上下文已重置')};
+clearTarget=function(){if(_clearTarget()===false)return;chatHistory=[];lastDex='';rawLog='';autosave();toast('已清除目标，对话上下文已重置')};
 
+// 编辑器重置/dirty 确认（切工作区共用）
+function resetEditorState(){
+  fileGen++;editLoadSeq++;editLoading=false;editSaving=false;
+  editPath='';editorDirty=false;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;
+  setEditMode('none');
+  var ec=$('editorCard');if(ec)ec.style.display='none';
+  var ed=$('editor');if(ed)ed.value='';
+  var ip=$('imgPreview');if(ip)ip.innerHTML='';
+  ['loadMoreBtn','loadAllBtn','hexPrevBtn','hexNextBtn'].forEach(function(id){
+    var e=$(id);if(e)e.style.display='none'});
+}
+function confirmDiscardEditor(action){
+  if(editSaving&&!confirm('当前文件正在保存，'+action+'后保存仍会写到原文件，确定继续？'))return false;
+  if(editorDirty&&!confirm('当前文件有未保存修改，'+action+'将丢失，确定？'))return false;
+  return true;
+}
+function resetWorkspaceUiState(){
+  report=null;reportForWs='';lastDex='';rawLog='';
+  mfOrig=null;mfClearInputs();
+  var mfi=$('mfInfo');if(mfi)mfi.textContent='先打开工作区';
+  var mfr=$('mfResult');if(mfr)mfr.textContent='';
+  var dx=$('dexOut');if(dx)dx.style.display='none';
+  var ao=$('arscOut');if(ao)ao.style.display='none';
+  lastPackPath='';var pa=$('packActions');if(pa)pa.style.display='none';
+  resetEditorState();renderReport();
+}
 // 打开工作区走异步 + split + 合并选项
-function openWorkspace(apkPath,pkg,name){
+function openWorkspace(apkPath,pkg,name,curObj){
   if(!B)return;
-  var gen=++wsGen;fileGen++;mfGen++;
-  report=null;reportForWs='';lastDex='';rawLog='';renderReport();mfClearInputs();
+  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，先停止并等确认结束再切换工作区');return}
+  if(!confirmDiscardEditor('切换工作区'))return;
+  if(curObj)current=curObj;
+  var gen=++wsGen;mfGen++;
+  resetWorkspaceUiState();
   toast('正在打开工作区，解包中…');
   var splits=(current&&current.splits)||[];
   bridgeCall(splits.length?'openWorkspaceSplits':'openWorkspace',
@@ -1334,15 +1503,47 @@ function finishOpen(r,apkPath,name,gen){
   else{switchPage('files');toast('工作区已打开')}
 }
 function openProject(path,name){
-  wsGen++;fileGen++;mfGen++;
+  if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，先停止并等确认结束再切换工作区');return}
+  if(!confirmDiscardEditor('切换工作区'))return;
+  var gen=++wsGen;mfGen++;
   wsPath=path;curDir=path;
   current={name:name,pkg:name,path:''};
-  report=null;reportForWs='';lastDex='';rawLog=''; // 不留旧报告/旧 Dex/旧日志
-  $('dexOut').style.display='none';
-  editPath='';setEditMode('none');$('editorCard').style.display='none';editorDirty=false;
+  resetWorkspaceUiState();
   $('wsTitle').textContent='📂 '+name+' 工作区';
-  renderReport();mfClearInputs();
   renderFiles();updateTargetBar();manifestLoad(true);autosave();
+  // 重新分析已有工作区：优先 Java analyzeWorkspace（若已提供），
+  // 旧桥未知方法时用 manifestInfo 拼部分报告并明示，不留旧报告冒充。
+  bridgeCall('analyzeWorkspace',[path]).then(function(r){
+    if(gen!==wsGen||wsPath!==path)return;
+    if(r.indexOf('ERROR')!==0){
+      try{report=JSON.parse(r)}catch(e){report={error:'分析结果解析失败'}}
+      reportForWs=report&&!report.error?path:'';
+      if(report&&report.pkg){current.pkg=report.pkg;if(report.label)current.name=report.label;updateTargetBar()}
+      renderReport();autosave();return;
+    }
+    if(r.indexOf('未知异步方法')<0){report={error:r.replace(/^ERROR:\s*/,'')};reportForWs='';renderReport();return}
+    bridgeCall('manifestInfo',[path]).then(function(r2){
+      if(gen!==wsGen||wsPath!==path)return;
+      if(r2.indexOf('ERROR')===0){report={error:r2.replace(/^ERROR:\s*/,'')};reportForWs='';renderReport();return}
+      var d;try{d=JSON.parse(r2)}catch(e){report={error:'Manifest 解析失败'};renderReport();return}
+      var comps=d.components||[];
+      function names(t){return comps.filter(function(c){return c.type===t}).map(function(c){return c.name})}
+      report={pkg:d.pkg||name,label:d.label||'',versionName:d.versionName||'',
+        versionCode:(d.versionCode===undefined?'':d.versionCode),
+        permissions:d.permissions||[],entryActivity:d.entryActivity||'',
+        applicationClass:d.applicationClass||'',debuggable:!!d.debuggable,
+        allowBackup:!!d.allowBackup,framework:'（工作区部分报告）',
+        warnings:['当前桥无 analyzeWorkspace，仅由 Manifest 重新分析；框架/加固/证书/文件统计未重新统计，不要当完整报告'],
+        activityNames:names('activity'),serviceNames:names('service'),
+        receiverNames:names('receiver'),providerNames:names('provider'),
+        dexCount:'?',soCount:'?'};
+      report.activities=report.activityNames.length;report.services=report.serviceNames.length;
+      report.receivers=report.receiverNames.length;report.providers=report.providerNames.length;
+      reportForWs=path;
+      if(d.pkg)current.pkg=d.pkg;
+      renderReport();updateTargetBar();autosave();
+    });
+  });
   if(returnToChat){returnToChat=false;switchPage('chat');toast('已设为分析目标：'+name)}
   else switchPage('files');
 }
@@ -1362,8 +1563,8 @@ function renderProjects(){
     btns[1].onclick=function(){deleteProject(p.path)};
     pl.appendChild(row)});
 }
-function renameProject(path){var n=prompt('新工作区名');if(!n)return;toast(B.renameProject(path,n));renderProjects()}
-function deleteProject(path){if(!confirm('删除工作区 '+path+'？'))return;toast(B.deleteProject(path));renderProjects()}
+function renameProject(path){if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，不能改工作区');return}var n=prompt('新工作区名');if(!n)return;toast(B.renameProject(path,n));renderProjects()}
+function deleteProject(path){if(typeof agentRun!=='undefined'&&agentRun){toast('Agent 运行/停止确认中，不能删工作区');return}if(path===wsPath&&!confirmDiscardEditor('删除当前工作区'))return;if(!confirm('删除工作区 '+path+'？'))return;toast(B.deleteProject(path));if(path===wsPath){editorDirty=false;clearTarget()}renderProjects()}
 // 文件列表排序+修改标记
 function renderFiles(){
   if(!B||!curDir)return;
@@ -1399,15 +1600,50 @@ function editorHintText(extra){
   return editPath+' · 共 '+fmtSize(editTotal)+' · 已加载 '+fmtSize(editNext)+
     (editMode==='text-partial'?' · ⚠️ 未完整加载，保存已禁用（加载全部后才能保存，不会截断原文件）':'')+(extra||'');
 }
+function refreshLoadBtns(truncated){
+  $('loadMoreBtn').style.display=truncated?'':'none';
+  $('loadAllBtn').style.display=truncated?'':'none';
+  $('loadMoreBtn').disabled=editLoading;
+  $('loadAllBtn').disabled=editLoading;
+  $('loadMoreBtn').textContent=editLoading?'加载中…':'加载下一段';
+  $('loadAllBtn').textContent=editLoading?'加载中…':'加载全部（完整后才能保存）';
+}
+function loadHexPage(path,offset,gen){
+  if(editLoading)return;
+  editLoading=true;var token=++editLoadSeq;setEditMode('hex');
+  $('editorHint').textContent=path+' · hex 加载中（偏移 '+offset+'）…';
+  bridgeCall('readHex',[path,offset,HEX_PAGE]).then(function(h){
+    if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
+    editLoading=false;
+    if(h.indexOf('ERROR')===0){$('editor').value=h;setEditMode('error');
+      $('editorHint').textContent=path+' · hex 读取失败';return}
+    $('editor').value=h;
+    var m=h.match(/\[共 (\d+) 字节，本段 (\d+)-(\d+)\]/);
+    if(m){hexTotal=parseInt(m[1],10);hexOffset=parseInt(m[2],10);hexEnd=parseInt(m[3],10)}
+    else{hexOffset=offset;hexEnd=offset+HEX_PAGE;hexTotal=0}
+    setEditMode('hex');
+    $('editorHint').textContent=path+' · 十六进制只读 · 本段字节 '+hexOffset+'-'+hexEnd+
+      (hexTotal?' / 共 '+hexTotal+' 字节':'')+'（保存已禁用）';
+  });
+}
+function hexPage(dir){
+  if(editMode!=='hex'||editLoading||!editPath)return;
+  var next=dir>0?hexEnd:Math.max(0,hexOffset-HEX_PAGE);
+  if(dir>0&&hexTotal>0&&hexEnd>=hexTotal)return;
+  if(dir<0&&hexOffset<=0)return;
+  loadHexPage(editPath,next,fileGen);
+}
 function openFile(path,isDir){
   if(isDir){goDir(path);return}
-  if(editorDirty&&!confirm('当前文件未保存，重新打开/切换将丢失修改，确定？'))return;
-  var gen=++fileGen; // 连点文件：只有最后一次回调生效
+  if(!confirmDiscardEditor('切换文件'))return;
+  var gen=++fileGen;
+  editLoadSeq++;editLoading=false;
   var ln=path.toLowerCase();
-  editPath=path;editNext=0;editTotal=0;setEditMode('loading');
+  editPath=path;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;setEditMode('loading');
   $('editorCard').style.display='block';
   $('editorTitle').textContent=path.split('/').pop();
-  $('imgPreview').innerHTML='';$('loadMoreBtn').style.display='none';$('loadAllBtn').style.display='none';
+  $('imgPreview').innerHTML='';refreshLoadBtns(false);
+  $('hexPrevBtn').style.display='none';$('hexNextBtn').style.display='none';
   editorDirty=false;$('editor').oninput=markDirty;$('editor').value='加载中…';
   $('editorHint').textContent=path+' · 加载中…';
   if(/\.(png|jpe?g|webp|gif)$/.test(ln)){
@@ -1424,77 +1660,93 @@ function openFile(path,isDir){
     setEditMode('manifest');$('editorHint').textContent=path+' · Manifest 预览（只读）';
     switchPage('analysis');manifestLoad();return;
   }
+  editLoading=true;var token=++editLoadSeq;
   bridgeCall('readFileRange',[path,0,200000]).then(function(r){
-    if(gen!==fileGen||editPath!==path)return;
-    if(r.indexOf('ERROR')===0){
-      bridgeCall('readHex',[path,0,8192]).then(function(h){
-        if(gen!==fileGen||editPath!==path)return;
-        $('editor').value=h;setEditMode('hex');
-        $('editorHint').textContent=path+' · 十六进制查看（只读预览，保存已禁用）';
-      });return;
-    }
+    if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
+    editLoading=false;
+    if(r.indexOf('ERROR')===0){loadHexPage(path,0,gen);return}
     var d;try{d=JSON.parse(r)}catch(e){setEditMode('error');$('editor').value=r;return}
     $('editor').value=d.content;editNext=d.next;editTotal=d.total;
     setEditMode(d.truncated?'text-partial':'text-full');
-    $('loadMoreBtn').style.display=d.truncated?'':'none';
-    $('loadAllBtn').style.display=d.truncated?'':'none';
+    refreshLoadBtns(d.truncated);
     $('editorHint').textContent=editorHintText();
     $('editorCard').scrollIntoView({behavior:'smooth'});
   });
 }
+// 分段加载：在途守卫 + 期望 offset 校验，双击/重复回调不重复拼接
 function loadMoreFile(){
-  if(editMode!=='text-partial')return;
-  var gen=fileGen,path=editPath;
-  bridgeCall('readFileRange',[path,editNext,200000]).then(function(r){
-    if(gen!==fileGen||editPath!==path)return;
-    if(r.indexOf('ERROR')===0){toast(r);return}
-    var d=JSON.parse(r);$('editor').value+=d.content;editNext=d.next;editTotal=d.total;
+  if(editMode!=='text-partial'||editLoading)return;
+  var gen=fileGen,path=editPath,expected=editNext;
+  editLoading=true;var token=++editLoadSeq;refreshLoadBtns(true);
+  bridgeCall('readFileRange',[path,expected,200000]).then(function(r){
+    if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
+    editLoading=false;
+    if(editNext!==expected){refreshLoadBtns(editMode==='text-partial');return}
+    if(r.indexOf('ERROR')===0){toast(r);refreshLoadBtns(true);return}
+    var d;try{d=JSON.parse(r)}catch(e){toast('分段解析失败');refreshLoadBtns(true);return}
+    if(d.offset!==undefined&&d.offset<expected){refreshLoadBtns(true);return}
+    $('editor').value+=d.content;editNext=d.next;editTotal=d.total;
     setEditMode(d.truncated?'text-partial':'text-full');
-    $('loadMoreBtn').style.display=d.truncated?'':'none';
-    $('loadAllBtn').style.display=d.truncated?'':'none';
-    $('editorHint').textContent=editorHintText();
+    refreshLoadBtns(d.truncated);
+    $('editorHint').textContent=editorHintText(
+      d.offset!==undefined&&d.offset!==expected?' · 本段实际起始字节 '+d.offset+'（UTF-8 对齐）':'');
   });
 }
 function loadAllFile(){
-  if(editMode!=='text-partial')return;
+  if(editMode!=='text-partial'||editLoading)return;
   if(editTotal>5*1024*1024&&!confirm('文件共 '+fmtSize(editTotal)+'，全部加载进编辑器可能卡顿，确定？'))return;
   var gen=fileGen,path=editPath;
+  editLoading=true;var token=++editLoadSeq;refreshLoadBtns(true);
   $('editorHint').textContent=path+' · 加载全部中…';
   (function step(){
-    if(gen!==fileGen||editPath!==path||editMode!=='text-partial')return;
-    bridgeCall('readFileRange',[path,editNext,200000]).then(function(r){
-      if(gen!==fileGen||editPath!==path)return;
-      if(r.indexOf('ERROR')===0){toast(r);$('editorHint').textContent=editorHintText();return}
-      var d=JSON.parse(r);$('editor').value+=d.content;editNext=d.next;editTotal=d.total;
+    if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
+    if(editMode!=='text-partial'){editLoading=false;refreshLoadBtns(false);
+      $('editorHint').textContent=editorHintText();return}
+    var expected=editNext;
+    bridgeCall('readFileRange',[path,expected,200000]).then(function(r){
+      if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
+      if(editNext!==expected){editLoading=false;refreshLoadBtns(editMode==='text-partial');return}
+      if(r.indexOf('ERROR')===0){editLoading=false;toast(r);
+        refreshLoadBtns(true);$('editorHint').textContent=editorHintText();return}
+      var d;try{d=JSON.parse(r)}catch(e){editLoading=false;toast('分段解析失败');refreshLoadBtns(true);return}
+      if(d.offset!==undefined&&d.offset<expected){editLoading=false;refreshLoadBtns(true);return}
+      $('editor').value+=d.content;editNext=d.next;editTotal=d.total;
       setEditMode(d.truncated?'text-partial':'text-full');
-      $('loadMoreBtn').style.display=d.truncated?'':'none';
-      $('loadAllBtn').style.display=d.truncated?'':'none';
-      $('editorHint').textContent=editorHintText(d.truncated?' · 加载中…':'');
-      if(d.truncated)step();
+      if(d.truncated){refreshLoadBtns(true);
+        $('editorHint').textContent=editorHintText(' · 加载中…');step()}
+      else{editLoading=false;refreshLoadBtns(false);
+        $('editorHint').textContent=editorHintText()}
     });
   })();
 }
 function saveFile(){
-  if(!editPath)return;
+  if(!editPath||editSaving)return;
   if(!editFullyLoaded()){toast('当前是'+(editMode==='text-partial'?'部分加载':'只读预览')+'，保存已禁用，避免截断/写坏原文件');return}
-  var path=editPath,content=$('editor').value;
-  bridgeCall('writeFile',[path,content]).then(function(r){
-    if(r==='OK'&&editPath===path){editorDirty=false;editTotal=editNext=new Blob([content]).size;
-      $('editorTitle').textContent=path.split('/').pop();$('editorHint').textContent=editorHintText();renderFiles()}
-    toast(r==='OK'?'已保存到工作区':r);
+  var path=editPath,snapshot=$('editor').value;
+  editSaving=true;setEditMode(editMode);
+  bridgeCall('writeFile',[path,snapshot]).then(function(r){
+    editSaving=false;
+    if(r==='OK'){
+      if(editPath===path){
+        var now=$('editor').value;
+        if(now===snapshot){editorDirty=false;
+          editTotal=editNext=new Blob([snapshot]).size;
+          $('editorTitle').textContent=path.split('/').pop();
+          $('editorHint').textContent=editorHintText()}
+        else{editorDirty=true;
+          $('editorTitle').textContent=path.split('/').pop()+' ●未保存';
+          $('editorHint').textContent=editorHintText(' · ⚠️ 保存期间又有编辑，磁盘上是保存时刻版本，当前编辑未保存')}
+        setEditMode(editMode);renderFiles();
+      }
+      toast('已保存到工作区'+(editPath===path&&editorDirty?'（保存期间的新编辑未保存）':''));
+    }else{setEditMode(editMode);toast(r)}
   });
 }
 function wsSearch(){
   if(!wsPath){toast('先打开工作区');return}
   var kw=$('wsKw').value.trim();if(!kw)return;
   var useRegex=$('wsRegex').checked;
-  if(useRegex){
-    if(kw.length>200){toast('正则太长（上限 200 字），请缩短');return}
-    // 灾难性回溯粗筛：嵌套量词 (a+)+ / (.*)* / (\w+\s?)* 等直接拦下并说明
-    if(/\([^)]*[+*][^)]*\)\s*[+*{]/.test(kw)||/\(\.\*\)[+*]/.test(kw)){
-      toast('正则含嵌套量词，可能灾难性回溯卡死搜索，已拦下；请改简单模式');return}
-    try{new RegExp(kw)}catch(e){toast('正则不合法：'+e.message);return}
-  }
+  if(useRegex){var bad=dangerousRegex(kw);if(bad){toast(bad);return}}
   var gen=++searchGen,myWs=wsPath,t0=Date.now();
   $('wsOut').style.display='block';$('wsOut').textContent='搜索中…';
   var slowTimer=setTimeout(function(){
@@ -1549,16 +1801,17 @@ function renderReport(){
     '<span class="badge warn">'+(r.permissions||[]).length+' 个权限</span>'+
     (r.packer?'<span class="badge warn">🛡️ '+esc(r.packer)+'</span>':'')+
     ((r.splits||[]).length?'<span class="badge warn">split ×'+r.splits.length+'</span>':'')+'</div>'+
+    ((r.warnings||[]).length?'<div class="small" style="color:var(--warn)">⚠️ '+r.warnings.map(esc).join('<br>⚠️ ')+'</div>':'')+
     (r.packer?'<div class="small">加固依据：'+esc((r.packerEvidence||[]).join(', ')||'特征文件')+'。dex 多为壳层，静态搜索受限。</div>':'')+
-    kv('包名',r.pkg)+kv('应用名',r.label||'')+kv('版本',(r.versionName||'')+' ('+r.versionCode+')')+
+    kv('包名',r.pkg||'')+kv('应用名',r.label||'')+kv('版本',(r.versionName||'')+' ('+(r.versionCode===undefined?'':r.versionCode)+')')+
     kv('证书 SHA-256',(r.certSha256||[]).join(' ')||'无')+
     kv('入口 Activity',r.entryActivity||'未知')+kv('Application 类',r.applicationClass||'默认')+
     kv('debuggable / allowBackup',String(!!r.debuggable)+' / '+String(!!r.allowBackup))+
     kv('文件大小',fmtSize(r.fileSize||0))+kv('解包后',fmtSize(r.uncompressedSize||0))+
     kv('native ABI',(r.abiList||[]).join(', ')||'无')+
     kv('minSdk / targetSdk',(r.minSdk||'?')+' / '+(r.targetSdk||'?'))+
-    kv('dex / native',r.dexCount+' / '+r.soCount)+
-    kv('组件 A/S/R/P',r.activities+'/'+r.services+'/'+r.receivers+'/'+r.providers)+
+    kv('dex / native',(r.dexCount===undefined?'?':r.dexCount)+' / '+(r.soCount===undefined?'?':r.soCount))+
+    kv('组件 A/S/R/P',(r.activities||0)+'/'+(r.services||0)+'/'+(r.receivers||0)+'/'+(r.providers||0))+
     ((r.splits||[]).length?'<div class="label" style="margin-top:12px">Split 清单 <span class="badge warn">合并为实验功能</span></div><div class="small">'+r.splits.map(esc).join('<br>')+
       '<br>合并只复制 lib/res/assets 等文件（不覆盖 base 已有文件，lib 除外）；<b>不合并 resources.arsc、不合并 dex</b>，Manifest 的 split 属性也不会自动清除。合并包可能装不上或缺资源，不能当完整合并。'+
       '<br><button class="ghost" onclick="mergeSplitsUi()">实验：合并 split 文件到工作区</button></div>':'')+
@@ -1580,9 +1833,11 @@ function mergeSplitsUi(){var myWs=wsPath,gen=wsGen;
 function exportReport(){
   if(!wsPath){toast('先打开工作区');return}
   if(!report||reportForWs!==wsPath){toast('当前工作区报告还没生成完（或已切换），不导出旧报告');return}
+  if(report.error){toast('报告是错误状态（'+report.error+'），不导出');return}
   var r=report;
-  var md='# APK 分析报告\n\n- 包名: '+r.pkg+'\n- 应用名: '+(r.label||'')+'\n- 版本: '+r.versionName+' ('+r.versionCode+')\n'+
-    '- 证书 SHA-256: '+(r.certSha256||[]).join(' ')+'\n- 框架: '+r.framework+'\n- 加固: '+(r.packer||'无')+
+  var md='# APK 分析报告\n\n- 包名: '+(r.pkg||'')+'\n- 应用名: '+(r.label||'')+'\n- 版本: '+(r.versionName||'')+' ('+(r.versionCode===undefined?'':r.versionCode)+')\n'+
+    ((r.warnings||[]).length?'- ⚠️ '+r.warnings.join('\n- ⚠️ ')+'\n':'')+
+    '- 证书 SHA-256: '+(r.certSha256||[]).join(' ')+'\n- 框架: '+(r.framework||'')+'\n- 加固: '+(r.packer||'无')+
     '（依据 '+(r.packerEvidence||[]).join(', ')+'）\n- 入口: '+(r.entryActivity||'')+'\n- Application: '+(r.applicationClass||'')+
     '\n- debuggable/allowBackup: '+!!r.debuggable+'/'+!!r.allowBackup+'\n- split: '+((r.splits||[]).join(', ')||'无')+
     '\n\n## 权限\n'+(r.permissions||[]).map(function(p){return '- '+p+' ('+((r.permissionLevels||{})[p]||'')+')'}).join('\n')+
@@ -1599,6 +1854,28 @@ function mfClearInputs(){
   ['mfVersionName','mfVersionCode','mfLabel','mfAddPerm','mfRemovePerm','mfComp'].forEach(function(id){
     var e=$(id);if(e)e.value=''});
   var ex=$('mfExported');if(ex)ex.value='true';
+  var ph={mfVersionName:'versionName（任意长度，留空不改）',mfVersionCode:'versionCode 纯整数（留空不改）',
+    mfLabel:'应用名 label（留空不改）'};
+  Object.keys(ph).forEach(function(id){var e=$(id);if(e)e.placeholder=ph[id]});
+}
+// Manifest 结果 warnings 提取（Java 可能在顶层 warnings 或 info.warnings；兼容纯文本）
+function manifestWarningsOf(r){
+  var out=[];
+  function collect(o){if(!o||typeof o!=='object')return;
+    if(Array.isArray(o.warnings))o.warnings.forEach(function(w){out.push(String(w))});
+    if(o.info)collect(o.info)}
+  var text=String(r||'');
+  var brace=text.indexOf('{');
+  if(brace>=0){try{collect(JSON.parse(text.slice(brace)))}catch(e){}}
+  return out;
+}
+function formatManifestResult(r){
+  var text=String(r||'');
+  var warns=manifestWarningsOf(text);
+  var first=text.split('\n')[0];
+  var body=(text.indexOf('OK')===0||text.indexOf('ERROR')===0)?first:text.slice(0,800);
+  if(warns.length)body+='\n⚠️ '+warns.join('\n⚠️ ');
+  return body;
 }
 function manifestLoad(silent){
   if(!wsPath||!B)return;
@@ -1611,14 +1888,16 @@ function manifestLoad(silent){
     var vnRef=d.versionNameIsRef||mfIsRef(d.versionName);
     mfOrig={versionName:d.versionName||'',versionNameIsRef:!!vnRef,
       versionCode:(d.versionCode===undefined||d.versionCode===null)?'':String(d.versionCode),
-      label:d.label||'',labelIsRef:!!d.labelIsRef};
+      label:d.label||'',labelIsRef:!!d.labelIsRef,
+      permissions:(d.permissions||[]).slice()};
     $('mfInfo').innerHTML=kv('包名',d.pkg)+
       kv('versionName',(d.versionName||'（未声明）')+(vnRef?'（资源引用，填新值才会改成字符串；留空不回送引用值）':''))+
       kv('versionCode',d.versionCode)+
       kv('label',(d.label||'（未声明）')+(d.labelIsRef?'（资源引用，改名将转为字符串；留空不改）':''))+
       kv('入口',d.entryActivity||'')+kv('Application',d.applicationClass||'默认')+
       '<div class="small">权限：'+(d.permissions||[]).map(esc).join('<br>')+'</div>'+
-      '<div class="small">组件：'+(d.components||[]).map(function(c){return esc(c.type)+' '+esc(c.name)+' exported='+c.exported}).join('<br>')+'</div>';
+      '<div class="small">组件：'+(d.components||[]).map(function(c){return esc(c.type)+' '+esc(c.name)+' exported='+c.exported}).join('<br>')+'</div>'+
+      ((d.warnings||[]).length?'<div class="small" style="color:var(--warn)">⚠️ '+d.warnings.map(esc).join('<br>⚠️ ')+'</div>':'');
     // 不预填：输入框保持清空，占位符显示当前值。引用值尤其不能预填再原样回送（会把引用改成字符串 "@7f.."）
     mfClearInputs();
     $('mfVersionName').placeholder=vnRef?'当前为资源引用 '+(d.versionName||'')+'，填新 versionName 才改（留空不改）'
@@ -1635,21 +1914,39 @@ function manifestSave(){
   var vn=$('mfVersionName').value.trim();
   if(vn&&vn!==mfOrig.versionName)ed.versionName=vn;
   var vc=$('mfVersionCode').value.trim();
-  if(vc&&vc!==mfOrig.versionCode){var n=parseInt(vc,10);if(isNaN(n)){toast('versionCode 不是数字');return}ed.versionCode=n}
+  if(vc&&vc!==mfOrig.versionCode){
+    if(!/^[0-9]+$/.test(vc)){toast('versionCode 必须是纯整数（123abc 这类不接受）');return}
+    var n=Number(vc);
+    if(!Number.isSafeInteger(n)||n<1||n>2147483647){toast('versionCode 须为 1..2147483647 的整数');return}
+    ed.versionCode=n}
   var lb=$('mfLabel').value.trim();
   if(lb&&lb!==mfOrig.label)ed.label=lb;
-  if($('mfAddPerm').value.trim())ed.addPerms=[$('mfAddPerm').value.trim()];
-  if($('mfRemovePerm').value.trim())ed.removePerms=[$('mfRemovePerm').value.trim()];
+  var localWarns=[];
+  var addP=$('mfAddPerm').value.trim(),remP=$('mfRemovePerm').value.trim();
+  if(addP){
+    if((mfOrig.permissions||[]).indexOf(addP)>=0)
+      localWarns.push('权限已存在，未重复添加: '+addP);
+    else ed.addPerms=[addP];
+  }
+  if(remP){
+    if((mfOrig.permissions||[]).indexOf(remP)<0)
+      localWarns.push('权限不存在，未删除: '+remP);
+    else ed.removePerms=[remP];
+  }
   if($('mfComp').value.trim()){ed.exported={};ed.exported[$('mfComp').value.trim()]=$('mfExported').value==='true'}
-  if(!Object.keys(ed).length){toast('没有改动：只填要改的字段（与当前值相同的不回送）');return}
+  if(!Object.keys(ed).length){
+    if(localWarns.length){$('mfResult').textContent='⚠️ '+localWarns.join('\n⚠️ ');
+      toast(localWarns[0]);return}
+    toast('没有改动：只填要改的字段（与当前值相同的不回送）');return}
   var myWs=wsPath;
   bridgeCall('manifestEdit',[myWs,JSON.stringify(ed)]).then(function(r){
     var ok=r.indexOf('OK')===0;
     if(wsPath===myWs){
-      $('mfResult').textContent=r.slice(0,800);
+      $('mfResult').textContent=formatManifestResult(r)+
+        (localWarns.length?'\n⚠️ '+localWarns.join('\n⚠️ '):'');
       if(ok){mfClearInputs();manifestLoad(true);renderFiles()} // 增删权限/exported 等保存成功后清空，防重复回送
     }
-    toast(ok?'Manifest 已修改':r.slice(0,100));
+    toast(ok?(manifestWarningsOf(r).length||localWarns.length?'Manifest 已修改（有警告，见下方）':'Manifest 已修改'):r.slice(0,100));
   });
 }
 function arscSearch(){
@@ -1660,14 +1957,18 @@ function arscSearch(){
     if(gen!==arscGen||wsPath!==myWs)return;
     if(r.indexOf('ERROR')===0){$('arscOut').textContent=r;return}
     var d;try{d=JSON.parse(r)}catch(e){$('arscOut').textContent=r;return}
-    $('arscOut').textContent=(d.hits.length?('共显示 '+d.hits.length+' 条（上限 300）\n'):'')+(d.hits.join('\n')||'无命中');
+    var total=(d.total===undefined?null:d.total);
+    $('arscOut').textContent=(total===null
+      ?('共显示 '+d.hits.length+' 条（上限 300，后端未返回总数）\n')
+      :('共 '+total+' 条，显示 '+d.hits.length+' 条'+(d.truncated||total>d.hits.length?'（已截断，上限 300）':'')+'\n'))
+      +(d.hits.join('\n')||'无命中');
   });
 }
 function arscReplaceUi(){if(!wsPath){toast('先打开工作区');return}var myWs=wsPath;
-  bridgeCall('arscReplace',[myWs,$('arscOld').value,$('arscNew').value]).then(function(r){toast(r.slice(0,120));alert(r+'\n（实验：仅等长替换，不合并 split 的 arsc）')});
+  bridgeCall('arscReplace',[myWs,$('arscOld').value,$('arscNew').value]).then(function(r){toast(r.slice(0,120));alert(r+'\n（实验：整串精确匹配非子串、仅等长替换，不合并 split 的 arsc）')});
 }
 function dexReplaceUi(){if(!wsPath){toast('先打开工作区');return}var myWs=wsPath;
-  bridgeCall('dexReplace',[myWs,$('dexOld').value,$('dexNew').value]).then(function(r){toast(r.slice(0,120));alert(r+'\n（仅等长替换，不合并 split 的 dex）');if(wsPath===myWs)renderFiles()});
+  bridgeCall('dexReplace',[myWs,$('dexOld').value,$('dexNew').value]).then(function(r){if(/标识符/.test(r)&&confirm(r+'\n\n这是标识符字符串，强制替换可能断裂引用。确认强制替换？')){bridgeCall('dexReplaceForce',[myWs,$('dexOld').value,$('dexNew').value]).then(function(r2){alert(r2);if(wsPath===myWs)renderFiles()});return}toast(r.slice(0,120));alert(r+'\n（整串精确匹配非子串、仅等长替换，不合并 split 的 dex）');if(wsPath===myWs)renderFiles()});
 }
 function dexContextUi(){
   if(!wsPath){toast('先打开工作区');return}
@@ -1688,6 +1989,15 @@ window.__imageCallback=function(path){
     if(wsPath===myWs){$('iconResult').textContent=r+note;renderFiles()}
     toast(r.slice(0,100))});
 };
+// Dex 结果头：per-dex errors 时 total 只是部分总数，必须明示
+function dexResultHead(d,mode){
+  var hits=d.hits||[],errors=d.errors||[];
+  var head='共 '+d.total+' 条（显示前 '+hits.length+'）';
+  if(d.dexCount!==undefined)head+=' · 已搜 '+(d.searchedDex===undefined?'?':d.searchedDex)+'/'+d.dexCount+' 个 dex';
+  if(mode==='classes')head+='\n（classes 含已定义与仅引用类（type_ids））';
+  if(errors.length)head+='\n⚠️ '+errors.length+' 个 dex 搜索失败，上面 total 只是已成功 dex 的部分总数：\n'+errors.join('\n');
+  return head;
+}
 // Dex 搜索异步
 function dexSearch(){
   if(!current||(!current.path&&!wsPath)){toast('先打开应用工作区');return}
@@ -1698,8 +2008,9 @@ function dexSearch(){
     if(gen!==dexGen||wsPath!==myWs)return;
     if(r.indexOf('ERROR')===0){$('dexOut').textContent=r;return}
     var d;try{d=JSON.parse(r)}catch(e){$('dexOut').textContent=r;return}
-    lastDex=d.hits.join('\n');
-    $('dexOut').textContent='共 '+d.total+' 条（显示前 '+d.hits.length+'）\n'+lastDex;
+    var head=dexResultHead(d,$('dexMode').value);
+    lastDex=head+'\n'+(d.hits||[]).join('\n');
+    $('dexOut').textContent=lastDex;
   });
 }
 // 日志异步+实时+崩溃段
@@ -1781,7 +2092,7 @@ function packInstall(launch){
 }
 function packShare(){if(lastPackPath&&B.shareFile)B.shareFile(lastPackPath)}
 // 终端异步+历史（持久化本机、点历史只填入不自动执行、可停止）
-var termHistIdx=-1,termCallId='',termRunning=false;
+var termHistIdx=-1,termCallId='',termRunning=false,termStopping=false;
 try{termHistory=JSON.parse(localStorage.getItem('apkstudio_term_history')||'[]')}catch(e){termHistory=[]}
 function renderTermHistory(){
   var el=$('termHist');if(!el)return;el.innerHTML=termHistory.length?'历史（点填入，不自动执行）：':'暂无终端历史';
@@ -1800,9 +2111,11 @@ function setTermRunning(on){
   var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();
 }
 function stopTerm(){
-  if(!termRunning)return;
-  termGen++;cancelBridgeByOwner('term');setTermRunning(false);
-  $('termOut').textContent='⏹ 已停止（命令进程已请求终止）';toast('终端命令已停止');
+  if(!termRunning||termStopping)return;
+  termStopping=true;
+  cancelBridgeByOwner('term');
+  $('termOut').textContent='⏹ 停止中，等待 Java 确认命令进程终止…（确认前不能跑下一条）';
+  toast('正在停止终端命令，等确认…');
 }
 function runTerm(){
   var cmd=$('termCmd').value.trim();if(!cmd||!B)return;
@@ -1816,8 +2129,10 @@ function runTerm(){
   try{localStorage.setItem('apkstudio_term_history',JSON.stringify(termHistory))}catch(e){}
   renderTermHistory();setTermRunning(true);
   bridgeCall('runShellTimeout',[cmd,root,toolTimeoutSec()],'term').then(function(r){
-    if(gen!==termGen)return; // 已停止/已跑新命令，旧结果不覆盖
-    setTermRunning(false);$('termOut').textContent=r;
+    if(gen!==termGen)return;
+    var wasStopping=termStopping;termStopping=false;
+    setTermRunning(false);
+    $('termOut').textContent=wasStopping?('⏹ 已停止（Java 已确认终止）\n'+r):r;
   });
 }
 setTimeout(renderTermHistory,0);
@@ -1842,15 +2157,36 @@ function snapList(){
   bridgeCall('snapshotList',[wsPath]).then(function(r){$('snapOut').textContent=r});
 }
 function snapClean(){
+  if(!wsPath){toast('先打开工作区');return}
   bridgeCall('snapshotClean',[wsPath,5]).then(function(r){toast(r);snapList();renderProjects()});
 }
+// changes 为 JSON 数组（kind/rel/status，rel 原始路径保 Tab/换行/反斜杠）；rollback 传原始 rel
+function snapUnescapeRel(escRel){
+  var raw=String(escRel||'');
+  if(raw.endsWith('/'))raw=raw.slice(0,-1); // 目录标记，非路径一部分
+  return raw.replace(/\\(.)/g,function(m,c){
+    return c==='t'?'\t':c==='n'?'\n':c==='r'?'\r':c});
+}
 function snapChanges(id){
-  bridgeCall('snapshotChanges',[wsPath,id]).then(function(r){
-    var lines=r.split('\n').filter(Boolean);
-    var out=$('snapOut');out.innerHTML='<b>变更（快照 '+esc(id)+'）</b><br>';
-    lines.forEach(function(l){
-      var parts=l.split('\t');var rel=parts[1]||'';
-      var div=document.createElement('div');div.textContent=l+' ';
+  var myWs=wsPath;
+  bridgeCall('snapshotChanges',[myWs,id]).then(function(r){
+    var out=$('snapOut');
+    if(r.indexOf('ERROR')===0){out.textContent=r;return}
+    var items=null;
+    try{var parsed=JSON.parse(r);if(Array.isArray(parsed))items=parsed}catch(e){}
+    if(!items){ // 旧桥行格式兜底：首末 Tab 切分
+      items=r.split('\n').filter(Boolean).map(function(l){
+        var a=l.indexOf('\t'),b=l.lastIndexOf('\t');
+        if(a<0)return{kind:'',rel:l,status:''};
+        return{kind:l.slice(0,a),rel:b>a?l.slice(a+1,b):l.slice(a+1),status:b>a?l.slice(b+1):''};});
+    }
+    out.innerHTML='<b>变更（快照 '+esc(id)+'）</b><br>';
+    if(!items.length||(items.length===1&&String(items[0].rel||'').indexOf('无变更')>=0)){
+      out.appendChild(document.createTextNode('（无变更）'));return}
+    items.forEach(function(it){
+      var rel=String(it.rel||''); if(rel.endsWith('/'))rel=rel.slice(0,-1);
+      var div=document.createElement('div');
+      div.textContent=(it.kind||'')+'\t'+rel+(it.status?'\t'+it.status:'')+' ';
       var b=document.createElement('button');b.className='ghost';b.textContent='回滚此文件';
       b.onclick=function(){snapRollback(id,rel)};div.appendChild(b);out.appendChild(div)});
     var all=document.createElement('button');all.textContent='整任务回滚';
@@ -1858,9 +2194,12 @@ function snapChanges(id){
   });
 }
 function snapRollback(id,rel){
+  // rel 为原始路径字符串（已反转义），不传转义串；桥参数 JSON 编码保 Tab/换行/反斜杠
   if(!confirm(rel?'回滚文件 '+rel+'？':'整任务回滚到快照 '+id+'？'))return;
-  bridgeCall('snapshotRollback',[wsPath,id,rel]).then(function(r){
-    alert(r);renderFiles();manifestLoad(true)});
+  var myWs=wsPath;
+  bridgeCall('snapshotRollback',[myWs,id,rel||'']).then(function(r){
+    alert(r);
+    if(wsPath===myWs){renderFiles();manifestLoad(true);snapChanges(id)}});
 }
 // 模型测试连接
 function testAi(){
@@ -1870,8 +2209,11 @@ function testAi(){
   $('aiStatus').textContent='测试中…';
   var url=aiChatUrl(base); // 已含 /chat/completions 不双拼
   function attempt(withMax,retried){
-    var id='cb'+(++seq);
-    aiCallbacks[id]=function(ok,status,body){
+    var payload={model:model,messages:[{role:'user',content:'ping'}],stream:false};
+    if(withMax)payload.max_tokens=16;
+    httpPostTracked(url,{'Content-Type':'application/json','Authorization':'Bearer '+key},
+      JSON.stringify(payload),{}).then(function(res){
+      var ok=res.ok,status=res.status,body=res.body;
       var errMsg='';
       try{var d=JSON.parse(body);if(d&&d.error)errMsg=d.error.message||JSON.stringify(d.error)}catch(e){}
       if(!ok&&withMax&&!retried&&(status===400||status===422)&&/max_tokens|max_completion_tokens/i.test(String(body))){
@@ -1879,19 +2221,16 @@ function testAi(){
       }
       $('aiStatus').textContent=(ok&&!errMsg)?'✅ 连接正常（HTTP '+status+'，'+url+'）'
         :'❌ 失败 HTTP '+status+'：'+(errMsg||String(body).slice(0,300));
-    };
-    var payload={model:model,messages:[{role:'user',content:'ping'}],stream:false};
-    if(withMax)payload.max_tokens=16; // 小请求；不用 1（推理模型可能只思考不产出被误判）
-    B.httpPost(url,JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+key}),
-      JSON.stringify(payload),id);
+    });
   }
   attempt(true,false);
 }
 // MCP tools/list + 调用
 var mcpTools={}; // 合法化工具名 -> {server, serverIndex, tool}（tool.name 为原始名）
-var mcpPending={}; // httpId -> cancel()，Agent 停止时取消在途 MCP 请求
-function cancelMcpRequests(){
-  Object.keys(mcpPending).forEach(function(id){mcpPending[id]()});
+var mcpPending={}; // id -> {run, cancel}；取消等 Java 回调确认，不假取消
+function cancelMcpRequests(run){
+  Object.keys(mcpPending).forEach(function(id){
+    if(!run||mcpPending[id].run===run)mcpPending[id].cancel()});
 }
 function parseMcpBody(text,reqId){
   text=String(text||'');
@@ -1924,26 +2263,24 @@ function mcpHeaders(m,sessionId){
 }
 function mcpPost(m,bodyObj,sessionId,opts){
   opts=opts||{};
-  return new Promise(function(resolve){
-    if(!B||!B.httpPost){resolve({ok:false,status:0,data:null,body:'无网络桥',sessionId:sessionId||''});return}
-    var id='cb'+(++seq),done=false;
-    function finish(r){if(done)return;done=true;delete mcpPending[id];resolve(r)}
-    aiCallbacks[id]=function(ok,status,body,headers){
-      var sid='';
-      try{var hj=JSON.parse(headers||'{}');
-        sid=hj['mcp-session-id']||hj['Mcp-Session-Id']||''}catch(e){}
-      finish({ok:ok,status:status,data:parseMcpBody(body,bodyObj.id),
-        body:String(body||''),sessionId:sid||sessionId||''});
-    };
-    if(opts.agent){ // 只有 Agent 发起的 MCP 请求随 Agent 停止取消
-      mcpPending[id]=function(){
-        delete aiCallbacks[id];
-        if(B.httpCancel)B.httpCancel(id);
-        finish({ok:false,status:0,cancelled:true,data:null,body:'已取消',sessionId:sessionId||''});
-      };
-      if(agentRun)agentRun.mcpHttpId=id;
-    }
-    B.httpPost(m.url,JSON.stringify(mcpHeaders(m,sessionId)),JSON.stringify(bodyObj),id);
+  var run=opts.run||(opts.agent&&typeof agentRun!=='undefined'?agentRun:null);
+  var pendId='mcp'+(++seq);
+  return httpPostTracked(m.url,mcpHeaders(m,sessionId),JSON.stringify(bodyObj),{
+    registerCancel:function(cancelFn){
+      if(run){ // 只有 Agent 发起的 MCP 请求随该 run 停止取消
+        mcpPending[pendId]={run:run,cancel:cancelFn};
+        run.mcpHttpId=pendId;
+      }
+    },
+    onId:function(id){if(run)run.mcpHttpId=id}
+  }).then(function(r){
+    delete mcpPending[pendId];
+    var sid='';
+    try{var hj=JSON.parse(r.headers||'{}');
+      sid=hj['mcp-session-id']||hj['Mcp-Session-Id']||''}catch(e){}
+    return {ok:r.ok,status:r.status,data:parseMcpBody(r.body,bodyObj.id),
+      body:String(r.body||''),sessionId:sid||sessionId||'',
+      cancelled:!!r.cancelled,timedOut:!!r.timedOut};
   });
 }
 var mcpReqSeq=0;
@@ -1984,19 +2321,27 @@ function mcpInitialize(m,opts){
     return mcpNotify(m,sid,opts).then(function(nr){
       var warn='';
       if(nr.cancelled)return {ok:false,cancelled:true,error:'已取消'};
-      if(!nr.ok&&nr.status>=400)warn='notifications/initialized 返回 HTTP '+nr.status+'（已继续拉工具）';
-      var tools=[],cursor='',pages=0;
+      if(nr.sessionId)sid=nr.sessionId; // session 轮换：后续请求用新 id
+      if(!nr.ok||(nr.data&&nr.data.error))
+        warn='notifications/initialized 失败：'+mcpErrText(nr)+'（已继续拉工具，部分服务器不支持通知时可忽略）';
+      var tools=[],seenTool={},cursor='',seenCursor={},pages=0;
       function nextPage(){
         var params=cursor?{cursor:cursor}:{};
         return mcpRpc(m,'tools/list',params,sid,opts).then(function(r2){
           if(r2.cancelled)return {ok:false,cancelled:true,error:'已取消'};
           if(!r2.ok||!r2.data||r2.data.error||!r2.data.result)
             return {ok:false,error:'tools/list 失败：'+mcpErrText(r2),status:r2.status,sessionId:sid};
-          tools=tools.concat(r2.data.result.tools||[]);
-          sid=r2.sessionId||sid;
+          (r2.data.result.tools||[]).forEach(function(t){
+            if(t&&t.name&&seenTool[t.name])return; // 分页重复工具去重
+            if(t&&t.name)seenTool[t.name]=true;tools.push(t)});
+          sid=r2.sessionId||sid; // session 轮换回存由调用方保存最终 sid
           cursor=r2.data.result.nextCursor||'';
-          if(cursor&&++pages<20)return nextPage();
-          if(cursor)warn=(warn?warn+'；':'')+'tools/list 分页超过 20 页，只取了前 '+tools.length+' 个';
+          if(cursor&&seenCursor[cursor]){
+            warn=(warn?warn+'；':'')+'tools/list cursor 重复（'+String(cursor).slice(0,40)+'），已停止分页防死循环';
+            cursor='';
+          }else if(cursor){seenCursor[cursor]=true;
+            if(++pages<20)return nextPage();
+            warn=(warn?warn+'；':'')+'tools/list 分页超过 20 页，只取了前 '+tools.length+' 个';}
           return {ok:true,tools:tools,sessionId:sid,warn:warn};
         });
       }
@@ -2041,28 +2386,34 @@ function refreshMcpTools(){
   });
 }
 refreshMcpTools();
-function mcpSessionInvalid(r){
+function mcpSessionInvalid(r,hadSession){
   if(!r)return false;
   if(r.status===404)return true; // Streamable HTTP: session 已终止/不存在
-  var t=mcpErrText(r);
-  return /session/i.test(t)&&/(invalid|expired|not found|terminated|unknown)/i.test(t);
+  var t=mcpErrText(r)+' '+String(r.body||'');
+  if(/session/i.test(t)&&/(invalid|expired|not found|terminated|unknown|missing)/i.test(t))return true;
+  // 400 自愈：带 session 调用被 400 拒，多为 session 失效/协议不认，重新 initialize 重试一次
+  if(r.status===400&&hadSession)return true;
+  return false;
 }
-function callMcpTool(fullName,args){
+function callMcpTool(fullName,args,run){
   var entry=mcpTools[fullName];
   if(!entry)return Promise.resolve('ERROR: MCP 工具不存在，先到 MCP 页测试连接拉取工具');
   var ss=mcpServers(),m=ss[entry.serverIndex];
   if(!m||m.url!==entry.server.url)m=entry.server;
-  var opts={agent:!!agentRun},toolName=entry.tool.name,serverIndex=entry.serverIndex;
+  var opts={agent:!!(run||agentRun),run:run||agentRun||null},toolName=entry.tool.name,serverIndex=entry.serverIndex;
   function doCall(sessionId,retried){
     return mcpRpc(m,'tools/call',{name:toolName,arguments:args||{}},sessionId,opts)
     .then(function(r){
       if(r.cancelled)return 'ERROR: MCP 调用已取消';
-      if(!retried&&mcpSessionInvalid(r)){
+      if(r.sessionId&&r.sessionId!==sessionId)
+        mcpSaveServer(serverIndex,m,{sessionId:r.sessionId}); // session 轮换回存（服务器已删则不存）
+      if(!retried&&mcpSessionInvalid(r,!!sessionId)){
         return mcpInitialize(m,opts).then(function(init){
           if(init.cancelled)return 'ERROR: MCP 调用已取消';
           if(!init.ok)return 'ERROR: MCP session 失效且重新连接失败：'+init.error;
           mcpSaveServer(serverIndex,m,{tools:init.tools,sessionId:init.sessionId});
-          return doCall(init.sessionId,true); // 同一原始工具名重试，不查已重建的索引
+          return doCall(init.sessionId,true).then(function(txt){
+            return init.warn?txt+'\n⚠️ '+init.warn:txt}); // 同一原始工具名重试
         });
       }
       if(r.data&&r.data.error)return 'ERROR: MCP 调用失败：'+mcpErrText(r);
@@ -2082,9 +2433,11 @@ function callMcpTool(fullName,args){
 // Agent 工具集（异步执行、可停止）
 var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'manifest_info',description:'读 Manifest 结构化信息（版本/权限/组件/exported）',parameters:{type:'object',properties:{}}}},
- {type:'function',function:{name:'manifest_edit',description:'改 Manifest：versionName任意长度/versionCode/label/加删权限/组件exported',parameters:{type:'object',properties:{versionName:{type:'string'},versionCode:{type:'integer'},label:{type:'string'},addPerms:{type:'array',items:{type:'string'}},removePerms:{type:'array',items:{type:'string'}},exported:{type:'object'}},required:[]}}},
- {type:'function',function:{name:'dex_replace_string',description:'Dex 字符串等长替换并修复 checksum/SHA-1（广告域名/接口地址）',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
- {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串',parameters:{type:'object',properties:{keyword:{type:'string'}}}}},
+ {type:'function',function:{name:'manifest_edit',description:'改 Manifest：versionName任意长度/versionCode/label/加删权限/组件exported',parameters:{type:'object',properties:{versionName:{type:'string'},versionCode:{type:'integer'},versionCodeMajor:{type:'integer',description:'versionCode 高位（major<<32|versionCode）'},label:{type:'string'},addPerms:{type:'array',items:{type:'string'}},removePerms:{type:'array',items:{type:'string'}},exported:{type:'object'}},required:[]}}},
+ {type:'function',function:{name:'dex_replace_string',description:'Dex 字符串整串精确匹配（非子串）等长替换并修复 checksum/SHA-1：old 须与 dex 字符串池整条完全一致',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'},force:{type:'boolean',description:'标识符字符串强制替换（先看引用警告，合法性仍校验）'}},required:['old','new']}}},
+ {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串（子串搜索，结果含 total 总数与截断标记）',parameters:{type:'object',properties:{keyword:{type:'string'}}}}},
+ {type:'function',function:{name:'arsc_replace_string',description:'arsc 字符串整串精确匹配（非子串）等长替换：old 须与全局池整条完全一致',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
+ {type:'function',function:{name:'read_hex',description:'读文件十六进制段（只读，offset 字节，length 默认1024上限2048，结果尾部给总字节与本段范围，可翻页）',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer'},length:{type:'integer'}},required:['path']}}},
  {type:'function',function:{name:'install_apk',description:'root 安装 APK（签名冲突可 uninstall_first 卸载重装，会清数据）',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'}},required:['path']}}},
  {type:'function',function:{name:'launch_app',description:'启动应用并检查进程/崩溃日志',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'force_stop',description:'强制停止应用',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
@@ -2102,6 +2455,13 @@ AGENT_TOOLS_V26.forEach(function(t){
   if(t.function.name==='run_command'){
     t.function.parameters.properties.timeout_sec={type:'integer',description:'超时秒，默认设置值'};
   }
+  if(t.function.name==='dex_search')
+    t.function.description='Dex 搜索 strings/classes/methods（子串忽略大小写）。classes 只列已定义类（class_defs），仅被引用的外部类不在内。结果含 per-dex errors：有失败时 total 只是已成功 dex 的部分总数';
+  if(t.function.name==='search_workspace'){
+    t.function.description='工作区全文搜索；regex=true 时 keyword 为正则（嵌套量词等危险模式会被粗筛拦下），exts 为类型过滤如 xml,json';
+    t.function.parameters.properties.regex={type:'boolean'};
+    t.function.parameters.properties.exts={type:'string'};
+  }
 });
 var agentRun=null;
 function agentToolsAll(){
@@ -2114,34 +2474,50 @@ function agentToolsAll(){
   });
   return tools;
 }
-function runToolAsync(name,args){
+function runToolAsync(name,args,run){
   return new Promise(function(resolve){
     try{
-      if(name.indexOf('mcp__')===0){callMcpTool(name,args).then(resolve);return}
+      if(name.indexOf('mcp__')===0){callMcpTool(name,args,run).then(resolve);return}
       if(name==='todo_write'){$('todoList').innerHTML=(args.items||[]).map(function(x){return '<div class="queue-item">☐ '+esc(x)+'</div>'}).join('');resolve('清单已更新');return}
       if(name==='analyze'){resolve(report&&reportForWs===wsPath?trunc(JSON.stringify(report),6000):'ERROR: 当前工作区暂无报告（未打开或报告未生成完），不要用旧报告');return}
-      if(confirmExecOn()&&['write_file','run_command','delete_file','pack_apk','manifest_edit','dex_replace_string','install_apk'].indexOf(name)>=0){
+      if(confirmExecOn()&&['write_file','run_command','delete_file','pack_apk','manifest_edit','dex_replace_string','arsc_replace_string','install_apk'].indexOf(name)>=0){
         if(!confirm('AI 要执行 '+name+'：'+JSON.stringify(args).slice(0,500)+'\n确定执行？')){resolve('用户拒绝');return}
       }
       var call=null;
-      if(name==='list_dir')call=bridgeCall('listDir',[args.path||wsPath],'agent');
+      if(name==='list_dir')call=bridgeCall('listDir',[args.path||wsPath],run);
       else if(name==='read_file'){
-        var rfLen=Math.max(1,Math.min(args.length||4000,4000)); // 单段封顶，保证 offset 提示不被后续 trunc 截掉
-        call=bridgeCall('readFileRange',[args.path,args.offset||0,rfLen],'agent')
+        var rfOff=args.offset===undefined?0:args.offset;
+        if(!Number.isInteger(rfOff)||rfOff<0){resolve('ERROR: read_file offset 须为非负整数');return}
+        var rfLen=Math.max(1,Math.min(args.length||4000,4000));
+        call=bridgeCall('readFileRange',[args.path,rfOff,rfLen],run)
         .then(function(r){if(r.indexOf('ERROR')===0)return r;var d;try{d=JSON.parse(r)}catch(e){return r}
-          return d.content+(d.truncated?'\n…(未读完：本段到字节 '+d.next+'，共 '+d.total+' 字节，下一段请用 offset='+d.next+' 续读)':'\n(已读完，共 '+d.total+' 字节)')});
+          var actual=(d.offset===undefined?rfOff:d.offset);
+          return '[read_file 本段实际起始字节 offset='+actual+
+            (actual!==rfOff?'（请求 '+rfOff+'，UTF-8 边界对齐后移）':'')+
+            '，到字节 '+d.next+'，共 '+d.total+' 字节]\n'+d.content+
+            (d.truncated?'\n…(未读完，下一段请用 offset='+d.next+' 续读)':'\n(已读完)')});
       }
-      else if(name==='search_workspace')call=bridgeCall('searchWorkspaceEx',[wsPath,args.keyword,!!args.regex,args.exts||''],'agent');
-      else if(name==='dex_search')call=bridgeCall('dexSearch',[wsPath||(current&&current.path),args.keyword,args.mode||'strings'],'agent');
-      else if(name==='write_file')call=bridgeCall('writeFile',[args.path,args.content],'agent');
-      else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,!!args.root,args.timeout_sec||toolTimeoutSec()],'agent');
-      else if(name==='grab_logcat')call=bridgeCall('logcat',[current?current.pkg:'',2000],'agent')
+      else if(name==='search_workspace'){
+        if(args.regex){var badRe=dangerousRegex(args.keyword||'');
+          if(badRe){resolve('ERROR: '+badRe);return}}
+        call=bridgeCall('searchWorkspaceEx',[wsPath,args.keyword,!!args.regex,args.exts||''],run);
+      }
+      else if(name==='dex_search')call=bridgeCall('dexSearch',[wsPath||(current&&current.path),args.keyword,args.mode||'strings'],run)
+        .then(function(r){if(r.indexOf('ERROR')===0)return r;
+          var d;try{d=JSON.parse(r)}catch(e){return r}
+          return dexResultHead(d,args.mode||'strings')+'\n'+(d.hits||[]).join('\n')});
+      else if(name==='write_file')call=bridgeCall('writeFile',[args.path,args.content],run);
+      else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,!!args.root,args.timeout_sec||toolTimeoutSec()],run);
+      else if(name==='grab_logcat')call=bridgeCall('logcat',[current?current.pkg:'',2000],run)
         .then(function(r){return crashExtract(r)});
       else if(name==='pack_apk'){
         if(!wsPath){resolve('ERROR: 未选择分析应用/工作区');return}
+        if(args.new_version_code!==undefined&&args.new_version_code!==0&&
+          (!Number.isInteger(args.new_version_code)||args.new_version_code<1||args.new_version_code>2147483647)){
+          resolve('ERROR: new_version_code 须为正整数');return}
         call=bridgeCall('packApkEx',[wsPath,args.output_name||'',args.new_version_name||'',
           args.new_version_code||0,$('ksPath').value.trim(),$('ksPass').value,
-          $('ksAlias').value.trim(),$('ksKeyPass').value],'agent')
+          $('ksAlias').value.trim(),$('ksKeyPass').value],run)
           .then(function(r){
             var m=String(r).match(/产物路径: (.+)/);
             if(m){lastPackPath=m[1].trim();
@@ -2149,17 +2525,39 @@ function runToolAsync(name,args){
               r+='\n（打包卡片上有 安装/安装并启动/分享 按钮）';}
             return r;});
       }
-      else if(name==='copy_file')call=bridgeCall('fileOp',['copy',args.from,args.to],'agent');
-      else if(name==='move_file')call=bridgeCall('fileOp',['move',args.from,args.to],'agent');
-      else if(name==='delete_file')call=bridgeCall('fileOp',['delete',args.path,''],'agent');
-      else if(name==='manifest_info')call=bridgeCall('manifestInfo',[wsPath],'agent');
-      else if(name==='manifest_edit')call=bridgeCall('manifestEdit',[wsPath,JSON.stringify(args)],'agent');
-      else if(name==='dex_replace_string')call=bridgeCall('dexReplace',[wsPath,args.old,args.new],'agent');
-      else if(name==='arsc_strings')call=bridgeCall('arscStrings',[wsPath,args.keyword||'',300],'agent');
-      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||(current?current.pkg:''),!!args.uninstall_first],'agent');
-      else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg],'agent');
-      else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,''],'agent');
-      else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath],'agent');
+      else if(name==='copy_file')call=bridgeCall('fileOp',['copy',args.from,args.to],run);
+      else if(name==='move_file')call=bridgeCall('fileOp',['move',args.from,args.to],run);
+      else if(name==='delete_file')call=bridgeCall('fileOp',['delete',args.path,''],run);
+      else if(name==='manifest_info')call=bridgeCall('manifestInfo',[wsPath],run)
+        .then(function(r){var w=manifestWarningsOf(r);
+          return (w.length?'⚠️ '+w.join('\n⚠️ ')+'\n':'')+r});
+      else if(name==='manifest_edit'){
+        if(args.versionCode!==undefined&&(!Number.isInteger(args.versionCode)||args.versionCode<1||args.versionCode>2147483647)){
+          resolve('ERROR: versionCode 须为 1..2147483647 整数');return}
+        call=bridgeCall('manifestEdit',[wsPath,JSON.stringify(args)],run)
+          .then(function(r){return formatManifestResult(r)});
+      }
+      else if(name==='dex_replace_string')call=bridgeCall(args.force?'dexReplaceForce':'dexReplace',[wsPath,args.old,args.new],run);
+      else if(name==='arsc_strings')call=bridgeCall('arscStrings',[wsPath,args.keyword||'',300],run)
+        .then(function(r){if(r.indexOf('ERROR')===0)return r;
+          var d;try{d=JSON.parse(r)}catch(e){return r}
+          var total=(d.total===undefined?'未知（后端未返回）':d.total);
+          return 'arsc 共 '+total+' 条，显示 '+(d.hits||[]).length+' 条'+
+            (d.truncated?'（已截断）':'')+'\n'+(d.hits||[]).join('\n')});
+      else if(name==='arsc_replace_string')call=bridgeCall('arscReplace',[wsPath,args.old,args.new],run);
+      else if(name==='read_hex'){
+        var hxOff=args.offset===undefined?0:args.offset;
+        if(!Number.isInteger(hxOff)||hxOff<0){resolve('ERROR: read_hex offset 须为非负整数');return}
+        var hxLen=Math.max(16,Math.min(args.length||1024,2048));
+        call=bridgeCall('readHex',[args.path,hxOff,hxLen],run)
+          .then(function(r){if(r.length<=6000)return r;
+            var fi=r.lastIndexOf('\n[共');
+            return r.slice(0,5500)+'\n…(hex 段过长已截断显示，用 offset 翻页)'+(fi>=0?r.slice(fi):'')});
+      }
+      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||(current?current.pkg:''),!!args.uninstall_first],run);
+      else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg],run);
+      else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,''],run);
+      else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath],run);
       else{resolve('未知工具 '+name);return}
       call.then(function(r){resolve(name==='read_file'?String(r):trunc(r,6000))});
     }catch(e){resolve('工具错误：'+e.message)}
@@ -2168,81 +2566,130 @@ function runToolAsync(name,args){
 function stopAgent(){
   if(!agentRun||agentRun.finished)return;
   var run=agentRun;
-  run.stopped=true;
-  if(run.httpId&&B&&B.httpCancel)B.httpCancel(run.httpId); // 模型请求
-  cancelMcpRequests(); // 在途 MCP 请求（resolve 已取消，工具链随即收尾）
-  cancelBridgeByOwner('agent'); if(B&&B.cancelAgentCalls)B.cancelAgentCalls(); // 在途工具/快照
-  if(run.paused||run.phase==='model'||run.phase==='snapshot'){
-    if(run.onStop)run.onStop();
-    else if(run.finish)run.finish('(被用户停止)');
-  }
-  // phase='tool' 时等工具链拿到“已取消”结果后由 loop 收尾，避免与未停的副作用并发跑下一任务
-  toast('正在停止 Agent…');
+  if(run.stopping){toast('停止确认中，等 Java 回调…（未假停止）');return}
+  run.stopped=true;run.stopping=true;run.stopAt=Date.now();
+  if(run.statusEl)run.statusEl.textContent='⏹ 停止中：等待 Java/模型请求终止确认，未确认前不会开始下一任务…';
+  if(run.httpCancelFn)run.httpCancelFn(); // 模型请求：等 httpPostTracked 回调 settle
+  else if(run.httpId&&B&&B.httpCancel)B.httpCancel(run.httpId);
+  cancelMcpRequests(run); // 只取消本 run 的 MCP，等真实回调
+  cancelBridgeByOwner(run); // 快照/工具：等 __bridgeCallback
+  if(B&&B.cancelAgentCalls)B.cancelAgentCalls();
+  run.stopTimer=setInterval(function(){
+    if(run.finished){clearInterval(run.stopTimer);return}
+    if(run.statusEl)run.statusEl.textContent='⏹ 仍在等待停止确认（已 '+
+      Math.round((Date.now()-run.stopAt)/1000)+' 秒），未假停止，下一任务不会提前开始…';
+  },15000);
+  // 暂停（步数上限）且无在途请求时可立即收尾；其余阶段由各自回调收尾
+  if(run.paused&&!pendingBridgeCount(run)&&!run.httpPending){
+    if(run.finish)run.finish('(被用户停止)');
+  }else toast('正在停止 Agent，等确认…');
 }
 var _stopChat=stopChat;
 stopChat=function(silent){
-  if(agentRun){stopAgent();if(!silent)toast('已停止 Agent（保留已完成步骤与已改文件）');return}
+  if(agentRun){stopAgent();if(!silent)toast('正在停止 Agent，等 Java 确认终止后才算停');return}
   _stopChat(silent);
 };
 function summarizeToolText(t,limit){
   t=String(t==null?'':t);if(t.length<=limit)return t;
   var lines=t.split('\n');
-  var keep=lines.filter(function(l){return /^(OK|ERROR|产物路径|大小|✅|❌)/.test(l)||/成功|失败|已取消|offset=/.test(l)}).slice(-4);
+  var keep=lines.filter(function(l){return /^(OK|ERROR|产物路径|大小|✅|❌)/.test(l)||/成功|失败|已取消|offset=/.test(l)})
+    .slice(-4).map(function(l){return l.length>200?l.slice(0,200)+'…(结论行共 '+l.length+' 字)':l});
   return t.slice(0,Math.floor(limit*0.55))+'\n…(旧工具结果已压缩：共 '+t.length+' 字，保留开头与结论行)\n'+
     (keep.length?keep.join('\n')+'\n':'')+t.slice(-Math.floor(limit*0.25));
 }
-// 上下文压缩：不删消息（保 tool 配对），旧工具结果/旧对话只留摘要+结论，近段保全文
+// tool_calls 参数摘要：长字符串只留头尾+总长，保证仍是合法 JSON，50 步不爆上下文
+function summarizeToolCallArgs(argsStr){
+  var raw=String(argsStr||'{}');
+  if(raw.length<=800)return raw;
+  var obj;try{obj=JSON.parse(raw)}catch(e){
+    return JSON.stringify({summary:raw.slice(0,500),note:'原参数共 '+raw.length+' 字，已摘要'})}
+  function shrink(v){
+    if(typeof v==='string')
+      return v.length>160?v.slice(0,80)+'…(共 '+v.length+' 字)…'+v.slice(-40):v;
+    if(Array.isArray(v))return v.slice(0,10).map(shrink)
+      .concat(v.length>10?['…共 '+v.length+' 项']:[]);
+    if(v&&typeof v==='object'){var o={};Object.keys(v).slice(0,20).forEach(function(k){o[k]=shrink(v[k])});return o}
+    return v;
+  }
+  var out=JSON.stringify(shrink(obj));
+  if(out.length>700)out=JSON.stringify({summary:out.slice(0,500),note:'原参数共 '+raw.length+' 字，已摘要'});
+  return out;
+}
+function compressToolCalls(calls){
+  if(!calls)return calls;
+  return calls.map(function(c){
+    if(!c||!c.function)return c;
+    var copy={id:c.id,type:c.type||'function',
+      function:{name:c.function.name,arguments:summarizeToolCallArgs(c.function.arguments)}};
+    return copy;
+  });
+}
+// 上下文压缩：不删消息（保 tool 配对），旧结果/旧对话/工具参数只留摘要+结论，近段保全文
 function compressMsgs(msgs){
-  var total=0;msgs.forEach(function(m){total+=String(m.content||'').length});
-  if(total<24000)return msgs;
+  var total=0;
+  msgs.forEach(function(m){
+    total+=String(m.content||'').length;
+    (m.tool_calls||[]).forEach(function(c){
+      total+=String((c.function&&c.function.arguments)||'').length});
+  });
   var recentFrom=Math.max(1,msgs.length-8);
   return msgs.map(function(m,i){
-    if(i===0||typeof m.content!=='string')return m;
-    if(m.role==='tool'&&i<recentFrom)return {role:'tool',tool_call_id:m.tool_call_id,content:summarizeToolText(m.content,600)};
-    if(m.role==='tool')return {role:'tool',tool_call_id:m.tool_call_id,content:summarizeToolText(m.content,3000)};
-    if(i<recentFrom&&m.content.length>1200){
-      var c={role:m.role,content:summarizeToolText(m.content,800)};
-      if(m.tool_calls)c.tool_calls=m.tool_calls;return c}
-    return m;
+    if(i===0)return m;
+    var c={role:m.role,content:m.content};
+    if(m.tool_call_id)c.tool_call_id=m.tool_call_id;
+    if(m.tool_calls)c.tool_calls=compressToolCalls(m.tool_calls);
+    if(typeof m.content!=='string')return c;
+    if(total<24000&&m.content.length<=4000)return c;
+    if(m.role==='tool'&&i<recentFrom){c.content=summarizeToolText(m.content,600);return c}
+    if(m.role==='tool'){c.content=summarizeToolText(m.content,3000);return c}
+    if(i<recentFrom&&m.content.length>1200){c.content=summarizeToolText(m.content,800);return c}
+    if(m.content.length>4000){c.content=summarizeToolText(m.content,2000);return c}
+    return c;
   });
 }
 function sendAgent(text,s){
-  if(agentRun){chatQueue.push(text);renderQueue();toast('Agent 已在跑，已排队');return} // 防御：绝不并发
+  if(agentRun){chatQueue.push(text);renderQueue();toast('Agent 已在跑/停止确认中，已排队');return}
   $('chatLog').innerHTML+='<div class="chat-me">'+esc(text)+'</div>';
   var ctx=(report&&reportForWs===wsPath)?'当前 APK 报告：'+trunc(JSON.stringify(report),6000):'';
   var skill=SKILLS[$('skillSel').value]||'';
-  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex、改 Manifest（versionName 任意长度/权限/exported）、dex 字符串等长替换、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk→launch_app→看结果，失败读崩溃段继续修。任务开始已自动快照，改坏可回滚。多步先 todo_write。边界：脱壳改 isVIP 解锁会员类不做。';
+  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk→launch_app→看结果，失败读崩溃段继续修。任务开始已自动快照，改坏可回滚。多步先 todo_write。边界：脱壳改 isVIP 解锁会员类不做。';
   var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+skill+'\n当前分析目标：'+(current?((current.name||'')+' ('+(current.pkg||'')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
-  agentRun={stopped:false,httpId:'',currentCallId:'',mcpHttpId:'',step:0,phase:'snapshot',
-    paused:false,discard:false,finished:false,toolLog:[],finish:null,onStop:null};
+  // run 对象全程捕获：所有回调先比对 agentRun===run，旧 run 回调绝不碰新 run
+  var run={stopped:false,stopping:false,httpId:'',httpCancelFn:null,httpPending:false,
+    currentCallId:'',mcpHttpId:'',step:0,phase:'snapshot',paused:false,discard:false,
+    finished:false,toolLog:[],finish:null,snapId:'',pendingBridge:{},statusEl:null,stopTimer:null};
+  agentRun=run;
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
-  statusEl.textContent='🤖 Agent 执行中…（可切换页面，点停止可中断）';
+  statusEl.textContent='🤖 Agent 执行中…（快照中，可点停止）';
   $('chatLog').appendChild(statusEl);
-  var snapPromise=wsPath?bridgeCall('snapshotBegin',[wsPath,text.slice(0,60)],'agent'):Promise.resolve('');
-  snapPromise.then(function(snapId){
-    if(agentRun.finished)return;
-    if(snapId&&snapId.indexOf('ERROR')!==0){lastSnapId=snapId;agentRun.snapId=snapId}else{lastSnapId='';if(snapId)toast('快照失败，修改不可回滚：'+snapId)}
-    loop();
-  });
+  run.statusEl=statusEl;
   function finishAgent(finalText){
-    if(!agentRun||agentRun.finished)return;
-    agentRun.finished=true;agentRun.phase='done';
-    statusEl.textContent=agentRun.stopped?'⏹ Agent 已停止（已完成步骤与已改文件保留）':'✅ Agent 完成';
-    var discard=agentRun.discard,toolLog=agentRun.toolLog.slice();
-    var mySnap=(agentRun&&agentRun.snapId)||'';agentRun=null;setChatBusy(false);if(B&&B.clearActiveSnapshot)B.clearActiveSnapshot();
+    if(run.finished)return;
+    run.finished=true;run.phase='done';
+    if(run.stopTimer)clearInterval(run.stopTimer);
+    if(agentRun!==run)return; // 旧 run 迟到收尾：不碰全局、不 pump、不清新 run 的 active
+    statusEl.textContent=run.stopped?'⏹ Agent 已停止（Java 已确认，已完成步骤与已改文件保留）':'✅ Agent 完成';
+    var discard=run.discard,toolLog=run.toolLog.slice(),mySnap=run.snapId;
+    agentRun=null;setChatBusy(false);
+    if(mySnap&&B&&B.clearActiveSnapshot)B.clearActiveSnapshot();
     if(!discard){
       var histText=finalText||'(Agent 任务结束)';
-      if(toolLog.length)histText+='\n【工具过程摘要】\n'+toolLog.join('\n');
+      if(toolLog.length){
+        var logText=toolLog.join('\n');
+        if(logText.length>3000)logText=logText.slice(0,1400)+
+          '\n…(工具过程共 '+toolLog.length+' 条已压缩)…\n'+logText.slice(-1400);
+        histText+='\n【工具过程摘要】\n'+logText;
+      }
       chatHistory.push({role:'user',content:text});
       chatHistory.push({role:'assistant',content:histText});
       if(chatHistory.length>20)chatHistory=chatHistory.slice(-20);
     }
     autosave();
-    if(wsPath&&mySnap){
+    if(!discard&&wsPath&&mySnap){
       var card=document.createElement('div');card.className='chat-ai';
       card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+' <button class="ghost">看变更/回滚</button>';
       card.querySelector('button').onclick=function(){switchPage('files');snapChanges(mySnap)};
@@ -2250,44 +2697,74 @@ function sendAgent(text,s){
     }
     pumpQueue();
   }
-  agentRun.finish=finishAgent;
-  function loop(){
-    if(!agentRun||agentRun.finished)return;
-    if(agentRun.stopped){finishAgent('(被用户停止)');return}
-    if(agentRun.step++>=agentMaxSteps()){
-      agentRun.paused=true;agentRun.phase='paused';
-      var cid='cont'+(++seq);
-      $('chatLog').innerHTML+='<div class="chat-ai">已达 '+agentMaxSteps()+' 步上限（Agent 暂停中，排队消息等它结束或点停止 Agent）。<button class="ghost" id="'+cid+'">▶ 继续执行</button></div>';
-      setChatBusy(true); // 暂停也算占用：发送排队、停止按钮可用
-      var runRef=agentRun;
-      $(cid).onclick=function(){if(agentRun!==runRef||runRef.finished)return;
-        this.disabled=true;runRef.paused=false;runRef.step=0;setChatBusy(true);loop()};
+  run.finish=finishAgent;
+  var snapWs=wsPath;
+  var snapPromise=snapWs?bridgeCall('snapshotBegin',[snapWs,text.slice(0,60)],run):Promise.resolve('');
+  snapPromise.then(function(snapId){
+    if(agentRun!==run||run.finished){
+      // begin 迟到且本 run 已结束：无新 run 时清 active，防后续改动捕获进旧快照
+      if(!agentRun&&snapId&&snapId.indexOf('ERROR')!==0&&B&&B.clearActiveSnapshot)
+        B.clearActiveSnapshot();
       return;
     }
-    agentRun.phase='model';
-    var id='cb'+(++seq);agentRun.httpId=id;
-    agentRun.onStop=function(){delete aiCallbacks[id];finishAgent('(被用户停止)')};
-    statusEl.textContent='🤖 Agent 第 '+agentRun.step+' 步：等待模型…';
-    aiCallbacks[id]=function(ok,status,body){
-      if(!agentRun||agentRun.finished)return;
-      agentRun.onStop=null;agentRun.phase='tool';
-      if(agentRun.stopped){finishAgent('(被用户停止)');return}
-      if(!ok){
-        $('chatLog').innerHTML+='<div class="chat-ai">Agent 请求失败（HTTP '+status+'）：'+esc(String(body).slice(0,400))+'\n接口可能不支持 tool calling，可取消 Agent 模式用普通聊天，或点发送重试。</div>';
+    if(snapId&&snapId.indexOf('ERROR')!==0){run.snapId=snapId;lastSnapId=snapId}
+    else{lastSnapId='';if(snapId)toast('快照失败，修改不可回滚：'+snapId)}
+    if(run.stopped){finishAgent('(被用户停止，快照阶段已确认结束)');return}
+    loop();
+  });
+  function loop(){
+    if(agentRun!==run||run.finished)return;
+    if(run.stopped){finishAgent('(被用户停止)');return}
+    if(run.step++>=agentMaxSteps()){
+      run.paused=true;run.phase='paused';
+      var cid='cont'+(++seq);
+      var pauseEl=document.createElement('div');pauseEl.className='chat-ai';
+      pauseEl.innerHTML='已达 '+agentMaxSteps()+' 步上限（Agent 暂停中，排队消息等它结束或点停止 Agent）。<button class="ghost">▶ 继续执行</button>';
+      $('chatLog').appendChild(pauseEl);
+      setChatBusy(true);
+      pauseEl.querySelector('button').onclick=function(){
+        if(agentRun!==run||run.finished||run.stopped)return;
+        this.disabled=true;run.paused=false;run.step=0;setChatBusy(true);loop()};
+      return;
+    }
+    run.phase='model';run.httpPending=true;
+    statusEl.textContent='🤖 Agent 第 '+run.step+' 步：等待模型…';
+    if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
+    httpPostTracked(aiChatUrl(s.baseUrl),
+      {'Content-Type':'application/json','Authorization':'Bearer '+s.key},
+      JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),
+        tools:agentToolsAll(),tool_choice:'auto'}),
+      {onId:function(id){run.httpId=id},
+       registerCancel:function(fn){run.httpCancelFn=fn}})
+    .then(function(r){
+      run.httpPending=false;run.httpCancelFn=null;
+      if(agentRun!==run||run.finished)return;
+      run.phase='tool';
+      if(run.stopped||r.cancelled){finishAgent('(被用户停止，模型请求已确认终止)');return}
+      if(!r.ok){
+        var errEl=document.createElement('div');errEl.className='chat-ai';
+        errEl.textContent='Agent 请求失败（HTTP '+r.status+'）：'+String(r.body).slice(0,400)+
+          '\n接口可能不支持 tool calling，可取消 Agent 模式用普通聊天，或点发送重试。';
+        $('chatLog').appendChild(errEl);
         finishAgent('(请求失败)');return;
       }
-      var d;try{d=JSON.parse(body)}catch(e){
-        $('chatLog').innerHTML+='<div class="chat-ai">'+esc(String(body).slice(0,2000))+'</div>';
-        finishAgent(String(body).slice(0,500));return}
+      var d;try{d=JSON.parse(r.body)}catch(e){
+        var rawEl=document.createElement('div');rawEl.className='chat-ai';
+        rawEl.textContent=String(r.body).slice(0,2000);
+        $('chatLog').appendChild(rawEl);
+        finishAgent(String(r.body).slice(0,500));return}
       var msg=((d.choices||[])[0]||{}).message||{};
-      if(msg.content)$('chatLog').innerHTML+='<div class="chat-ai">'+esc(msg.content)+'</div>';
+      if(msg.content){
+        var msgEl=document.createElement('div');msgEl.className='chat-ai';
+        msgEl.textContent=msg.content;$('chatLog').appendChild(msgEl);
+      }
       var calls=msg.tool_calls||[];
       if(!calls.length){finishAgent(msg.content||'');return}
       msgs.push(msg);
       var chain=Promise.resolve();
       calls.forEach(function(c){
         chain=chain.then(function(){
-          if(!agentRun||agentRun.finished||agentRun.stopped)return;
+          if(agentRun!==run||run.finished||run.stopped)return;
           var args={};try{args=JSON.parse(c.function.arguments||'{}')}catch(e){}
           var card=document.createElement('div');card.className='queue-item';
           var t0=Date.now();
@@ -2296,20 +2773,17 @@ function sendAgent(text,s){
           var timer=setInterval(function(){
             card.textContent='🔧 '+c.function.name+' · 执行中 '+Math.round((Date.now()-t0)/1000)+'s（可点停止）';
           },500);
-          return runToolAsync(c.function.name,args).then(function(result){
+          return runToolAsync(c.function.name,args,run).then(function(result){
             clearInterval(timer);
             card.textContent='🔧 '+c.function.name+' · '+Math.round((Date.now()-t0)/1000)+'s · '+String(result).slice(0,160);
-            if(agentRun)agentRun.toolLog.push('- '+c.function.name+'：'+
+            if(run.toolLog.length<100)run.toolLog.push('- '+c.function.name+'：'+
               String(result).replace(/\s+/g,' ').slice(0,160));
             msgs.push({role:'tool',tool_call_id:c.id,content:String(result).slice(0,6000)});
           });
         });
       });
       chain.then(function(){loop()});
-    };
-    B.httpPost(aiChatUrl(s.baseUrl),
-      JSON.stringify({'Content-Type':'application/json','Authorization':'Bearer '+s.key}),
-      JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),tools:agentToolsAll(),tool_choice:'auto'}),id);
+    });
   }
 }
 
