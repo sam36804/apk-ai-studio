@@ -705,6 +705,195 @@ public class MainActivity extends Activity {
             }
         }
 
+
+        @JavascriptInterface
+        public String deviceInfo() {
+            try {
+                JSONObject o=new JSONObject();
+                o.put("model",android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL);
+                o.put("android",android.os.Build.VERSION.RELEASE+" (API "+android.os.Build.VERSION.SDK_INT+")");
+                o.put("abi",android.os.Build.SUPPORTED_ABIS.length>0?android.os.Build.SUPPORTED_ABIS[0]:"");
+                java.io.File sd=new java.io.File("/sdcard");
+                o.put("storageFreeMB",sd.getFreeSpace()/1048576);
+                o.put("storageTotalMB",sd.getTotalSpace()/1048576);
+                android.app.ActivityManager am=(android.app.ActivityManager)getSystemService(ACTIVITY_SERVICE);
+                android.app.ActivityManager.MemoryInfo mi=new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                o.put("ramFreeMB",mi.availMem/1048576); o.put("ramTotalMB",mi.totalMem/1048576);
+                return o.toString();
+            } catch(Exception e){ return "{\"error\":\""+e.getMessage()+"\"}"; }
+        }
+
+        // 终端：普通 sh 或 root su，60 秒超时，输出截断
+        @JavascriptInterface
+        public String runShell(String cmd, boolean root) {
+            try {
+                if(cmd==null||cmd.trim().isEmpty()) return "ERROR: 命令为空";
+                CmdResult r = root ? runSu(cmd,60000)
+                    : runCmd(new String[]{"sh","-c",cmd},60000);
+                String out=r.out+(r.err.trim().isEmpty()?"":"\n[stderr]\n"+r.err);
+                if(r.timeout) out+="\n[超时已终止]";
+                out+="\n[exit="+r.exit+"]";
+                return out.length()>20000?out.substring(0,20000)+"\n…(截断)":out;
+            } catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
+
+        private int u32(byte[] d,int o){return (d[o]&0xff)|((d[o+1]&0xff)<<8)|((d[o+2]&0xff)<<16)|((d[o+3]&0xff)<<24);}
+        private int u16(byte[] d,int o){return (d[o]&0xff)|((d[o+1]&0xff)<<8);}
+        private String dexStr(byte[] d,int[] offs,int idx){
+            if(idx<0||idx>=offs.length) return "";
+            int p=offs[idx]; while((d[p]&0x80)!=0)p++; p++;
+            int e=p; while(d[e]!=0)e++;
+            try{return new String(d,p,e-p,"UTF-8");}catch(Exception ex){return "";}
+        }
+
+        // Dex 搜索：mode=strings/classes/methods，关键词子串（忽略大小写）
+        @JavascriptInterface
+        public String dexSearch(String apkPath,String keyword,String mode){
+            try{
+                if(keyword==null||keyword.trim().isEmpty()) return "ERROR: 填关键词";
+                String kw=keyword.trim().toLowerCase();
+                JSONArray hits=new JSONArray(); int total=0;
+                ZipFile zip=new ZipFile(apkPath);
+                Enumeration<? extends ZipEntry> en=zip.entries();
+                while(en.hasMoreElements()&&hits.length()<300){
+                    ZipEntry e=en.nextElement();
+                    if(!e.getName().endsWith(".dex")) continue;
+                    InputStream in=zip.getInputStream(e);
+                    java.io.ByteArrayOutputStream bos=new java.io.ByteArrayOutputStream();
+                    byte[] buf=new byte[65536]; int n;
+                    while((n=in.read(buf))>0)bos.write(buf,0,n);
+                    in.close(); byte[] d=bos.toByteArray();
+                    if(d.length<0x70) continue;
+                    int sN=u32(d,0x38),sO=u32(d,0x3c);
+                    int[] offs=new int[sN];
+                    for(int i=0;i<sN;i++)offs[i]=u32(d,sO+i*4);
+                    if("classes".equals(mode)){
+                        int tN=u32(d,0x40),tO=u32(d,0x44);
+                        for(int i=0;i<tN&&hits.length()<300;i++){
+                            String c=dexStr(d,offs,u32(d,tO+i*4));
+                            if(c.toLowerCase().contains(kw)){total++;hits.put(e.getName()+"  "+c);}
+                        }
+                    }else if("methods".equals(mode)){
+                        int tN=u32(d,0x40),tO=u32(d,0x44);
+                        int mN=u32(d,0x58),mO=u32(d,0x5c);
+                        for(int i=0;i<mN&&hits.length()<300;i++){
+                            int base=mO+i*8;
+                            int cls=u16(d,base); int nameIdx=u32(d,base+4);
+                            String name=dexStr(d,offs,nameIdx);
+                            String clsName=(cls<tN)?dexStr(d,offs,u32(d,tO+cls*4)):"";
+                            if(name.toLowerCase().contains(kw)||clsName.toLowerCase().contains(kw)){
+                                total++;hits.put(e.getName()+"  "+clsName+" -> "+name);
+                            }
+                        }
+                    }else{
+                        for(int i=0;i<sN&&hits.length()<300;i++){
+                            String str=dexStr(d,offs,i);
+                            if(str.length()>1&&str.toLowerCase().contains(kw)){
+                                total++;hits.put(e.getName()+"  "+(str.length()>200?str.substring(0,200):str));
+                            }
+                        }
+                    }
+                }
+                zip.close();
+                JSONObject o=new JSONObject();o.put("total",total);o.put("hits",hits);
+                return o.toString();
+            }catch(Exception e){return "ERROR: "+e.getMessage();}
+        }
+
+        // 工作区全文搜索（文本文件，限 200 条）
+        @JavascriptInterface
+        public String searchWorkspace(String ws,String keyword){
+            try{
+                JSONArray hits=new JSONArray();
+                searchDir(new File(ws),keyword.toLowerCase(),hits);
+                JSONObject o=new JSONObject();o.put("hits",hits);return o.toString();
+            }catch(Exception e){return "ERROR: "+e.getMessage();}
+        }
+        private void searchDir(File dir,String kw,JSONArray hits)throws Exception{
+            if(hits.length()>=200||dir==null)return;
+            File[] fs=dir.listFiles(); if(fs==null)return;
+            for(File f:fs){
+                if(hits.length()>=200)return;
+                if(f.isDirectory()){searchDir(f,kw,hits);continue;}
+                if(f.length()>512*1024)continue;
+                String n=f.getName().toLowerCase();
+                if(!(n.endsWith(".xml")||n.endsWith(".json")||n.endsWith(".txt")||n.endsWith(".html")||n.endsWith(".js")||n.endsWith(".java")||n.endsWith(".smali")||n.endsWith(".properties")||n.endsWith(".md")))continue;
+                String[] lines=new String(java.nio.file.Files.readAllBytes(f.toPath()),"UTF-8").split("\n");
+                for(int i=0;i<lines.length;i++)
+                    if(lines[i].toLowerCase().contains(kw)){
+                        hits.put(f.getAbsolutePath()+":"+(i+1)+"  "+lines[i].trim());
+                        if(hits.length()>=200)return;
+                    }
+            }
+        }
+
+        // 文件操作：create/mkdir/delete/rename（rename 的 arg 为新名）
+        @JavascriptInterface
+        public String fileOp(String op,String path,String arg){
+            try{
+                File f=new File(path);
+                if("create".equals(op)){f.getParentFile().mkdirs();
+                    return f.createNewFile()?"OK":"ERROR: 已存在或创建失败";}
+                if("mkdir".equals(op))return f.mkdirs()?"OK":"ERROR: 创建失败";
+                if("delete".equals(op))return deleteRec(f)?"OK":"ERROR: 删除失败";
+                if("rename".equals(op)){
+                    if(arg==null||arg.contains("/")||arg.contains(".."))return "ERROR: 新名不合法";
+                    return f.renameTo(new File(f.getParentFile(),arg))?"OK":"ERROR: 重命名失败";}
+                return "ERROR: 未知操作";
+            }catch(Exception e){return "ERROR: "+e.getMessage();}
+        }
+        private boolean deleteRec(File f){
+            if(f.isDirectory()){File[] c=f.listFiles();if(c!=null)for(File x:c)deleteRec(x);}
+            return f.delete();
+        }
+
+        // 应用操作：launch/forceStop/clearData/install
+        @JavascriptInterface
+        public String appAction(String action,String pkg,String path){
+            try{
+                if("launch".equals(action)){
+                    Intent i=getPackageManager().getLaunchIntentForPackage(pkg);
+                    if(i==null)return "ERROR: 无启动入口";
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);return "OK 已启动 "+pkg;
+                }
+                if(pkg!=null&&!pkg.matches("[A-Za-z0-9_.]+"))return "ERROR: 包名不合法";
+                if("forceStop".equals(action))return runShell("am force-stop "+pkg,true);
+                if("clearData".equals(action))return runShell("pm clear "+pkg,true);
+                if("install".equals(action)){
+                    if(path==null||path.contains("'"))return "ERROR: 路径不合法";
+                    return runShell("pm install -r '"+path+"'",true);
+                }
+                return "ERROR: 未知操作";
+            }catch(Exception e){return "ERROR: "+e.getMessage();}
+        }
+
+        // 生成 LSPosed 脚本插件模板（原创骨架，部署到插件目录自行改）
+        @JavascriptInterface
+        public String makePlugin(String name,String targetPkg,String cls,String method){
+            try{
+                String safe=name.replaceAll("[^A-Za-z0-9_\\u4e00-\\u9fff-]","_");
+                File dir=new File(new File(storageRoot(),"plugins"),safe);
+                dir.mkdirs();
+                String info="name="+name+"\nauthor=APK AI 工坊\ntarget="+targetPkg+"\nversion=1.0\n";
+                String main="// "+name+" 插件骨架（在宿主进程内运行，改完重启宿主生效）\n"
+                    +"// 目标包: "+targetPkg+"\n"
+                    +"log(\""+name+" loaded\");\n"
+                    +"hook(\""+cls+"\", \""+method+"\", function(param){\n"
+                    +"    log(\""+method+" called, args=\" + param.args);\n"
+                    +"    // param.setResult(...); // 需要改返回值时取消注释\n"
+                    +"    return param;\n"
+                    +"});\n";
+                writeText(new File(dir,"info.prop"),info);
+                writeText(new File(dir,"main.java"),main);
+                return "OK\n"+dir.getAbsolutePath()+"\n含 info.prop 与 main.java，部署位置与 Hook API 以你用的模块框架文档为准。";
+            }catch(Exception e){return "ERROR: "+e.getMessage();}
+        }
+        private void writeText(File f,String t)throws Exception{
+            FileOutputStream fos=new FileOutputStream(f);
+            fos.write(t.getBytes("UTF-8"));fos.close();
+        }
+
         @JavascriptInterface
         public void httpPost(final String url, final String headersJson,
                              final String body, final String id) {
