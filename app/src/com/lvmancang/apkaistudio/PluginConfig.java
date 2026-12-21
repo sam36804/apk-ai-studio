@@ -163,6 +163,21 @@ public final class PluginConfig {
         return seqOf(prefsText) > seqOf(fileText) ? prefsText : fileText;
     }
 
+    /**
+     * 工坊打开插件中心时双通道修复方向（纯逻辑）：
+     * 0=两边一致不用修；1=文件较新/同序号，把文件同步到 prefs；
+     * 2=prefs 序号更新，把 prefs 写回文件（显示与注入端取新一致，
+     * 绝不拿旧文件覆盖较新 prefs 使已关插件复活）。
+     * prefs 为 null（从未同步/同步失败被作废）按 1 修复。
+     */
+    public static int reconcileAction(String prefsText, String fileText) {
+        if (fileText == null) return 0;
+        if (fileText.equals(prefsText)) return 0;
+        if (prefsText != null && seqOf(prefsText) > seqOf(fileText))
+            return 2;
+        return 1;
+    }
+
     /** 对某包生效的插件子集 */
     public static List<Plugin> applicable(List<Plugin> all, String pkg) {
         List<Plugin> out = new ArrayList<Plugin>();

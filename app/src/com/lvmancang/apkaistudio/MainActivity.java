@@ -4551,29 +4551,58 @@ public class MainActivity extends Activity {
             catch(Exception ignored){}
             return false;
         }
+        /** 双通道同步失败警告：ListEx 透传前端明示，不假装已生效。 */
+        private String pluginSyncWarning="";
         /** 首次无配置：默认探针真正落盘（带序号盖过旧 prefs），
-         *  界面显示已打开与实际生效一致；已有文件（含空）不动。 */
+         *  界面显示已打开与实际生效一致；已有文件（含空）不动。
+         *  prefs 同步失败必须明示：目标进程主读 XSharedPreferences，
+         *  同步失败时探针可能不生效，不能只显示已打开。 */
         private String firstPersistPluginConfig()throws Exception{
             java.io.File f=PluginConfigProvider.configFile(MainActivity.this);
             String raw=PluginConfigProvider.readConfigForHook(MainActivity.this);
             if(raw!=null||f.isFile())return null;
             String first=PluginConfig.firstPersistText(null,readPluginPrefs());
             writeBytesAtomic(f,first.getBytes("UTF-8"));
-            syncPluginPrefs(first);
+            pluginSyncWarning=syncPluginPrefs(first)?"":
+                "默认探针已写文件，但 SharedPreferences 同步失败："
+                +"目标进程可能读不到探针配置，请点一次开关重试保存，"
+                +"再重启目标看 BRIDGE_OK 日志，不要只看已打开状态。";
             return first;
+        }
+        /** 打开列表时按序号修复双通道并返回生效文本（与注入端
+         *  chooseConfig 取新一致）；修复失败写 pluginSyncWarning
+         *  明示，绝不拿旧文件覆盖较新 prefs。 */
+        private String reconcilePluginChannels(String fileText)
+                throws Exception{
+            pluginSyncWarning="";
+            String prefs=readPluginPrefs();
+            int act=PluginConfig.reconcileAction(prefs,fileText);
+            if(act==2){
+                try{
+                    writeBytesAtomic(PluginConfigProvider.configFile(
+                            MainActivity.this),prefs.getBytes("UTF-8"));
+                }catch(Exception e){
+                    pluginSyncWarning="插件配置 prefs 序号较新、已按 "
+                        +"prefs 显示，但写回文件失败（"+e.getMessage()
+                        +"）：Provider 通道可能读旧配置，请重试保存。";
+                }
+                return prefs;
+            }
+            if(act==1&&!syncPluginPrefs(fileText))
+                pluginSyncWarning="插件配置已在文件里，但 "
+                    +"SharedPreferences 同步失败：目标进程可能读旧配置"
+                    +"（已关闭插件可能复活/已打开可能不生效），"
+                    +"请点一次开关重试保存，再重启目标看日志。";
+            return fileText;
         }
         @JavascriptInterface
         public String lsposedPluginList(){
             try{
-                // 旧版只有文件配置时顺手同步到 prefs（文件不存在不写，
-                // 不把默认探针落盘，保持 fail-closed 语义）
+                // 首次无配置落盘默认探针；已有配置按序号修复双通道
                 String first=firstPersistPluginConfig();
                 if(first!=null)return first;
-                String raw=PluginConfigProvider.readConfigForHook(
-                        MainActivity.this);
-                if(raw!=null&&!raw.equals(readPluginPrefs()))
-                    syncPluginPrefs(raw);
-                return PluginConfigProvider.readConfig(MainActivity.this);
+                return reconcilePluginChannels(
+                        PluginConfigProvider.readConfig(MainActivity.this));
             }
             catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
@@ -4591,18 +4620,21 @@ public class MainActivity extends Activity {
                         MainActivity.this);
                 String text;
                 if(saved){
-                    text=PluginConfigProvider.readConfig(MainActivity.this);
-                    if(!text.equals(readPluginPrefs()))
-                        syncPluginPrefs(text);
+                    text=reconcilePluginChannels(
+                        PluginConfigProvider.readConfig(MainActivity.this));
                 }else{
                     // v3.8.1 首次打开插件中心即落盘默认探针，
-                    // saved 回 true 与实际生效一致（不再展示假打开）
+                    // saved 回 true 与实际生效一致（不再展示假打开）；
+                    // 落盘竞态下文件刚出现则按已保存重读，不回空 text
                     text=firstPersistPluginConfig();
+                    if(text==null)text=reconcilePluginChannels(
+                        PluginConfigProvider.readConfig(MainActivity.this));
                     saved=true;
                 }
                 JSONObject o=new JSONObject();
                 o.put("saved",saved);
                 o.put("text",text);
+                o.put("warning",pluginSyncWarning);
                 return o.toString();
             }
             catch(Exception e){ return "ERROR: "+e.getMessage(); }
