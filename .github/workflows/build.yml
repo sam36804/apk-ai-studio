@@ -1,0 +1,14 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+      - run: |
+          export BT="$ANDROID_HOME/build-tools/34.0.0" ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar" JAVA_HOME="$JAVA_HOME_17_X64"
+          bash build.sh
+          JAVAC="$JAVA_HOME/bin/javac" JAVA="$JAVA_HOME/bin/java" bash tests_v272/run_all.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: apk, path: output/*.apk}
