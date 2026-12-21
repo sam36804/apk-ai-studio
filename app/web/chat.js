@@ -313,12 +313,15 @@ perm:'技能-权限审计：逐项评估敏感权限必要性与风险，给最�
 hook:'技能-Hook 方案：给出目标类/方法定位方法与 Hook 骨架思路，说明验证方式。'};
 // ---- Agent 工具模式 ----
 var AGENT_TOOLS=[
- {type:'function',function:{name:'todo_write',description:'写任务清单',parameters:{type:'object',properties:{items:{type:'array',items:{type:'string'}}},required:['items']}}},
+ {type:'function',function:{name:'todo_write',description:'写结构化任务计划并按工作区持久化（用户可勾选，同名保留完成状态），items 可为字符串或 {title,dependsOn,tool,risk,verify}',parameters:{type:'object',properties:{items:{type:'array',items:{}}},required:['items']}}},
+ {type:'function',function:{name:'project_memory_read',description:'读取当前工作区的长期项目记忆（架构、重要文件、构建方式、已知问题与决策）。没有记忆时返回空。',parameters:{type:'object',properties:{}}}},
+ {type:'function',function:{name:'project_memory_write',description:'更新当前工作区的长期项目记忆，最多 8000 字。mode=append 追加合并（推荐，防覆盖丢旧事实），mode=replace 整段替换。只记录已确认事实；不要写入密钥、口令或隐私数据（疑似密钥会被拒绝）。',parameters:{type:'object',properties:{content:{type:'string'},mode:{type:'string',enum:['append','replace']}},required:['content']}}},
  {type:'function',function:{name:'list_dir',description:'列工作区目录',parameters:{type:'object',properties:{path:{type:'string'}}}}},
  {type:'function',function:{name:'read_file',description:'读工作区文本文件',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}},
  {type:'function',function:{name:'search_workspace',description:'工作区全文搜索',parameters:{type:'object',properties:{keyword:{type:'string'}},required:['keyword']}}},
  {type:'function',function:{name:'dex_search',description:'Dex 搜索 strings/classes/methods',parameters:{type:'object',properties:{keyword:{type:'string'},mode:{type:'string'}},required:['keyword']}}},
- {type:'function',function:{name:'write_file',description:'写工作区文件（默认直接执行）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
+ {type:'function',function:{name:'write_file',description:'写工作区文件（整文件覆盖，默认直接执行；局部修改优先 replace_text）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
+ {type:'function',function:{name:'replace_text',description:'对工作区文本文件执行原子精确补丁。只有 expected_old 出现次数与 expected_count（默认1）完全一致才写入；匹配不符拒绝修改。适合局部代码修改，避免整文件覆盖。',parameters:{type:'object',properties:{path:{type:'string'},expected_old:{type:'string'},replacement:{type:'string'},expected_count:{type:'integer',minimum:1,maximum:10000}},required:['path','expected_old','replacement']}}},
  {type:'function',function:{name:'run_command',description:'跑 shell 命令（默认直接执行，root 同样）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'}},required:['cmd']}}},
  {type:'function',function:{name:'grab_logcat',description:'抓当前应用日志',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'analyze',description:'当前 APK 分析报告',parameters:{type:'object',properties:{}}}},
@@ -652,10 +655,12 @@ var BRIDGE_READONLY={rootCheck:1,listApps:1,listProjects:1,listDir:1,readFile:1,
   readHex:1,searchWorkspace:1,searchWorkspaceEx:1,dexSearch:1,dexContext:1,manifestInfo:1,
   arscStrings:1,analyzeApk:1,analyzeWorkspace:1,logcat:1,snapshotList:1,snapshotChanges:1,
   killConfirmStatus:1,killConfirmForce:1};
-var BRIDGE_MUTATING={writeFile:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
+// downloadUpdate 不算修改操作（只下到 cache/updates，不动工作区）：
+// 最长 900 秒下载期间保存文件等手工操作不应被锁，见 v3.1.3
+var BRIDGE_MUTATING={writeFile:1,replaceText:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
   arscReplace:1,replaceIcon:1,packApk:1,packApkEx:1,packVersion:1,installApk:1,launchApp:1,
   appAction:1,mergeSplits:1,snapshotBegin:1,snapshotRollback:1,snapshotClean:1,
-  snapshotCleanLimits:1,downloadUpdate:1,installUpdate:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
+  snapshotCleanLimits:1,installUpdate:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
   reopenWorkspace:1,reopenMerge:1};
 function bridgeTimeoutSec(method,args,opts){
   if(opts&&opts.timeoutSec)return opts.timeoutSec;
@@ -894,6 +899,8 @@ function discardPendingTask(){persistPendingTask(null);toast('已丢弃上次中
     if(chatQueue.length){queueHold=true;queueHoldReason='上次未发送完';renderQueue()}
   }
   // 在途任务恢复：只提示重发/丢弃，绝不自动重跑（可能已部分执行）
+  var interrupted=restoreInterruptedTask();
+  if(interrupted){chatSink.html='<div class="chat-ai">⚠️ 上次任务中断，现场已保留：'+esc(interrupted.goal.slice(0,160))+'（快照 '+esc(interrupted.snapshotId||'无')+'，步骤 '+taskProgress(interrupted).done+'/'+taskProgress(interrupted).total+'，未自动重跑）</div>'}
   var pt=pendingTask();
   if(pt){
     chatSink.html='<div class="chat-ai">⚠️ 上次任务可能被中断（'+
@@ -2597,9 +2604,18 @@ function validateToolArgs(name,args){
   }
   if(name==='todo_write'&&args.items.length>100)
     return '工具 todo_write 参数 items 最多 100 项';
+  if(name==='replace_text'){
+    if(!args.expected_old)return 'replace_text expected_old 不能为空';
+    if(args.expected_old.length>1024*1024)return 'replace_text expected_old 超过 1MB';
+    if(String(args.replacement||'').length>4*1024*1024)return 'replace_text replacement 超过 4MB';
+    if(args.expected_count!==undefined&&(!Number.isInteger(args.expected_count)||args.expected_count<1||args.expected_count>10000))
+      return 'replace_text expected_count 须为 1..10000';
+  }
+  if(name==='project_memory_write'&&memorySecretLike(args.content))
+    return 'project_memory_write 疑似含密钥/口令，已拒绝写入项目记忆';
   return '';
 }
-var CONFIRM_TOOLS={write_file:1,run_command:1,delete_file:1,copy_file:1,move_file:1,
+var CONFIRM_TOOLS={write_file:1,replace_text:1,run_command:1,delete_file:1,copy_file:1,move_file:1,
   pack_apk:1,manifest_edit:1,dex_replace_string:1,arsc_replace_string:1,
   install_apk:1,merge_splits:1,force_stop:1};
 function confirmToolIfNeeded(name,args){
@@ -2621,7 +2637,16 @@ function runToolAsync(name,args,run){
         Promise.resolve().then(function(){return callMcpTool(name,args,run)})
           .then(resolve,function(e){resolve('ERROR: MCP 调用失败：'+((e&&e.message)||e))});
         return}
-      if(name==='todo_write'){$('todoList').innerHTML=args.items.slice(0,50).map(function(x){return '<div class="queue-item">☐ '+esc(x)+'</div>'}).join('')+(args.items.length>50?'<div class="queue-item">…共 '+args.items.length+' 项，只显示前 50</div>':'');resolve('清单已更新');return}
+      if(name==='todo_write'){var steps=normalizePlanItems(args.items);
+        if(run&&run.task){taskApplyPlan(run.task,args.items);renderTaskCard(run)}
+        if(!setProjectPlan(args.items)){resolve('ERROR: 任务计划保存失败（本机存储）');return}
+        resolve('清单已更新并保存到当前工作区（结构化计划共 '+steps.length+' 步，用户可在对话顶部勾选完成状态）');return}
+      if(name==='project_memory_read'){resolve(projectMemory()||'（当前工作区暂无项目记忆）');return}
+      if(name==='project_memory_write'){var memIn=String(args.content||'');
+        var mem=args.mode==='append'&&projectMemory()?(projectMemory().replace(/\s+$/,'')+'\n'+memIn):memIn;
+        var truncated=mem.length>8000;mem=mem.slice(0,8000);
+        if(!lsSet(projectStoreKey('project_memory'),mem)){resolve('ERROR: 项目记忆写入本机存储失败');return}
+        loadProjectMemoryUi();resolve('项目记忆已保存到当前工作区（'+mem.length+' 字'+(truncated?'，超 8000 已截断':'')+'）；仅存本机。');return}
       if(name==='analyze'){resolve(report&&reportForWs===wsPath?(reportRestored?'⚠️ 这是恢复的旧报告，可能已过期\n':'')+trunc(JSON.stringify(report),6000):'ERROR: 当前工作区暂无报告（未打开或报告未生成完），不要用旧报告');return}
       var call=null;
       if(name==='list_dir')call=bridgeCall('listDir',[args.path||wsPath],run)
@@ -2684,6 +2709,18 @@ function runToolAsync(name,args,run){
             renderFiles();
           }
           return r})});
+      else if(name==='replace_text'){
+        var patchPath=args.path;
+        call=bridgeCall('replaceText',[patchPath,args.expected_old,args.replacement,
+          args.expected_count||1],run).then(function(r){
+            if(String(r).indexOf('[状态: verified]')===0){
+              if(editPath===patchPath)markEditorStale('Agent 已执行精确补丁，请重新载入文件');
+              renderFiles();
+              return r+'\n提示：后端已在工作区锁内完成匹配校验、快照捕获和原子写入。';
+            }
+            return r;
+          });
+      }
       else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run);
       else if(name==='grab_logcat'){
         var logPkg=knownPkg();
@@ -2859,7 +2896,18 @@ function compressMsgs(msgs){
 }
 
 // ---- v3.1.0 更新检测（GitHub Releases）----
+// v3.1.2 个人版拦截：个人版（包内有个人提示词 asset，Java 只判存在、
+// 不读内容）发现新版仍提示，但不给下载公开版的路径——覆盖安装会丢
+// 个人提示词。公开版行为不变。
 var updateInfo=null,updatePath='',updateBusy=false;
+var personalBuildCache=null;
+function isPersonalBuild(){
+  if(personalBuildCache!==null)return personalBuildCache;
+  try{personalBuildCache=!!(B&&B.isPersonalBuild&&B.isPersonalBuild())}
+  catch(e){personalBuildCache=false}
+  return personalBuildCache;
+}
+var PERSONAL_UPDATE_WARN='这是个人版，GitHub 上是公开版，装了个人提示词会没，请等个人版包，不要在这里下载安装。';
 function cmpVer(a,b){
   function parts(v){return String(v||'').replace(/^v/i,'').split(/[-+]/)[0].split('.')
     .map(function(x){return parseInt(x,10)||0})}
@@ -2896,10 +2944,21 @@ function checkUpdate(manual){
     try{info=parseRelease(r)}catch(e){
       if(manual){setUpdateStatus('更新数据解析失败：'+e.message);toast('更新数据解析失败')}return null}
     lsSet('apkstudio_update_checked',String(Date.now()));
+    if(cmpVer(info.version,APP_VERSION)>0&&!info.asset){
+      // 有新版但 Release 没带 APK 附件：单独明示，不谎报已是最新
+      updateInfo=info;updatePath='';
+      var dot2=$('updateDot');if(dot2)dot2.style.display='inline-block';
+      setUpdateStatus('发现新版本 v'+info.version+'（当前 v'+APP_VERSION
+        +'），但该 Release 没有 APK 安装包附件，无法应用内更新，请到 GitHub 查看');
+      if(manual)toast('有新版本 v'+info.version+'，但没有安装包附件');
+      return info;
+    }
     if(cmpVer(info.version,APP_VERSION)>0&&info.asset){
       updateInfo=info;updatePath='';
       var dot=$('updateDot');if(dot)dot.style.display='inline-block';
-      setUpdateStatus('发现新版本 v'+info.version+'（当前 v'+APP_VERSION+'）');
+      setUpdateStatus(isPersonalBuild()
+        ?'发现新版本 v'+info.version+'（当前 v'+APP_VERSION+'，个人版）：'+PERSONAL_UPDATE_WARN
+        :'发现新版本 v'+info.version+'（当前 v'+APP_VERSION+'）');
       if(manual||lsGet('apkstudio_update_dismissed')!==info.version)showUpdate();
       return info;
     }
@@ -2914,10 +2973,17 @@ function showUpdate(){
   $('updateMeta').textContent='当前 v'+APP_VERSION+' → v'+updateInfo.version
     +(updateInfo.asset?' · '+fmtSize(updateInfo.asset.size):'')
     +(updateInfo.publishedAt?' · '+updateInfo.publishedAt.slice(0,10):'');
-  $('updateNotes').textContent=updateInfo.notes||'（无更新说明）';
+  var personal=isPersonalBuild();
+  $('updateNotes').textContent=(personal?'⚠️ '+PERSONAL_UPDATE_WARN+'\n\n':'')
+    +(updateInfo.notes||'（无更新说明）');
   $('updateBar').style.display='none';$('updateProg').textContent='';
-  $('updateBtn').textContent=updatePath?'立即安装':'下载并安装';
-  $('updateBtn').disabled=false;
+  if(personal){
+    $('updateBtn').textContent='个人版不可在此更新';
+    $('updateBtn').disabled=true;
+  }else{
+    $('updateBtn').textContent=updatePath?'立即安装':'下载并安装';
+    $('updateBtn').disabled=false;
+  }
   $('updateScrim').style.display='block';$('updateBox').style.display='block';
 }
 function closeUpdate(){
@@ -2932,9 +2998,10 @@ window.__updateProgress=function(pct,done,total){
 };
 window.__updateInstallResult=function(r){
   toast(String(r));setUpdateStatus(String(r));
-  var b=$('updateBtn');if(b)b.disabled=false;
+  var b=$('updateBtn');if(b&&!isPersonalBuild())b.disabled=false;
 };
 function updateAction(){
+  if(isPersonalBuild()){toast(PERSONAL_UPDATE_WARN);return}
   if(!updateInfo||updateBusy)return;
   if(updatePath){installUpdateUi();return}
   updateBusy=true;$('updateBtn').disabled=true;
@@ -2952,6 +3019,7 @@ function updateAction(){
   });
 }
 function installUpdateUi(){
+  if(isPersonalBuild()){toast(PERSONAL_UPDATE_WARN);return}
   if(!updatePath)return;
   $('updateBtn').disabled=true;$('updateBtn').textContent='立即安装';
   bridgeCall('installUpdate',[updatePath],null,{timeoutSec:120}).then(function(r){

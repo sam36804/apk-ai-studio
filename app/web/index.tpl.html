@@ -17,7 +17,7 @@
 <div id="scrim" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
   <h2>🔧 APK AI 工坊</h2>
-  <div class="small"><span class="appVer"></span> · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
+  <div class="small"><span class="appVer"></span> · AI Agent 综合开发工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
   <div class="sect" style="margin-left:0">导航</div>
   <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
   <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
@@ -56,6 +56,12 @@
     <input type="checkbox" id="agentMode" style="display:none">
   </div>
   <div id="todoList" style="padding:0 12px"></div>
+  <details class="card" style="margin:8px 12px;padding:10px 12px">
+    <summary style="font-weight:700;cursor:pointer">🧠 当前项目记忆（AI 可读取和更新）</summary>
+    <div class="small" style="margin:8px 0">记录项目架构、关键文件、已确认结论、构建命令和未解决问题。按工作区分别保存，仅存本机，最多 8000 字。</div>
+    <textarea id="projectMemoryInput" rows="5" maxlength="8000" placeholder="例如：项目使用 Java + WebView；入口文件…；构建命令…；已知限制…"></textarea>
+    <button class="ghost" style="width:100%" onclick="saveProjectMemory()">保存项目记忆</button>
+  </details>
   <div id="chatLog"></div>
   <div class="small" id="chatCtxInfo" style="padding:0 16px"></div>
   <div id="composer">
@@ -368,6 +374,6 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<script>/*@core.js*//*@chat.js*//*@agent.js*/</script>
+<script>/*@core.js*//*@task.js*//*@chat.js*//*@agent.js*//*@loop.js*/</script>
 </body>
 </html>

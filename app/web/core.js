@@ -1,7 +1,7 @@
 
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='3.5.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -43,6 +43,39 @@ function persistPendingTask(t){
 if(t)lsSet('apkstudio_pending_task',JSON.stringify(t));else lsDel('apkstudio_pending_task')}
 function pendingTask(){var t=lsJson('apkstudio_pending_task',null);
 return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
+// 项目记忆与任务计划：按工作区路径隔离，保存在本机 localStorage。
+function projectStoreKey(kind){return 'apkstudio_'+kind+'_'+encodeURIComponent(String(wsPath||'__no_workspace__')).slice(0,500)}
+function projectMemory(){var v=lsGet(projectStoreKey('project_memory'));return typeof v==='string'?v:''}
+function saveProjectMemory(){
+  var el=$('projectMemoryInput');if(!el)return false;
+  var value=String(el.value||'').slice(0,8000);
+  if(!lsSet(projectStoreKey('project_memory'),value)){toast('项目记忆保存失败：本机存储空间可能不足');return false}
+  el.value=value;toast('项目记忆已保存（仅本机、当前工作区）');return true;
+}
+function loadProjectMemoryUi(){var el=$('projectMemoryInput');if(el)el.value=projectMemory()}
+function projectPlan(){var p=lsJson(projectStoreKey('task_plan'),[]);
+  if(!Array.isArray(p))return [];return p.filter(function(x){return isObj(x)&&typeof x.text==='string'}).slice(0,100)}
+function saveProjectPlan(p){return lsSet(projectStoreKey('task_plan'),JSON.stringify(p.slice(0,100)))}
+function renderProjectPlan(){
+  var host=$('todoList');if(!host)return;var items=projectPlan();host.innerHTML='';
+  if(!items.length)return;
+  var head=document.createElement('div');head.className='small';head.style.cssText='padding:6px 12px;font-weight:700';
+  head.textContent='📋 Agent 任务计划 · '+items.filter(function(x){return x.done}).length+'/'+items.length+' 已完成';host.appendChild(head);
+  items.forEach(function(item,i){var row=document.createElement('label');row.className='queue-item';row.style.cssText='margin:4px 12px;align-items:flex-start';
+    var cb=document.createElement('input');cb.type='checkbox';cb.checked=!!item.done;cb.style.cssText='width:auto;margin:2px 0;flex:none';
+    var tx=document.createElement('span');tx.textContent=item.text;tx.style.flex='1';if(item.done)tx.style.textDecoration='line-through';
+    cb.onchange=function(){var latest=projectPlan();if(!latest[i])return;latest[i].done=cb.checked;saveProjectPlan(latest);renderProjectPlan()};
+    row.appendChild(cb);row.appendChild(tx);host.appendChild(row);
+  });
+}
+function setProjectPlan(items){
+  var old=projectPlan(),next=(Array.isArray(items)?items:[]).slice(0,100).map(function(x,i){
+    var t=String(x==null?'':(isObj(x)?(x.title||x.name||x.text||''):x)).trim().slice(0,500);var prior=old.find(function(o){return o.text===t});
+    return {text:t,done:!!(prior&&prior.done)};
+  }).filter(function(x){return !!x.text});
+  if(!saveProjectPlan(next))return false;renderProjectPlan();return true;
+}
+function memorySecretLike(t){return /(sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:api[_-]?key|password|passwd|secret|token)\s*[:=]\s*\S{8,})/i.test(String(t||''))}
 function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
   return /\/chat\/completions$/i.test(b)?b:b+'/chat/completions'}
 function updateTargetBar(){
@@ -52,6 +85,7 @@ function updateTargetBar(){
   $('targetIco').textContent=has?(current.name||current.pkg||'📱').slice(0,1):'📱';
   $('targetBtn').textContent=has?'切换应用':'选择应用';
   $('targetClear').style.display=has?'':'none';
+  loadProjectMemoryUi();renderProjectPlan();
 }
 function clearTarget(){
 var gate=manualGateReason('清除目标');if(gate){toast(gate);return false}
