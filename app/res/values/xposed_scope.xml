@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LSPosed 推荐作用域（预勾选）；可在 LSPosed 里再勾其它应用 -->
+    <string-array name="xposed_scope">
+        <item>tech.pingx.watchface</item>
+    </string-array>
+</resources>
