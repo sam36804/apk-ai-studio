@@ -4,6 +4,31 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## v3.3.0（versionCode 48：合并另一 AI 的项目记忆+精确补丁，保留任务引擎）
+- 合并来源：另一 AI 基于 v3.1.3 的 v3.2.0（项目记忆+持久计划）与 v3.3.0（replace_text）；与我们 v3.2.0 任务引擎三方合并，备份 backup_v320_baseline。版本号暂定 3.3.0/code48，后续还会升。
+- 项目长期记忆：按工作区路径隔离存本机 localStorage（单项目 8000 字），对话页可编辑，系统提示自动注入；AI 工具 project_memory_read/write（write 支持 mode=append 合并写防覆盖丢旧事实，疑似密钥/口令硬拒绝）。仅存本机、清数据可能丢失，工作区改名后按路径失联（已知限制）。
+- 持久化任务计划：todo_write 同时驱动任务引擎结构化计划与按工作区持久化的可勾选计划（同名保留完成状态，结构化 {title,...} 取 title）。
+- replace_text 精确补丁：expected_old 命中次数须与 expected_count（默认1）一致才写；Java 桥同工作区锁内读/匹配/快照捕获/原子写，拒符号链接/二进制，文件≤4MB、旧文本≤1MB、替换≤4MB、结果≤8M 字符，成功回 [状态: verified]+SHA-256，失败不写。纳入执行确认与桥互斥（BRIDGE_MUTATING）。文本级补丁，不是 AST/JADX/Apktool，Smali/Java 可视化编辑仍未落地，不宣称。
+- 未验证真机：记忆 UI/注入、计划勾选、replace_text 真机落盘与编辑器过期提示，须真机确认。
+
+## v3.2.0（versionCode 47：任务引擎第一轮）
+- 审计+设计+逐文件清单见 V32_审计与设计.md（基线实际 v3.1.3）。
+- 新增 app/web/task.js 任务引擎：结构化计划（默认快照→规划→执行→验证→报告，todo_write 可传 {title,dependsOn,tool,risk,verify}）、任务状态持久化（current+最近20条历史）、任务卡进度条与步骤状态、暂停（模型/工具边界生效）/继续/取消（走既有停止确认闸门）、任务前快照记录、工具结果统一格式 {success,operation,status,message,validation,durationMs}、失败/取消保留现场进历史、重启中断标 interrupted 不自动重跑、完成报告卡。
+- 未集成 JADX/Apktool/Smali 编辑（v3.3 评估，不虚构）；项目记忆 .ai/、多 Agent 未做。
+- 未验证真机：任务卡观感、暂停/继续真机时序、重启恢复提示，须真机确认。
+
+## v3.1.3（versionCode 46：评审 1-6 修复）
+- LSPosed 配置主通道改 XSharedPreferences：工坊保存插件时文件+SharedPreferences（MODE_WORLD_READABLE）双写，目标进程经 XSharedPreferences 读，不受 Android 11 包可见性限制（targetSdk>=30 应用查 ContentProvider 返回 null 导致插件不生效）；Provider 只读导出保留作兜底，两路读不到仍 fail-closed。xposedminversion 82→93。旧文件配置打开插件页时自动同步到 prefs（不把默认探针落盘）。
+- 崩溃检测 epoch 正则容忍 logcat -v epoch 行首空格（`^\s*(\d+\.\d+)\s`，窗口判定加 MULTILINE），此前时间戳解析不到、崩溃段恒判旧段/窗口恒判不覆盖。
+- root 组杀限定：未知哨兵只记 setsid 组长 pgid（pgid==子进程 pid），无 setsid 不记工坊应用组；killConfirmStatus 与 suGroupKillAndCheck 再加自身 pid/pgid 防御，绝不按组误杀同组无关进程。
+- 更新：有新版但 Release 无 APK 附件时单独提示「没有安装包附件」，不谎报已是最新；downloadUpdate 移出 BRIDGE_MUTATING，900 秒下载期间保存文件等手工操作不再被锁（installUpdate 仍互斥）；installUpdate 异常关流+abandon 会话（openSession 失败按 sid abandon），不残留安装会话。
+- 方法日志插件改 hookAllMethods 覆盖全部同名重载（含带参方法），无此方法明示 HOOK_FAIL。
+- 未验证真机：XSharedPreferences 在目标进程实际读到配置（LSPosed 日志看 BRIDGE_OK/config missing）、崩溃检测真机 logcat、组杀、更新无附件/下载不锁/安装失败清理，须真机确认。
+
+## v3.1.2（versionCode 45：个人版更新拦截）
+- 个人版（包内带个人提示词 asset）发现 GitHub 新版仍亮红点、弹窗与状态文案提示有新版，但弹窗明确写清「这是个人版，GitHub 上是公开版，装了个人提示词会没，请等个人版包」，下载安装按钮禁用，不提供下载公开版的路径；手动检查同样。Java 侧只判断该 asset 是否存在、不读取内容，并对下载/安装再做一层拒绝（双保险）。公开版行为不变。
+- 未验证真机：个人版真机弹窗文案与按钮禁用状态、公开版真机更新全流程，须真机确认。
+
 ## v3.1.1（versionCode 44：底栏/输入区错位修复）
 - 底栏改五等分网格（minmax(0,1fr)+按钮 min-width:0），对话/应用/工具箱/终端/我的五项完整显示，不再只显示前两个。
 - 输入区按钮缩小内边距、禁止换行，不再被撑成大圆；底栏与输入区改不透明底，聊天内容不再从下方透出。
@@ -155,7 +180,7 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 （`TOOLS` / `JAVA_HOME` / `BT` / `ANDROID_JAR`），或把工具链放工程内
 `toolchain/`（jdk + android-sdk 布局）；都没设时借用别工程
 `~/workspace/kaiadan_apk/tools` 并大字警告。
-版本在 build.sh 顶部（当前 2.9.1 / versionCode 41），界面
+版本在 build.sh 顶部（当前 3.1.3 / versionCode 46），界面
 `app/web/core.js` 的 `APP_VERSION` 必须同步，不一致拒绝构建。
 `VERSION_NAME`/`VERSION_CODE` 可用环境变量覆盖但会校验格式（防路径穿越）；
 同版产物已存在时拒绝覆盖，重打同版显式 `ALLOW_OVERWRITE=1 bash build.sh`。
@@ -200,3 +225,6 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 9. 新增 v300 回归测试（JS 87 项）。
 10. 版本 v3.0.0/code42，文档与发布收口。
 未验证真机：LSPosed 注入、su 杀树、保活旋转、MCP/模型重试真机时序。
+
+## v3.5.0
+合并对方 v3.3.0（项目记忆+replace_text）与本方任务引擎；新增自主闭环/多角色串行分工/APK对比/测试脚本/性能诚实标注（app/web/loop.js，模式A提示词闭环）。JADX/Apktool/smali 未真集成，明示替代；UI自动化与目标性能无桥未做。

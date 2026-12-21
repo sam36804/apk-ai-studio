@@ -1,3 +1,30 @@
+## v3.3.0（versionCode 48：合并另一 AI 的项目记忆+精确补丁，保留任务引擎）
+- 合并来源：另一 AI 基于 v3.1.3 的 v3.2.0（项目记忆+持久计划）与 v3.3.0（replace_text）；与我们 v3.2.0 任务引擎三方合并，备份 backup_v320_baseline。版本号暂定 3.3.0/code48，后续还会升。
+- 项目长期记忆：按工作区路径隔离存本机 localStorage（单项目 8000 字），对话页可编辑，系统提示自动注入；AI 工具 project_memory_read/write（write 支持 mode=append 合并写防覆盖丢旧事实，疑似密钥/口令硬拒绝）。仅存本机、清数据可能丢失，工作区改名后按路径失联（已知限制）。
+- 持久化任务计划：todo_write 同时驱动任务引擎结构化计划与按工作区持久化的可勾选计划（同名保留完成状态，结构化 {title,...} 取 title）。
+- replace_text 精确补丁：expected_old 命中次数须与 expected_count（默认1）一致才写；Java 桥同工作区锁内读/匹配/快照捕获/原子写，拒符号链接/二进制，文件≤4MB、旧文本≤1MB、替换≤4MB、结果≤8M 字符，成功回 [状态: verified]+SHA-256，失败不写。纳入执行确认与桥互斥（BRIDGE_MUTATING）。文本级补丁，不是 AST/JADX/Apktool，Smali/Java 可视化编辑仍未落地，不宣称。
+- 未验证真机：记忆 UI/注入、计划勾选、replace_text 真机落盘与编辑器过期提示，须真机确认。
+
+## v3.2.0（versionCode 47：任务引擎第一轮）
+- 审计+设计+逐文件清单见 V32_审计与设计.md（基线实际 v3.1.3）。
+- 新增 app/web/task.js 任务引擎：结构化计划（默认快照→规划→执行→验证→报告，todo_write 可传 {title,dependsOn,tool,risk,verify}）、任务状态持久化（current+最近20条历史）、任务卡进度条与步骤状态、暂停（模型/工具边界生效）/继续/取消（走既有停止确认闸门）、任务前快照记录、工具结果统一格式 {success,operation,status,message,validation,durationMs}、失败/取消保留现场进历史、重启中断标 interrupted 不自动重跑、完成报告卡。
+- 未集成 JADX/Apktool/Smali 编辑（v3.3 评估，不虚构）；项目记忆 .ai/、多 Agent 未做。
+- 未验证真机：任务卡观感、暂停/继续真机时序、重启恢复提示，须真机确认。
+
+## v3.1.3（versionCode 46：评审 1-6 修复）
+- LSPosed 配置主通道改 XSharedPreferences：工坊保存插件时文件+SharedPreferences（MODE_WORLD_READABLE）双写，目标进程经 XSharedPreferences 读，不受 Android 11 包可见性限制（targetSdk>=30 应用查 ContentProvider 返回 null 导致插件不生效）；Provider 只读导出保留作兜底，两路读不到仍 fail-closed。xposedminversion 82→93。旧文件配置打开插件页时自动同步到 prefs（不把默认探针落盘）。
+- 崩溃检测 epoch 正则容忍 logcat -v epoch 行首空格（`^\s*(\d+\.\d+)\s`，窗口判定加 MULTILINE），此前时间戳解析不到、崩溃段恒判旧段/窗口恒判不覆盖。
+- root 组杀限定：未知哨兵只记 setsid 组长 pgid（pgid==子进程 pid），无 setsid 不记工坊应用组；killConfirmStatus 与 suGroupKillAndCheck 再加自身 pid/pgid 防御，绝不按组误杀同组无关进程。
+- 更新：有新版但 Release 无 APK 附件时单独提示「没有安装包附件」，不谎报已是最新；downloadUpdate 移出 BRIDGE_MUTATING，900 秒下载期间保存文件等手工操作不再被锁（installUpdate 仍互斥）；installUpdate 异常关流+abandon 会话（openSession 失败按 sid abandon），不残留安装会话。
+- 方法日志插件改 hookAllMethods 覆盖全部同名重载（含带参方法），无此方法明示 HOOK_FAIL。
+- 未验证真机：XSharedPreferences 在目标进程实际读到配置（LSPosed 日志看 BRIDGE_OK/config missing）、崩溃检测真机 logcat、组杀、更新无附件/下载不锁/安装失败清理，须真机确认。
+
+## v3.1.2（versionCode 45：个人版更新拦截）
+- 坑：v3.1.0 更新检测下载的是 GitHub 公开版，个人版点「下载并安装」会用公开版覆盖、个人提示词丢失。
+- 修：Java 桥新增 isPersonalBuild()，只用 AssetManager.list 判断个人提示词 asset 是否存在，绝不读取内容（文件名分段拼写，公开源码/公开包不出现该 asset 名完整字面量，发布扫描零命中）；downloadUpdate/installUpdate 个人版直接拒绝。JS：个人版有新版仍亮红点+弹窗+状态文案，但弹窗写清「这是个人版，GitHub 上是公开版，装了个人提示词会没，请等个人版包」，按钮禁用且文案「个人版不可在此更新」，updateAction/installUpdateUi 入口再拦截；手动检查走同一路径。公开版行为不变。
+- 回归测试 v312 组：个人版手动/自动检查有新版不给下载（按钮禁用、警告文案、桥层无 downloadUpdate 调用）、公开版有新版可下载、个人版无新版不误报。
+- 未验证真机：个人版真机弹窗/按钮状态、公开版真机更新全流程。
+
 ## v3.1.1（versionCode 44：底栏/输入区错位修复）
 - 底栏改五等分网格（minmax(0,1fr)+按钮 min-width:0），对话/应用/工具箱/终端/我的五项完整显示，不再只显示前两个。
 - 输入区按钮缩小内边距、禁止换行，不再被撑成大圆；底栏与输入区改不透明底，聊天内容不再从下方透出。
@@ -144,3 +171,8 @@ LSPosed 注入/界面检查/BSH 运行时/Ubuntu 沙箱/性能悬浮窗为架构
 9. 新增 v300 回归测试（JS 87 项）。
 10. 版本 v3.0.0/code42，文档与发布收口。
 未验证真机：LSPosed 注入、su 杀树、保活旋转、MCP/模型重试真机时序。
+
+## v3.5.0
+- 合并 v3.3.0 项目记忆/replace_text + 任务引擎；修记忆append/密钥拒绝、replaceText互斥。
+- v3.4自主闭环（5轮上限/保留现场）+v3.5多角色串行/APK对比/测试脚本/性能标注接入系统提示。
+- 未做：JADX/Apktool真集成、UI自动化、目标性能、loop持久化、modify接模型代码强制。
