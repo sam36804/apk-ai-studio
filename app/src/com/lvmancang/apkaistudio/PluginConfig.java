@@ -10,14 +10,19 @@ import java.util.List;
  *   id \t enabled(1/0) \t targetPkg(空=所有已勾作用域) \t type \t name \t cls \t method
  * type: probe（BRIDGE_OK 探针）/ method_log（指定类方法调用打日志）
  *
- * 配置文件存工坊私有目录，由 PluginConfigProvider 导出只读供目标进程读取：
- * 目标进程无工坊私有目录权限、/sdcard 又受分区存储限制，ContentProvider
- * 是不需要目标应用额外权限就能读到的通道。
+ * 配置存工坊私有目录文件 + SharedPreferences 双写：目标进程主通道
+ * XSharedPreferences（包可见性下 ContentProvider 查询在 targetSdk>=30
+ * 的应用里返回 null，插件不生效），Provider 只读导出作兜底。
  */
 public final class PluginConfig {
     public static final String TYPE_PROBE = "probe";
     public static final String TYPE_METHOD_LOG = "method_log";
     public static final String DEFAULT_ID = "bridge_ok_probe";
+    /** XSharedPreferences 通道（v3.1.3 主通道）：工坊以
+     *  MODE_WORLD_READABLE 写此 prefs，目标进程经 XSharedPreferences
+     *  读取，不受 Android 11 包可见性限制。Provider 仅作兜底。 */
+    public static final String PREFS_NAME = "lsposed_plugins";
+    public static final String PREFS_KEY = "config_text";
 
     public static final class Plugin {
         public String id = "", target = "", type = TYPE_PROBE;

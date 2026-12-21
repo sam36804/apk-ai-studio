@@ -11,6 +11,7 @@ import android.util.Log;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
@@ -29,8 +30,11 @@ import java.util.concurrent.TimeoutException;
  * 日志口径：INJECTED 只代表模块注入了目标进程（还没读配置/插件
  * 未生效）；BRIDGE_OK 只在有插件实际生效时打（探针已启用或
  * method_log 已成功挂上），全禁用/配置读不到绝不打 BRIDGE_OK。
- * 配置读不到（Provider 查不到/超时/异常/文件缺失或损坏）一律
- * fail-closed：不启用任何探针，绝不回退默认探针使已禁用插件复活。
+ * 配置主通道 XSharedPreferences（v3.1.3）：Android 11 包可见性下
+ * targetSdk>=30 的目标应用查工坊 ContentProvider 返回 null，插件
+ * 不生效；XSharedPreferences 不受此限。Provider 查询仅作兜底。
+ * 两路都读不到（缺失/损坏/超时/异常）一律 fail-closed：不启用
+ * 任何探针，绝不回退默认探针使已禁用插件复活。
  * 全部 try/catch：探针绝不能把目标应用搞崩，也不能拖住其启动。
  */
 public class HookEntry implements IXposedHookLoadPackage {
@@ -78,7 +82,11 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     private void onAttached(final Context ctx, final String pkg,
                             XC_LoadPackage.LoadPackageParam lp) {
-        String text;
+        String text = readConfigXsp();
+        if (text != null) {
+            applyConfig(text, pkg, lp);
+            return;
+        }
         try {
             text = queryConfigWithTimeout(ctx);
         } catch (TimeoutException e) {
@@ -96,12 +104,31 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
         if (text == null) {
             // Provider 无配置行：文件缺失/损坏/过大。不回退默认探针。
-            log("[LSPilot] INJECTED config missing, no probe enabled"
+            log("[LSPilot] INJECTED config missing (XSharedPreferences+Provider), no probe enabled"
                     + " (fail-closed; open the studio plugin page and"
                     + " save once) pkg=" + pkg
                     + " pid=" + Process.myPid());
             return;
         }
+        applyConfig(text, pkg, lp);
+    }
+
+    /** XSharedPreferences 主通道：读到（含空串=无插件）返回文本；
+     *  从未保存（无 key）/异常返回 null，调用方再走 Provider 兜底。 */
+    private String readConfigXsp() {
+        try {
+            XSharedPreferences xsp = new XSharedPreferences(
+                    SELF, PluginConfig.PREFS_NAME);
+            xsp.reload();
+            if (!xsp.contains(PluginConfig.PREFS_KEY)) return null;
+            return xsp.getString(PluginConfig.PREFS_KEY, null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private void applyConfig(String text, String pkg,
+                             XC_LoadPackage.LoadPackageParam lp) {
         List<PluginConfig.Plugin> active = PluginConfig.applicable(
                 PluginConfig.parse(text), pkg);
         if (active.isEmpty()) {
@@ -193,13 +220,14 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
-    /** 挂无参方法日志 Hook，成功返回 true。 */
+    /** 挂方法日志 Hook（全部同名重载，含带参），成功返回 true。 */
     private boolean hookMethodLog(final PluginConfig.Plugin p,
                                   final String pkg,
                                   XC_LoadPackage.LoadPackageParam lp) {
         try {
-            // 无参方法日志：有参方法找不到会抛错并打日志，不影响目标
-            XposedHelpers.findAndHookMethod(p.cls, lp.classLoader, p.method,
+            Class<?> clazz = XposedHelpers.findClass(p.cls, lp.classLoader);
+            java.util.Set<XC_MethodHook.Unhook> hooks =
+                    XposedBridge.hookAllMethods(clazz, p.method,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(
@@ -210,11 +238,17 @@ public class HookEntry implements IXposedHookLoadPackage {
                                     + " pid=" + Process.myPid());
                         }
                     });
+            if (hooks == null || hooks.isEmpty()) {
+                log("[LSPilot] HOOK_FAIL hook method failed plugin=" + p.name
+                        + " " + p.cls + "." + p.method
+                        + "（类里无此方法，检查类名/方法名）");
+                return false;
+            }
             return true;
         } catch (Throwable t) {
             log("[LSPilot] HOOK_FAIL hook method failed plugin=" + p.name
                     + " " + p.cls + "." + p.method + " err=" + t
-                    + "（方法可能有参数或类名不对）");
+                    + "（类名不对或类未加载）");
             return false;
         }
     }

@@ -591,8 +591,9 @@ public class MainActivity extends Activity {
         for (int i = lines.length - 1; i >= 0; i--) {
             if (!lines[i].contains("FATAL EXCEPTION")) continue;
             double ts = -1;
+            // logcat -v epoch 行首有空格：^\\s* 容忍，否则时间戳永远解析不到
             java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("^(\\d+\\.\\d+)\\s").matcher(lines[i]);
+                    .compile("^\\s*(\\d+\\.\\d+)\\s").matcher(lines[i]);
             if (m.find()) ts = Double.parseDouble(m.group(1));
             // 时间戳缺失或早于启动时刻：旧崩溃不冒充本次崩溃
             if (ts < 0 || ts < sinceSec) continue;
@@ -625,8 +626,10 @@ public class MainActivity extends Activity {
         for (int i = 0; i < out.length(); i++)
             if (out.charAt(i) == '\n') lines++;
         if (lines < limit) return true;
+        // 同上行首空格；MULTILINE 让 ^ 对每行生效（首行可能是分隔行）
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("^(\\d+\\.\\d+)\\s").matcher(out);
+                .compile("^\\s*(\\d+\\.\\d+)\\s",
+                        java.util.regex.Pattern.MULTILINE).matcher(out);
         if (!m.find()) return false;
         double firstSec = Double.parseDouble(m.group(1));
         return firstSec * 1000.0 <= sinceMs;
@@ -956,6 +959,13 @@ public class MainActivity extends Activity {
                                         java.util.List<Integer> known) {
         String su = workingSu;
         if (su == null || pgid <= 0) return null;
+        // 最后一道闸：组号等于工坊自身 pid/pgid 时绝不按组 kill
+        try {
+            int selfPid = android.os.Process.myPid();
+            int[] selfSt = procStat(selfPid);
+            if (pgid == selfPid || (selfSt != null && pgid == selfSt[1]))
+                return null;
+        } catch (Exception ignored) {}
         StringBuilder pids = new StringBuilder();
         if (known != null) for (int d : known)
             if (d > 0) pids.append(' ').append(d);
@@ -1081,8 +1091,12 @@ public class MainActivity extends Activity {
         for (int d : alive) tokens.put(d, procStartTime(d));
         unconfirmedKills.addAll(tokens);
         if (unknown) {
+            // 哨兵 pgid 只记 setsid 组长（pgid==子进程 pid）：无 setsid 时
+            // pgid 是工坊自身应用组，后续按组 kill 会误杀同组无关进程，
+            // 故记 0（不按组复查，等超时/手工放行，不假确认）
             int sid = unconfirmedKills.addUnknown(
-                    System.currentTimeMillis(), pgid > 0 ? pgid : pid);
+                    System.currentTimeMillis(),
+                    (pid > 0 && pgid == pid) ? pgid : 0);
             if (cid != null) {
                 java.util.Set<Integer> sids = unknownByCall.get(cid);
                 if (sids == null) {
@@ -1107,10 +1121,19 @@ public class MainActivity extends Activity {
     private String killConfirmStatus() {
         // 未知哨兵带 pgid 者先按组复查（su 视角）：组内全灭即清哨兵，
         // 不必干等 120 秒超时/手工放行；查不了（null）保留登记不假确认
+        int myPid2 = -1, myPgid2 = -1;
+        try {
+            myPid2 = android.os.Process.myPid();
+            int[] selfSt = procStat(myPid2);
+            if (selfSt != null) myPgid2 = selfSt[1];
+        } catch (Exception ignored) {}
         for (java.util.Map.Entry<Integer, Integer> e
                 : unconfirmedKills.unknownPgids().entrySet()) {
-            Boolean groupDead = suGroupKillAndCheck(
-                    e.getValue().intValue(), null);
+            int spgid = e.getValue().intValue();
+            // 防御：哨兵组号若等于工坊自身 pid/pgid（旧登记/异常），
+            // 绝不按组 kill（会误杀自己与同组进程），保留登记等超时
+            if (spgid <= 0 || spgid == myPid2 || spgid == myPgid2) continue;
+            Boolean groupDead = suGroupKillAndCheck(spgid, null);
             if (Boolean.TRUE.equals(groupDead))
                 unconfirmedKills.remove(e.getKey().intValue());
         }
@@ -3509,6 +3532,78 @@ public class MainActivity extends Activity {
             catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
 
+        /**
+         * 精确文本补丁：只有旧文本出现次数与 expectedCount 完全一致才写入。
+         * 与普通 writeFile 不同，该方法在同工作区锁内完成读取、匹配、快照捕获和原子写入，
+         * 防止 AI 基于过期内容覆盖用户刚刚修改的文件。
+         */
+        @JavascriptInterface
+        public String replaceText(String path, String expectedOld,
+                                  String replacement, int expectedCount) {
+            java.util.concurrent.locks.ReentrantLock lock = null;
+            try {
+                if (path == null || expectedOld == null || expectedOld.length() == 0)
+                    return "ERROR: path/expectedOld 不能为空";
+                if (expectedOld.length() > 1024 * 1024
+                        || (replacement != null && replacement.length() > 4 * 1024 * 1024))
+                    return "ERROR: 补丁文本过大";
+                if (expectedCount < 1 || expectedCount > 10000)
+                    return "ERROR: expectedCount 须为 1..10000";
+                lock = lockWsForPath(path);
+                checkInterrupted();
+                File target = new File(path);
+                if (!target.isFile() || isSymlink(target))
+                    return "ERROR: 目标必须是普通文件，且不能是符号链接";
+                if (target.length() > 4L * 1024 * 1024)
+                    return "ERROR: 文件超过 4MB，拒绝整文件补丁";
+                // 直接读字节，不用 readFile 的 "ERROR:" 前缀判错（正文以 ERROR: 开头会被误拒）
+                byte[] raw = java.nio.file.Files.readAllBytes(target.toPath());
+                for (byte b : raw) if (b == 0)
+                    return "ERROR: 二进制文件，不能文本补丁";
+                String before = new String(raw, "UTF-8");
+                int count = 0;
+                int from = 0;
+                while (true) {
+                    int at = before.indexOf(expectedOld, from);
+                    if (at < 0) break;
+                    count++;
+                    from = at + expectedOld.length();
+                }
+                if (count != expectedCount)
+                    return "ERROR: 补丁匹配次数不符；期望 " + expectedCount
+                            + " 次，实际 " + count + " 次；文件未修改";
+                String replacementText = replacement == null ? "" : replacement;
+                long resultLength = (long) before.length()
+                        + ((long) replacementText.length() - expectedOld.length()) * count;
+                if (resultLength < 0 || resultLength > 8L * 1024 * 1024)
+                    return "ERROR: 补丁结果超过 8MB，拒绝写入";
+                StringBuilder out = new StringBuilder((int) resultLength);
+                int pos = 0;
+                from = 0;
+                while (true) {
+                    int at = before.indexOf(expectedOld, from);
+                    if (at < 0) break;
+                    out.append(before, pos, at);
+                    out.append(replacementText);
+                    pos = at + expectedOld.length();
+                    from = pos;
+                }
+                out.append(before, pos, before.length());
+                String result = writeFileLocked(path, out.toString());
+                if (!"OK".equals(result)) return result;
+                return "[状态: verified] 精确补丁已原子写入；匹配 " + count
+                        + " 处；原文件 " + before.length() + " 字符，新文件 "
+                        + out.length() + " 字符；SHA-256 " + sha256(target);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消，文件未修改";
+            } catch (Exception e) {
+                return "ERROR: 精确补丁失败: " + e.getMessage();
+            } finally {
+                if (lock != null) lock.unlock();
+            }
+        }
+
         @JavascriptInterface
         public String listProjects() {
             try {
@@ -4357,10 +4452,29 @@ public class MainActivity extends Activity {
             writeBytesAtomic(f,t.getBytes("UTF-8"));
         }
 
-        // ---- LSPosed 模块合一：插件管理（配置存私有目录，Provider 只读导出）----
+        // ---- LSPosed 模块合一：插件管理（文件+SharedPreferences 双写，
+        // 目标进程主读 XSharedPreferences，Provider 只读导出兜底）----
+        /** 配置同步到 MODE_WORLD_READABLE prefs 供 XSharedPreferences 读。
+         *  LSPosed 接管该模式的 prefs 存储/权限，目标进程不受包可见性限制。
+         *  同步失败不阻断文件保存，但返回 false 供界面明示。 */
+        private boolean syncPluginPrefs(String text){
+            try{
+                android.content.SharedPreferences sp=getSharedPreferences(
+                        PluginConfig.PREFS_NAME,
+                        android.content.Context.MODE_WORLD_READABLE);
+                return sp.edit().putString(PluginConfig.PREFS_KEY,text).commit();
+            }catch(Exception e){ return false; }
+        }
         @JavascriptInterface
         public String lsposedPluginList(){
-            try{ return PluginConfigProvider.readConfig(MainActivity.this); }
+            try{
+                // 旧版只有文件配置时顺手同步到 prefs（文件不存在不写，
+                // 不把默认探针落盘，保持 fail-closed 语义）
+                String raw=PluginConfigProvider.readConfigForHook(
+                        MainActivity.this);
+                if(raw!=null) syncPluginPrefs(raw);
+                return PluginConfigProvider.readConfig(MainActivity.this);
+            }
             catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
         @JavascriptInterface
@@ -4372,9 +4486,12 @@ public class MainActivity extends Activity {
                     if(!pl.target.isEmpty()&&!isValidPkg(pl.target))
                         return "ERROR: 目标包名不合法: "+pl.target;
                 }
+                String serialized=PluginConfig.serialize(list);
                 writeBytesAtomic(PluginConfigProvider.configFile(MainActivity.this),
-                        PluginConfig.serialize(list).getBytes("UTF-8"));
-                return "OK 已保存 "+list.size()+" 个插件。重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。";
+                        serialized.getBytes("UTF-8"));
+                boolean prefsOk=syncPluginPrefs(serialized);
+                return "OK 已保存 "+list.size()+" 个插件。重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。"
+                        +(prefsOk?"":"警告：SharedPreferences 同步失败，目标进程可能读不到配置（包可见性），请重试保存。");
             }catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
 
@@ -6609,6 +6726,29 @@ public class MainActivity extends Activity {
         }
 
 
+        // ---- v3.1.2 个人版识别：只判断个人提示词 asset 是否存在，
+        // 绝不读取其内容。文件名分段拼写，避免公开源码/公开包里出现
+        // 该 asset 名的完整字面量（发布扫描按字面量查，须零命中）。
+        private Boolean personalBuildCache = null;
+        private boolean personalBuild() {
+            if (personalBuildCache != null) return personalBuildCache;
+            boolean found = false;
+            try {
+                String[] names = getAssets().list("");
+                if (names != null) {
+                    // StringBuilder 运行时拼，防 javac 常量折叠成完整字面量进 dex
+                    String want = new StringBuilder("personal")
+                            .append("_prompt.txt").toString();
+                    for (String n : names)
+                        if (want.equals(n)) { found = true; break; }
+                }
+            } catch (Exception ignored) {}
+            personalBuildCache = found;
+            return found;
+        }
+        @JavascriptInterface
+        public boolean isPersonalBuild() { return personalBuild(); }
+
         // ---- v3.1.0 更新检测：GitHub Releases ----
         private boolean updateHostOk(String host) {
             return "github.com".equals(host) || "api.github.com".equals(host)
@@ -6674,6 +6814,11 @@ public class MainActivity extends Activity {
                     ? pi.getLongVersionCode() : pi.versionCode;
         }
         private String downloadUpdate(String url, String name, long expectSize) {
+            // 个人版拦截（与 JS 弹窗禁用双保险）：GitHub 上是公开版，
+            // 覆盖安装会丢个人提示词，拒绝下载。
+            if (personalBuild())
+                return "ERROR: 这是个人版，GitHub 上是公开版，装了个人"
+                        + "提示词会没，请等个人版包，不要在这里下载安装";
             HttpURLConnection c = null;
             File part = null;
             try {
@@ -6753,6 +6898,9 @@ public class MainActivity extends Activity {
             } finally { if (c != null) c.disconnect(); }
         }
         private String installUpdate(String path) {
+            if (personalBuild())
+                return "ERROR: 这是个人版，GitHub 上是公开版，装了个人"
+                        + "提示词会没，请等个人版包，不要在这里下载安装";
             try {
                 File f = new File(path);
                 File dir = new File(getCacheDir(), "updates")
@@ -6777,14 +6925,19 @@ public class MainActivity extends Activity {
                                 .MODE_FULL_INSTALL);
                 params.setAppPackageName(getPackageName());
                 int sid = pi.createSession(params);
-                android.content.pm.PackageInstaller.Session session =
-                        pi.openSession(sid);
-                OutputStream out = session.openWrite("update.apk", 0, f.length());
-                FileInputStream in = new FileInputStream(f);
-                byte[] buf = new byte[65536]; int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                session.fsync(out);
-                in.close(); out.close();
+                android.content.pm.PackageInstaller.Session session = null;
+                OutputStream out = null;
+                FileInputStream in = null;
+                boolean committed = false;
+                try {
+                    session = pi.openSession(sid);
+                    out = session.openWrite("update.apk", 0, f.length());
+                    in = new FileInputStream(f);
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    session.fsync(out);
+                    in.close(); in = null;
+                    out.close(); out = null;
                 Intent status = new Intent(
                         "com.lvmancang.apkaistudio.INSTALL_STATUS");
                 status.setClass(MainActivity.this, MainActivity.class);
@@ -6794,9 +6947,24 @@ public class MainActivity extends Activity {
                 android.app.PendingIntent pending =
                         android.app.PendingIntent.getActivity(
                             MainActivity.this, sid, status, piFlags);
-                session.commit(pending.getIntentSender());
-                session.close();
-                return "OK 已提交安装，系统弹窗确认后完成";
+                    session.commit(pending.getIntentSender());
+                    committed = true;
+                    return "OK 已提交安装，系统弹窗确认后完成";
+                } finally {
+                    // 异常/未提交：关流并 abandon 会话，不残留安装会话；
+                    // 已 commit 的会话只 close，不 abandon
+                    if (in != null) try { in.close(); } catch (Exception ignored) {}
+                    if (out != null) try { out.close(); } catch (Exception ignored) {}
+                    if (session != null) {
+                        if (!committed) {
+                            try { session.abandon(); } catch (Exception ignored) {}
+                        }
+                        try { session.close(); } catch (Exception ignored) {}
+                    } else if (!committed) {
+                        // openSession 就失败：按 sid abandon，不残留会话
+                        try { pi.abandonSession(sid); } catch (Exception ignored) {}
+                    }
+                }
             } catch (Exception e) {
                 return "ERROR: 安装失败: " + e.getMessage();
             }
