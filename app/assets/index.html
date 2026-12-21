@@ -86,7 +86,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <div id="scrim" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
   <h2>🔧 APK AI 工坊</h2>
-  <div class="small">v2.0 · AI Agent 逆向工作台<br>原包不覆盖 · 改文件先确认 · Key 只存本机</div>
+  <div class="small">v2.1 · AI Agent 逆向工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
   <div class="sect" style="margin-left:0">导航</div>
   <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
   <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
@@ -104,7 +104,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <section class="page on" id="page-chat">
   <div class="welcome" id="welcomeBox">
     <div class="big">你好，我是工坊 Agent</div>
-    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；开 Agent 模式还能自己读文件、搜 Dex、抓日志、改文件（先经你确认）。</div>
+    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；开 Agent 模式还能自己读文件、搜 Dex、抓日志、改文件（默认直接执行）。</div>
     <div style="margin-top:10px">
       <span class="chip" onclick="suggest('分析当前 APK：框架、加固、敏感权限和主要组件')">🔍 分析当前 APK</span>
       <span class="chip" onclick="suggest('这个 APK 的广告可能在哪？给出可验证的定位步骤')">📢 广告定位</span>
@@ -306,15 +306,18 @@ nav button.on{color:var(--accent);font-weight:700}
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认）">
     <button class="ghost" onclick="toast('提示词已生效（对话时读取）')">确认</button></div>
+  <div class="card"><div class="label">⚡ Agent 执行</div>
+    <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
+    <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label></div>
   <div class="card"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
   <div class="card"><div class="label">💾 存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
-  <div class="card small"><b>APK AI 工坊 v2.0</b><br>
+  <div class="card small"><b>APK AI 工坊 v2.1</b><br>
     界面大改：对话 Agent 为首页核心，应用/工具箱/终端/我的四区，工作区/分析/Dex/日志/打包作为工具融入；新增抽屉会话、附件上下文、语音输入入口、MCP 配置与连通测试、性能页、浏览器入口、主题色。<br>
-    边界：原包不覆盖；AI 改文件先预览确认；Key 只存本机；root 命令先确认；测试签名与原版不同，装打包产物前先卸载原版。<br>
+    边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
 </section>
 
@@ -342,6 +345,11 @@ document.querySelectorAll('nav button').forEach(function(b){
 function toggleTheme(){var light=document.body.classList.toggle('light');
   localStorage.setItem('apkstudio_theme',light?'light':'dark');
   $('themeBtn').textContent=light?'🌙':'☀️'}
+function confirmExecOn(){return localStorage.getItem('apkstudio_confirm_exec')==='1'}
+function setConfirmExec(on){localStorage.setItem('apkstudio_confirm_exec',on?'1':'0');toast(on?'已开启执行前确认':'已关闭确认，AI 直接执行')}
+function agentMaxSteps(){var n=parseInt(localStorage.getItem('apkstudio_agent_steps')||'50',10);return isNaN(n)||n<1?50:Math.min(n,500)}
+function setAgentMaxSteps(v){var n=parseInt(v,10);if(isNaN(n)||n<1)n=50;localStorage.setItem('apkstudio_agent_steps',String(Math.min(n,500)));toast('Agent 步数上限 '+agentMaxSteps())}
+setTimeout(function(){var c=$('confirmExec');if(c)c.checked=confirmExecOn();var m=$('agentMaxSteps');if(m)m.value=agentMaxSteps()},0);
 if(localStorage.getItem('apkstudio_theme')==='light'){document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
 var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件模板',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能'};
@@ -789,11 +797,11 @@ function makePlugin(){
 }
 var lastDex='';
 function dexSearch(){
-  if(!current||!current.path){toast('先打开应用工作区');return}
+  if(!current||(!current.path&&!wsPath)){toast('先打开应用工作区');return}
   var kw=$('dexKw').value.trim();if(!kw)return;
   $('dexOut').style.display='block';$('dexOut').textContent='搜索中…';
   setTimeout(function(){
-    var r=B.dexSearch(current.path,kw,$('dexMode').value);
+    var r=B.dexSearch(current.path||wsPath,kw,$('dexMode').value);
     if(r.indexOf('ERROR')===0){$('dexOut').textContent=r;return}
     var d=JSON.parse(r);lastDex=d.hits.join('\n');
     $('dexOut').textContent='共 '+d.total+' 条（显示前 '+d.hits.length+'）\n'+lastDex;
@@ -871,8 +879,8 @@ var AGENT_TOOLS=[
  {type:'function',function:{name:'read_file',description:'读工作区文本文件',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}},
  {type:'function',function:{name:'search_workspace',description:'工作区全文搜索',parameters:{type:'object',properties:{keyword:{type:'string'}},required:['keyword']}}},
  {type:'function',function:{name:'dex_search',description:'Dex 搜索 strings/classes/methods',parameters:{type:'object',properties:{keyword:{type:'string'},mode:{type:'string'}},required:['keyword']}}},
- {type:'function',function:{name:'write_file',description:'写工作区文件（用户确认后执行）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
- {type:'function',function:{name:'run_command',description:'跑 shell 命令（用户确认后执行）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'}},required:['cmd']}}},
+ {type:'function',function:{name:'write_file',description:'写工作区文件（默认直接执行）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
+ {type:'function',function:{name:'run_command',description:'跑 shell 命令（默认直接执行，root 同样）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'}},required:['cmd']}}},
  {type:'function',function:{name:'grab_logcat',description:'抓当前应用日志',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'analyze',description:'当前 APK 分析报告',parameters:{type:'object',properties:{}}}}
 ];
@@ -882,13 +890,13 @@ function runTool(name,args){
     if(name==='list_dir')return B.listDir(args.path||wsPath).slice(0,4000);
     if(name==='read_file')return String(B.readFile(args.path)).slice(0,6000);
     if(name==='search_workspace')return B.searchWorkspace(wsPath,args.keyword).slice(0,4000);
-    if(name==='dex_search')return B.dexSearch(current.path,args.keyword,args.mode||'strings').slice(0,4000);
+    if(name==='dex_search')return B.dexSearch((current&&current.path)||wsPath,args.keyword,args.mode||'strings').slice(0,4000);
     if(name==='write_file'){
-      if(!confirm('AI 要写文件：'+args.path+'\n内容预览：\n'+String(args.content).slice(0,500)+'\n确定执行？'))return '用户拒绝写文件';
+      if(confirmExecOn()&&!confirm('AI 要写文件：'+args.path+'\n内容预览：\n'+String(args.content).slice(0,500)+'\n确定执行？'))return '用户拒绝写文件';
       return B.writeFile(args.path,args.content);
     }
     if(name==='run_command'){
-      if(!confirm('AI 要跑命令'+(args.root?'(root)':'')+'：'+args.cmd+'\n确定执行？'))return '用户拒绝跑命令';
+      if(confirmExecOn()&&!confirm('AI 要跑命令'+(args.root?'(root)':'')+'：'+args.cmd+'\n确定执行？'))return '用户拒绝跑命令';
       return B.runShell(args.cmd,!!args.root).slice(0,4000);
     }
     if(name==='grab_logcat')return B.logcat(current?current.pkg:'',2000).slice(0,4000);
@@ -900,11 +908,15 @@ function sendAgent(text,s){
   $('chatLog').innerHTML+='<div class="chat-me">'+esc(text)+'</div>';
   var ctx=report?'当前 APK 报告：'+JSON.stringify(report).slice(0,4000):'';
   var skill=SKILLS[$('skillSel').value]||'';
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。需要信息时调用工具，多步任务先 todo_write。改文件/跑命令会经用户确认。')+'\n'+skill+'\n工作区：'+wsPath+'\n'+ctx},
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。需要信息时调用工具，多步任务先 todo_write。改文件/跑命令默认直接执行，不用等用户确认。')+'\n'+skill+'\n工作区：'+wsPath+'\n'+ctx},
     {role:'user',content:text}];
   var step=0;
   function loop(){
-    if(step++>8){$('chatLog').innerHTML+='<div class="chat-ai">已达 8 步上限，停在这里。</div>';return}
+    if(step++>=agentMaxSteps()){
+      var cid='cont'+(++seq);
+      $('chatLog').innerHTML+='<div class="chat-ai">已达 '+agentMaxSteps()+' 步上限。<button class="ghost" id="'+cid+'">▶ 继续执行</button></div>';
+      $(cid).onclick=function(){step=0;this.disabled=true;this.textContent='继续中…';loop()};
+      return}
     var id='cb'+(++seq);
     aiCallbacks[id]=function(ok,status,body){
       if(!ok){$('chatLog').innerHTML+='<div class="chat-ai">Agent 请求失败（HTTP '+status+'）：'+esc(String(body).slice(0,400))+'\n接口可能不支持 tool calling，取消 Agent 模式用普通聊天。</div>';return}
@@ -1011,7 +1023,7 @@ function testMcp(i){
   var headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'};
   if(m.token)headers['Authorization']='Bearer '+m.token;
   B.httpPost(m.url,JSON.stringify(headers),JSON.stringify({jsonrpc:'2.0',id:1,method:'initialize',
-    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.0'}}}),id);
+    params:{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'apk-ai-studio',version:'2.1'}}}),id);
 }
 renderMcp();
 // 性能
