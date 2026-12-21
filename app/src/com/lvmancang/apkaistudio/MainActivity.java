@@ -768,16 +768,35 @@ public class MainActivity extends Activity {
                 if(keyword==null||keyword.trim().isEmpty()) return "ERROR: 填关键词";
                 String kw=keyword.trim().toLowerCase();
                 JSONArray hits=new JSONArray(); int total=0;
-                ZipFile zip=new ZipFile(apkPath);
-                Enumeration<? extends ZipEntry> en=zip.entries();
-                while(en.hasMoreElements()&&hits.length()<300){
-                    ZipEntry e=en.nextElement();
-                    if(!e.getName().endsWith(".dex")) continue;
-                    InputStream in=zip.getInputStream(e);
-                    java.io.ByteArrayOutputStream bos=new java.io.ByteArrayOutputStream();
-                    byte[] buf=new byte[65536]; int n;
-                    while((n=in.read(buf))>0)bos.write(buf,0,n);
-                    in.close(); byte[] d=bos.toByteArray();
+                // apkPath 可为 APK 文件 / .dex 文件 / 工作区目录（扫目录下 *.dex）
+                java.util.List<Object[]> dexList=new java.util.ArrayList<>();
+                File src=new File(apkPath==null?"":apkPath);
+                if(src.isDirectory()){
+                    File[] fs=src.listFiles();
+                    if(fs!=null)for(File f:fs)if(f.getName().toLowerCase().endsWith(".dex"))
+                        dexList.add(new Object[]{f.getName(),java.nio.file.Files.readAllBytes(f.toPath())});
+                    if(dexList.isEmpty())return "ERROR: 工作区目录下没有 .dex 文件："+apkPath;
+                }else if(src.isFile()&&src.getName().toLowerCase().endsWith(".dex")){
+                    dexList.add(new Object[]{src.getName(),java.nio.file.Files.readAllBytes(src.toPath())});
+                }else if(src.isFile()){
+                    ZipFile zip=new ZipFile(src);
+                    Enumeration<? extends ZipEntry> en=zip.entries();
+                    while(en.hasMoreElements()){
+                        ZipEntry e=en.nextElement();
+                        if(!e.getName().endsWith(".dex")) continue;
+                        InputStream in=zip.getInputStream(e);
+                        java.io.ByteArrayOutputStream bos=new java.io.ByteArrayOutputStream();
+                        byte[] buf=new byte[65536]; int n;
+                        while((n=in.read(buf))>0)bos.write(buf,0,n);
+                        in.close();
+                        dexList.add(new Object[]{e.getName(),bos.toByteArray()});
+                    }
+                    zip.close();
+                    if(dexList.isEmpty())return "ERROR: APK 内没有 .dex："+apkPath;
+                }else return "ERROR: 路径不存在："+apkPath;
+                for(Object[] dexItem:dexList){
+                    if(hits.length()>=300)break;
+                    String dexName=(String)dexItem[0]; byte[] d=(byte[])dexItem[1];
                     if(d.length<0x70) continue;
                     int sN=u32(d,0x38),sO=u32(d,0x3c);
                     int[] offs=new int[sN];
@@ -786,7 +805,7 @@ public class MainActivity extends Activity {
                         int tN=u32(d,0x40),tO=u32(d,0x44);
                         for(int i=0;i<tN&&hits.length()<300;i++){
                             String c=dexStr(d,offs,u32(d,tO+i*4));
-                            if(c.toLowerCase().contains(kw)){total++;hits.put(e.getName()+"  "+c);}
+                            if(c.toLowerCase().contains(kw)){total++;hits.put(dexName+"  "+c);}
                         }
                     }else if("methods".equals(mode)){
                         int tN=u32(d,0x40),tO=u32(d,0x44);
@@ -797,19 +816,18 @@ public class MainActivity extends Activity {
                             String name=dexStr(d,offs,nameIdx);
                             String clsName=(cls<tN)?dexStr(d,offs,u32(d,tO+cls*4)):"";
                             if(name.toLowerCase().contains(kw)||clsName.toLowerCase().contains(kw)){
-                                total++;hits.put(e.getName()+"  "+clsName+" -> "+name);
+                                total++;hits.put(dexName+"  "+clsName+" -> "+name);
                             }
                         }
                     }else{
                         for(int i=0;i<sN&&hits.length()<300;i++){
                             String str=dexStr(d,offs,i);
                             if(str.length()>1&&str.toLowerCase().contains(kw)){
-                                total++;hits.put(e.getName()+"  "+(str.length()>200?str.substring(0,200):str));
+                                total++;hits.put(dexName+"  "+(str.length()>200?str.substring(0,200):str));
                             }
                         }
                     }
                 }
-                zip.close();
                 JSONObject o=new JSONObject();o.put("total",total);o.put("hits",hits);
                 return o.toString();
             }catch(Exception e){return "ERROR: "+e.getMessage();}
