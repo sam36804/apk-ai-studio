@@ -9,7 +9,7 @@ concurrency:
 jobs:
   apk:
     # 工具链钉版：ubuntu-24.04 / temurin JDK 17 / Node 20 /
-    # build-tools 34.0.0 / android-34（build.sh 内再逐项校验版本）
+    # build-tools 35.0.0 / android-34（build.sh 内再逐项校验版本）
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -26,8 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
-          test -x "$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;35.0.0"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
           test -f "$ANDROID_HOME/platforms/android-34/android.jar"
       - name: Build APK
         env:
@@ -43,7 +43,7 @@ jobs:
           RELEASE_ALIAS: ${{ secrets.RELEASE_ALIAS }}
         run: |
           set -euo pipefail
-          export BT="$ANDROID_HOME/build-tools/34.0.0"
+          export BT="$ANDROID_HOME/build-tools/35.0.0"
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
           bash build.sh
       - name: Run tests
