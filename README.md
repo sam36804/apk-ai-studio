@@ -4,6 +4,10 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## 功能（v2.7.1：v2.7 复核小修）
+- 修快照阶段停止双 Agent、取消等 Java 确认、loadMore 双击写坏、特殊文件名回滚、splits 报告/.merged 假成功、图标删文件写坏 arsc、logcat 重连断流、多 dex 预检门控、证书指纹/arsc 总数接线、整串匹配明示、link 偏移、桥层类型校验、openProject 重新分析、用户删文件不恢复、packVersion 校验、上下文压缩 tool_calls；顺手 dex 标识符 force 入口（合法性仍校验）、versionCodeMajor 桥、hex 翻页/Agent hex、http 超时设置。
+- 限制：arsc/dex 仅等长替换；split 不合并 arsc/dex 且 Manifest split 属性未清时报 PARTIAL；图标 vector/anydpi-only 如实报未换。
+
 ## 功能（v2.7：修假成功与丢数据（复核报告 P0/P1/P2））
 - Agent 工具全部后台线程执行，界面可滚动/切换；Agent 可停止（取消 HTTP 与工具进程），单工具超时可调、超时回传已输出部分。
 - Manifest 结构化编辑：versionName 任意长度、versionCode、应用名、权限增删、组件 exported；resources.arsc 字符串浏览/搜索/等长替换；Dex 字符串等长替换并修复 checksum/SHA-1；图标替换各密度。

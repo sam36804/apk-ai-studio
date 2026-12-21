@@ -1,3 +1,7 @@
+## v2.7.1
+- 按 v2.7 复核「还差什么」清单： 一行级全修 + 必须修全修，v2.8 项顺手做 dex 标识符 force 入口/versionCodeMajor 桥/hex 翻页与 Agent hex/http 超时设置；dex 方法补丁、arsc 任意长度、split 完整合并仍排 v2.8。
+- 验证见交付报告；真机未验证（exported 排序识别、su 杀树、MCP 实连、logcat -T、BKS/JKS、图标桌面）。
+
 ## v2.7
 - 修假成功与丢数据，不加新功能（dex 方法补丁/arsc 任意长度排 v2.8）：编辑器部分加载/预览禁保存、dex 替换排序与标识符预检多 dex 原子、Dex 搜索切 DexTools 逐 dex、快照 shell 捕获/active 清除/meta 完整性、Agent 停止并发竞态与进程组杀树、MCP session headers、launch 存活判定、Manifest 引用不写坏；P1/P2 大部分修复（权限口径、启动器 label、属性排序、快照特殊文件名、打包不覆盖残产物、split 冲突报告、上下文压缩、会话防串、图标/logcat 等）。
 - 验证：模块桌面测试 149 项、JS 语法/id、打包签名同证书；真机未验证。
