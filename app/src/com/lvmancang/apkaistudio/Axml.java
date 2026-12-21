@@ -44,6 +44,9 @@ public class Axml {
     private static final int RES_EXPORTED = 0x01010010;
     private static final int RES_VERSION_CODE = 0x0101021b;
     private static final int RES_VERSION_NAME = 0x0101021c;
+    private static final int RES_MAX_SDK = 0x01010271;
+    private static final int RES_TARGET_ACTIVITY = 0x01010202;
+    private static final int RES_VERSION_CODE_MAJOR = 0x01010576;
 
     private static final int NO_INDEX = -1;
 
@@ -53,6 +56,11 @@ public class Axml {
         public String type;
         /** 未声明 android:exported 时为 null。 */
         public Boolean exported;
+        /** 组件自己的 android:label（原样；引用时形如 "@7f0a0001"），未声明为 null。 */
+        public String label;
+        public boolean labelIsRef;
+        /** activity-alias 的 android:targetActivity，其余组件为 null。 */
+        public String targetActivity;
 
         public Comp() {
         }
@@ -70,9 +78,13 @@ public class Axml {
 
     public static class Info {
         public String pkg;
+        /** versionNameIsRef 为 true 时形如 "@7f0a0001"；未声明时为 null。 */
         public String versionName;
+        public boolean versionNameIsRef;
         /** 未声明时为 -1。 */
         public int versionCode = -1;
+        /** android:versionCodeMajor，未声明时为 -1。有效 versionCode = major<<32 | versionCode。 */
+        public int versionCodeMajor = -1;
         /** labelIsRef 为 true 时 label 形如 "@7f0a0001"；未声明时为 null。 */
         public String label;
         public boolean labelIsRef;
@@ -86,16 +98,36 @@ public class Axml {
         public String entryActivity;
     }
 
-    /** 编辑参数，字段为 null 表示不改。 */
+    /** 编辑参数，字段为 null 表示不改。参数严格校验：空 versionName/label、versionCode&lt;=0、
+     *  versionCodeMajor&lt;0、非法权限名、exported 键空/值空都抛 IllegalArgumentException，不静默跳过。 */
     public static class Edit {
         public String versionName;
         public Integer versionCode;
+        /** 设置 android:versionCodeMajor（&gt;=0）；null 表示保留原值不动。 */
+        public Integer versionCodeMajor;
         /** 任意长度；原 label 为资源引用时改成字符串类型。 */
         public String label;
         public List<String> addPerms;
         public List<String> removePerms;
-        /** 组件名（原样写法或全限定名均可）-> exported 值。找不到组件抛 IllegalArgumentException。 */
+        /** 组件 -> exported 值。键可为原样写法（.Main）、全限定名、简单类名（Main），
+         *  或带类型前缀（activity:.Main / service:com.x.S）消歧。找不到或同名多组件
+         *  未带类型时抛 IllegalArgumentException，不会一并改掉同名不同类型的组件。 */
         public Map<String, Boolean> exported;
+    }
+
+    /** editWithReport 的结果：新字节 + 警告（如权限已存在未重复添加、versionCodeMajor 保留）。 */
+    public static class EditResult {
+        public byte[] data;
+        public List<String> warnings = new ArrayList<String>();
+    }
+
+    /** 校验 versionCode 取值（桥层传 long 时先过这里）：必须 1..Integer.MAX_VALUE。 */
+    public static int checkVersionCode(long v) {
+        if (v <= 0) throw new IllegalArgumentException("versionCode 必须 > 0，收到 " + v);
+        if (v > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("versionCode 超出 int 范围: " + v);
+        }
+        return (int) v;
     }
 
     // ------------------------------------------------------------------ 解析
@@ -119,7 +151,17 @@ public class Axml {
                     info.pkg = doc.attrString(c, "package", false);
                     Integer vc = doc.attrInt(c, "versionCode");
                     if (vc != null) info.versionCode = vc.intValue();
-                    info.versionName = doc.attrString(c, "versionName", true);
+                    Integer vcm = doc.attrInt(c, "versionCodeMajor");
+                    if (vcm != null) info.versionCodeMajor = vcm.intValue();
+                    int vni = doc.findAttr(c, "versionName", true);
+                    if (vni >= 0) {
+                        if (doc.attrDataType(c, vni) == TYPE_REFERENCE) {
+                            info.versionNameIsRef = true;
+                            info.versionName = "@" + hex8(doc.attrData(c, vni));
+                        } else {
+                            info.versionName = doc.attrStringValue(c, vni);
+                        }
+                    }
                 } else if (isPermissionElem(elem)) {
                     String p = doc.attrString(c, "name", true);
                     if (p != null && !info.permissions.contains(p)) info.permissions.add(p);
@@ -146,6 +188,16 @@ public class Axml {
                     comp.type = elem;
                     comp.name = doc.attrString(c, "name", true);
                     comp.exported = doc.attrBool(c, "exported");
+                    int li = doc.findAttr(c, "label", true);
+                    if (li >= 0) {
+                        if (doc.attrDataType(c, li) == TYPE_REFERENCE) {
+                            comp.labelIsRef = true;
+                            comp.label = "@" + hex8(doc.attrData(c, li));
+                        } else {
+                            comp.label = doc.attrStringValue(c, li);
+                        }
+                    }
+                    comp.targetActivity = doc.attrString(c, "targetActivity", true);
                     if (comp.name != null) info.components.add(comp);
                     f.comp = comp;
                 } else if ("intent-filter".equals(elem)) {
@@ -215,24 +267,64 @@ public class Axml {
     // ------------------------------------------------------------------ 编辑
 
     /**
-     * 返回编辑后的新字节数组（不改入参）。versionName/label 任意长度；
-     * addPerms 中已存在的权限跳过，removePerms 中不存在的忽略；
-     * exported 组件已有属性改值、没有则新增属性。
+     * 返回编辑后的新字节数组（不改入参）。versionName/label 任意长度（超 UTF-8 池
+     * 上限自动转 UTF-16 池）；改 label 时启动器 activity/activity-alias 自带的 label
+     * 一并改（没自带 label 的靠继承 application，不新增）；addPerms 中已存在（含
+     * uses-permission-sdk-23/-m 变体、含 maxSdkVersion 的声明）不重复添加；
+     * removePerms 删除三种 uses-permission 变体；exported 已有属性改值、没有则新增。
+     * 需要"已存在/未找到"等提示时用 editWithReport 看 warnings。
      */
     public static byte[] edit(byte[] data, Edit edit) {
+        return editWithReport(data, edit).data;
+    }
+
+    /** 同 edit，额外返回 warnings（权限已存在未重复加、删除目标不存在、versionCodeMajor 保留等）。 */
+    public static EditResult editWithReport(byte[] data, Edit edit) {
         if (edit == null) throw new IllegalArgumentException("edit is null");
+        // 参数严格校验（桥层类型错误不要在这里被静默吞掉）
+        if (edit.versionName != null && edit.versionName.trim().isEmpty()) {
+            throw new IllegalArgumentException("versionName 不能为空");
+        }
+        if (edit.label != null && edit.label.trim().isEmpty()) {
+            throw new IllegalArgumentException("label 不能为空");
+        }
+        if (edit.versionCode != null) checkVersionCode(edit.versionCode.longValue());
+        if (edit.versionCodeMajor != null && edit.versionCodeMajor.intValue() < 0) {
+            throw new IllegalArgumentException("versionCodeMajor 不能为负: "
+                    + edit.versionCodeMajor);
+        }
+        List<String> addPerms = cleanPermList(edit.addPerms, "addPerms");
+        List<String> removePerms = cleanPermList(edit.removePerms, "removePerms");
+        if (edit.exported != null) {
+            for (Map.Entry<String, Boolean> e : edit.exported.entrySet()) {
+                if (e.getKey() == null || e.getKey().trim().isEmpty()) {
+                    throw new IllegalArgumentException("exported 组件名不能为空");
+                }
+                if (e.getValue() == null) {
+                    throw new IllegalArgumentException("exported 值不能为空: " + e.getKey());
+                }
+            }
+        }
         Doc doc = Doc.parse(data);
         Editor ed = new Editor(doc);
         Info info = parse(data);
+        boolean mayAddAndroidAttr = edit.versionName != null || edit.versionCode != null
+                || edit.versionCodeMajor != null || edit.label != null
+                || !addPerms.isEmpty()
+                || (edit.exported != null && !edit.exported.isEmpty());
+        if (mayAddAndroidAttr) ed.ensureAndroidNamespaceChunk();
 
-        if (edit.removePerms != null) {
-            for (String p : edit.removePerms) {
-                if (p != null) ed.removePermission(p);
+        for (String perm : removePerms) {
+            if (!ed.removePermission(perm)) {
+                ed.warnings.add("权限不存在，未删除: " + perm);
             }
         }
-        if (edit.addPerms != null) {
-            for (String p : edit.addPerms) {
-                if (p != null && p.length() > 0) ed.addPermission(p);
+        for (String perm : addPerms) {
+            String existing = ed.permissionDeclaration(perm);
+            if (existing != null) {
+                ed.warnings.add("权限已存在，未重复添加: " + perm + "（" + existing + "）");
+            } else {
+                ed.addPermission(perm);
             }
         }
         if (edit.versionName != null) {
@@ -244,25 +336,82 @@ public class Axml {
             int ci = ed.findElement("manifest");
             if (ci < 0) throw new IllegalArgumentException("no <manifest> element");
             ed.setIntAttr(ci, "versionCode", RES_VERSION_CODE, edit.versionCode.intValue());
+            if (edit.versionCodeMajor == null && info.versionCodeMajor > 0) {
+                ed.warnings.add("原有 versionCodeMajor=" + info.versionCodeMajor
+                        + " 已保留，有效 versionCode = major<<32 | versionCode");
+            }
+        }
+        if (edit.versionCodeMajor != null) {
+            int ci = ed.findElement("manifest");
+            if (ci < 0) throw new IllegalArgumentException("no <manifest> element");
+            ed.setIntAttr(ci, "versionCodeMajor", RES_VERSION_CODE_MAJOR,
+                    edit.versionCodeMajor.intValue());
         }
         if (edit.label != null) {
             int ci = ed.findElement("application");
             if (ci < 0) throw new IllegalArgumentException("no <application> element for label");
             ed.setStringAttr(ci, "label", RES_LABEL, edit.label);
-        }
-        if (edit.exported != null) {
-            for (Map.Entry<String, Boolean> e : edit.exported.entrySet()) {
-                if (e.getKey() == null || e.getValue() == null) continue;
-                List<Integer> targets = ed.findComponents(e.getKey(), info.pkg);
-                if (targets.isEmpty()) {
-                    throw new IllegalArgumentException("component not found: " + e.getKey());
-                }
-                for (int ci : targets) {
-                    ed.setBoolAttr(ci, "exported", RES_EXPORTED, e.getValue().booleanValue());
+            // 启动器组件自带 label 时一并改，否则桌面显示的还是旧名
+            for (int li : ed.findLauncherComponents()) {
+                if (ed.findAttrIn(ed.chunks.get(li), "label") >= 0) {
+                    ed.setStringAttr(li, "label", RES_LABEL, edit.label);
+                    ed.warnings.add("启动器组件 label 一并改为新应用名: "
+                            + ed.attrStringOf(ed.chunks.get(li), "name"));
                 }
             }
         }
-        return ed.build();
+        if (edit.exported != null) {
+            for (Map.Entry<String, Boolean> e : edit.exported.entrySet()) {
+                String key = e.getKey().trim();
+                List<Integer> targets = ed.findComponents(key, info.pkg);
+                if (targets.isEmpty()) {
+                    throw new IllegalArgumentException("component not found: " + key);
+                }
+                if (targets.size() > 1) {
+                    StringBuilder sb = new StringBuilder("component ambiguous: ")
+                            .append(key).append(" 匹配多个组件，请带类型前缀（如 activity:")
+                            .append(key).append("）:");
+                    for (int ci : targets) {
+                        sb.append(' ').append(ed.elemName(ed.chunks.get(ci))).append(':')
+                                .append(ed.attrStringOf(ed.chunks.get(ci), "name"));
+                    }
+                    throw new IllegalArgumentException(sb.toString());
+                }
+                ed.setBoolAttr(targets.get(0), "exported", RES_EXPORTED,
+                        e.getValue().booleanValue());
+            }
+        }
+        EditResult r = new EditResult();
+        r.data = ed.build();
+        r.warnings = ed.warnings;
+        return r;
+    }
+
+    /** 权限名 trim + 校验：只允许字母/数字/._-，空或含空白/非法字符抛异常。 */
+    private static List<String> cleanPermList(List<String> in, String field) {
+        List<String> out = new ArrayList<String>();
+        if (in == null) return out;
+        for (String p : in) {
+            if (p == null || p.trim().isEmpty()) {
+                throw new IllegalArgumentException(field + " 含空权限名");
+            }
+            String t = p.trim();
+            for (int i = 0; i < t.length(); i++) {
+                char c = t.charAt(i);
+                if (!(Character.isLetterOrDigit(c) || c == '.' || c == '_' || c == '-')) {
+                    throw new IllegalArgumentException(field + " 权限名非法: " + p);
+                }
+            }
+            if (!out.contains(t)) out.add(t);
+        }
+        return out;
+    }
+
+    /** 某权限是否已声明（三种 uses-permission 变体都算）。 */
+    public static boolean hasPermission(byte[] data, String perm) {
+        if (perm == null) throw new IllegalArgumentException("perm is null");
+        Editor ed = new Editor(Doc.parse(data));
+        return ed.permissionDeclaration(perm.trim()) != null;
     }
 
     private static class Editor {
@@ -273,6 +422,7 @@ public class Axml {
         List<Integer> resmap; // null 表示原文件无 resource map
         boolean resmapDirty;
         int androidNsIdx = NO_INDEX;
+        final List<String> warnings = new ArrayList<String>();
 
         Editor(Doc doc) {
             this.doc = doc;
@@ -304,26 +454,150 @@ public class Axml {
             return androidNsIdx;
         }
 
+        /** 强制追加一条字符串（允许与已有重复），不更新 stringIndex。 */
+        int appendString(String s) {
+            int idx = strings.size();
+            strings.add(s);
+            return idx;
+        }
+
         /**
-         * 取得带 resource id 的属性名字符串索引：map 里已有该 id 且字符串吻合则复用该索引；
-         * 否则用（或追加）名字字符串，并把 map 扩展/修正到该索引处写入 id。
+         * 取得带 resource id 的属性名字符串索引：map 里已有该 id 且字符串吻合则复用；
+         * 否则用（或追加）名字字符串并在该索引处写入 id。
+         * 不覆盖已有自定义 id：名字字符串已被占用为别的 id 时追加一条同名新串单独挂 id，
+         * 原条目原样保留。原文件无 resource map 时新建 map 只写需要的这一条，
+         * 其余填 0，不把无关同名字符串"激活"成 android 属性。
          */
         int ensureAttrName(String name, int resId) {
             if (resmap == null) {
                 resmap = new ArrayList<Integer>();
-                for (int i = 0; i < strings.size(); i++) resmap.add(knownAttrId(strings.get(i)));
+                for (int i = 0; i < strings.size(); i++) resmap.add(0);
                 resmapDirty = true;
             }
             for (int i = 0; i < resmap.size() && i < strings.size(); i++) {
                 if (resmap.get(i).intValue() == resId && name.equals(strings.get(i))) return i;
             }
-            int idx = intern(name);
+            Integer existing = stringIndex.get(name);
+            int idx;
+            if (existing != null) {
+                idx = existing.intValue();
+                int curId = idx < resmap.size() ? resmap.get(idx).intValue() : 0;
+                if (curId != 0 && curId != resId) {
+                    idx = appendString(name); // 不覆盖自定义 id，另起一条
+                }
+            } else {
+                idx = intern(name);
+            }
             while (resmap.size() <= idx) resmap.add(0);
             if (resmap.get(idx).intValue() != resId) {
                 resmap.set(idx, resId);
                 resmapDirty = true;
             }
             return idx;
+        }
+
+        /**
+         * 原文件没有 android 命名空间 chunk 时补上（start 放在第一个元素前、
+         * end 放在 </manifest> 后），否则新增的 android: 属性系统侧无法识别。
+         * 已有指向 android URI 的 namespace chunk 则不动。
+         */
+        void ensureAndroidNamespaceChunk() {
+            for (Chunk c : chunks) {
+                if (c.type == CHUNK_START_NAMESPACE && c.bytes.length >= 24) {
+                    int uri = (int) u32(c.bytes, 20);
+                    if (uri >= 0 && uri < strings.size() && ANDROID_NS.equals(strings.get(uri))) {
+                        androidNsIdx = uri;
+                        return;
+                    }
+                }
+            }
+            int prefixIdx = intern("android");
+            int uriIdx = androidNs();
+            byte[] start = namespaceChunk(CHUNK_START_NAMESPACE, prefixIdx, uriIdx);
+            byte[] end = namespaceChunk(CHUNK_END_NAMESPACE, prefixIdx, uriIdx);
+            int firstElem = -1;
+            int manifestEnd = -1;
+            for (int i = 0; i < chunks.size(); i++) {
+                Chunk c = chunks.get(i);
+                if (c.type == CHUNK_START_ELEMENT && firstElem < 0) firstElem = i;
+                if (c.type == CHUNK_END_ELEMENT && "manifest".equals(elemName(c))) {
+                    manifestEnd = i;
+                }
+            }
+            if (firstElem < 0) return; // 没有元素，无处挂命名空间，后续操作会报缺元素
+            chunks.add(firstElem, new Chunk(CHUNK_START_NAMESPACE, start));
+            if (manifestEnd >= firstElem) manifestEnd++;
+            if (manifestEnd >= 0) {
+                chunks.add(manifestEnd + 1, new Chunk(CHUNK_END_NAMESPACE, end));
+            } else {
+                // 无 </manifest>（畸形）：end 放在最后一个 end-namespace 之前或末尾
+                int at = chunks.size();
+                for (int i = chunks.size() - 1; i >= 0; i--) {
+                    if (chunks.get(i).type == CHUNK_END_NAMESPACE) at = i;
+                    else break;
+                }
+                chunks.add(at, new Chunk(CHUNK_END_NAMESPACE, end));
+            }
+            warnings.add("原清单缺 android 命名空间声明，已补 namespace chunk");
+        }
+
+        private byte[] namespaceChunk(int type, int prefixIdx, int uriIdx) {
+            byte[] b = new byte[24];
+            put16(b, 0, type);
+            put16(b, 2, 16);
+            put32(b, 4, b.length);
+            put32(b, 8, 0);         // lineNumber
+            put32(b, 12, NO_INDEX); // comment
+            put32(b, 16, prefixIdx);
+            put32(b, 20, uriIdx);
+            return b;
+        }
+
+        /** 启动器组件（activity/activity-alias 含 MAIN+LAUNCHER intent-filter）的 chunk 下标。 */
+        List<Integer> findLauncherComponents() {
+            List<Integer> out = new ArrayList<Integer>();
+            // 栈帧：[elemName, ownerChunkIdx, isFilter, hasMain, hasLauncher]
+            List<Object[]> stack = new ArrayList<Object[]>();
+            for (int i = 0; i < chunks.size(); i++) {
+                Chunk c = chunks.get(i);
+                if (c.type == CHUNK_START_ELEMENT) {
+                    String elem = elemName(c);
+                    int owner = -1;
+                    for (int k = stack.size() - 1; k >= 0; k--) {
+                        if ((Integer) stack.get(k)[1] >= 0) { owner = (Integer) stack.get(k)[1]; break; }
+                    }
+                    boolean isComp = ("activity".equals(elem) || "activity-alias".equals(elem));
+                    Object[] f = new Object[]{elem, isComp ? i : owner,
+                            "intent-filter".equals(elem), Boolean.FALSE, Boolean.FALSE};
+                    if ("action".equals(elem) || "category".equals(elem)) {
+                        String n = attrStringOf(c, "name");
+                        for (int k = stack.size() - 1; k >= 0; k--) {
+                            if ((Boolean) stack.get(k)[2]) {
+                                if ("android.intent.action.MAIN".equals(n)) stack.get(k)[3] = Boolean.TRUE;
+                                if ("android.intent.category.LAUNCHER".equals(n)) stack.get(k)[4] = Boolean.TRUE;
+                                break;
+                            }
+                        }
+                    }
+                    stack.add(f);
+                } else if (c.type == CHUNK_END_ELEMENT) {
+                    String elem = elemName(c);
+                    for (int k = stack.size() - 1; k >= 0; k--) {
+                        if (elem != null && elem.equals(stack.get(k)[0])) {
+                            while (stack.size() > k) {
+                                Object[] f = stack.remove(stack.size() - 1);
+                                if ((Boolean) f[2] && (Boolean) f[3] && (Boolean) f[4]
+                                        && (Integer) f[1] >= 0
+                                        && !out.contains((Integer) f[1])) {
+                                    out.add((Integer) f[1]);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return out;
         }
 
         String elemName(Chunk c) {
@@ -339,19 +613,45 @@ public class Axml {
             return -1;
         }
 
+        /**
+         * 按类型+名字找组件。key 可带类型前缀 "activity:.Main"；
+         * 名字可为原样（.Main）、全限定（com.x.Main）或简单类名（Main）。
+         */
         List<Integer> findComponents(String key, String pkg) {
+            String type = null;
+            String name = key;
+            int colon = key.indexOf(':');
+            if (colon > 0 && isComponentElem(key.substring(0, colon))) {
+                type = key.substring(0, colon);
+                name = key.substring(colon + 1);
+            }
             List<Integer> out = new ArrayList<Integer>();
             for (int i = 0; i < chunks.size(); i++) {
                 Chunk c = chunks.get(i);
                 if (c.type != CHUNK_START_ELEMENT || !isComponentElem(elemName(c))) continue;
+                if (type != null && !type.equals(elemName(c))) continue;
                 String n = attrStringOf(c, "name");
                 if (n == null) continue;
-                if (n.equals(key) || resolveName(n, pkg).equals(key)
-                        || n.equals(resolveName(key, pkg))) {
-                    out.add(i);
-                }
+                if (nameMatches(n, name, pkg)) out.add(i);
             }
             return out;
+        }
+
+        private boolean nameMatches(String compName, String key, String pkg) {
+            if (compName.equals(key)) return true;
+            if (resolveName(compName, pkg).equals(resolveName(key, pkg))) return true;
+            // 简单类名：key 无点时与组件简单名比较（.Main / com.x.Main 的 Main）
+            if (key.indexOf('.') < 0) {
+                String simple = compName;
+                int dot = simple.lastIndexOf('.');
+                if (dot >= 0) simple = simple.substring(dot + 1);
+                if (simple.equals(key)) return true;
+            }
+            return false;
+        }
+
+        int findAttrIn(Chunk c, String attrName) {
+            return findAttr(c, attrName, strings);
         }
 
         String attrStringOf(Chunk c, String attrName) {
@@ -378,7 +678,7 @@ public class Axml {
                 c.bytes[off + 15] = (byte) TYPE_STRING; // dataType
                 put32(c.bytes, off + 16, vIdx);         // data
             } else {
-                c.bytes = addAttr(c.bytes, androidNs(), ensureAttrName(attrName, resId),
+                c.bytes = addAttrSorted(c, resId, androidNs(), ensureAttrName(attrName, resId),
                         vIdx, TYPE_STRING, vIdx);
             }
         }
@@ -394,7 +694,7 @@ public class Axml {
                 c.bytes[off + 15] = (byte) TYPE_INT_DEC;
                 put32(c.bytes, off + 16, value);
             } else {
-                c.bytes = addAttr(c.bytes, androidNs(), ensureAttrName(attrName, resId),
+                c.bytes = addAttrSorted(c, resId, androidNs(), ensureAttrName(attrName, resId),
                         NO_INDEX, TYPE_INT_DEC, value);
             }
         }
@@ -411,46 +711,76 @@ public class Axml {
                 c.bytes[off + 15] = (byte) TYPE_INT_BOOLEAN;
                 put32(c.bytes, off + 16, data);
             } else {
-                c.bytes = addAttr(c.bytes, androidNs(), ensureAttrName(attrName, resId),
+                c.bytes = addAttrSorted(c, resId, androidNs(), ensureAttrName(attrName, resId),
                         NO_INDEX, TYPE_INT_BOOLEAN, data);
             }
         }
 
-        boolean hasPermission(String perm) {
+        /** 已声明该权限时返回声明描述（如 "uses-permission-sdk-23 maxSdkVersion=28"），否则 null。 */
+        String permissionDeclaration(String perm) {
             for (Chunk c : chunks) {
-                if (c.type == CHUNK_START_ELEMENT && "uses-permission".equals(elemName(c))
-                        && perm.equals(attrStringOf(c, "name"))) return true;
+                if (c.type == CHUNK_START_ELEMENT && isPermissionElem(elemName(c))
+                        && perm.equals(attrStringOf(c, "name"))) {
+                    StringBuilder sb = new StringBuilder(elemName(c));
+                    int ai = findAttr(c, "maxSdkVersion", strings);
+                    if (ai >= 0) {
+                        int off = attrOff(c, ai);
+                        sb.append(" maxSdkVersion=").append((int) u32(c.bytes, off + 16));
+                    }
+                    return sb.toString();
+                }
             }
-            return false;
+            return null;
         }
 
-        void removePermission(String perm) {
+        /**
+         * 删除三种 uses-permission 变体的全部声明，返回是否删到。
+         * 元素未闭合（找不到匹配 end element）时只删 start chunk 本身，
+         * 绝不删到文件尾把后面的 application 等一起吞掉。
+         */
+        boolean removePermission(String perm) {
+            boolean removed = false;
             int i = 0;
             while (i < chunks.size()) {
                 Chunk c = chunks.get(i);
-                if (c.type == CHUNK_START_ELEMENT && "uses-permission".equals(elemName(c))
+                if (c.type == CHUNK_START_ELEMENT && isPermissionElem(elemName(c))
                         && perm.equals(attrStringOf(c, "name"))) {
-                    int depth = 0;
-                    int end = i;
-                    for (int j = i; j < chunks.size(); j++) {
-                        int t = chunks.get(j).type;
-                        if (t == CHUNK_START_ELEMENT) depth++;
-                        else if (t == CHUNK_END_ELEMENT) {
-                            depth--;
-                            if (depth == 0) { end = j; break; }
-                        }
-                        end = j;
+                    int end = matchingEnd(i);
+                    if (end < 0) {
+                        chunks.remove(i); // 未闭合：只删这一条
+                    } else {
+                        for (int j = end; j >= i; j--) chunks.remove(j);
                     }
-                    for (int j = end; j >= i; j--) chunks.remove(j);
-                    // 不删池中字符串，索引不漂移
+                    removed = true;
+                    // 不删池中字符串，索引不漂移；i 不前进，继续查下一条
                 } else {
                     i++;
                 }
             }
+            return removed;
+        }
+
+        /** start element 的匹配 end 下标；未闭合（先遇到祖先的 end 或到尾）返回 -1。 */
+        private int matchingEnd(int startIdx) {
+            String startElem = elemName(chunks.get(startIdx));
+            int depth = 0;
+            for (int j = startIdx; j < chunks.size(); j++) {
+                Chunk c = chunks.get(j);
+                if (c.type == CHUNK_START_ELEMENT) {
+                    depth++;
+                } else if (c.type == CHUNK_END_ELEMENT) {
+                    if (depth == 1) {
+                        // 这一层 end 必须是同名元素，否则 start 未闭合（这是祖先的 end）
+                        return startElem != null && startElem.equals(elemName(c)) ? j : -1;
+                    }
+                    depth--;
+                }
+            }
+            return -1;
         }
 
         void addPermission(String perm) {
-            if (hasPermission(perm)) return;
+            if (permissionDeclaration(perm) != null) return;
             int elemIdx = intern("uses-permission");
             int permIdx = intern(perm);
             int nameIdx = ensureAttrName("name", RES_NAME);
@@ -500,10 +830,50 @@ public class Axml {
             chunks.add(insertAt, new Chunk(CHUNK_START_ELEMENT, start));
         }
 
+        /**
+         * 按 resource id 排序插入新属性（aapt 产物即此序：id 升序、无 id 属性在最后），
+         * 并修正 idIndex/classIndex/styleIndex（1-based，插入点在其之前时 +1）。
+         */
+        byte[] addAttrSorted(Chunk c, int resId, int ns, int nameIdx, int raw,
+                             int dataType, int data) {
+            int count = u16(c.bytes, 28);
+            int insertIndex = count;
+            for (int i = 0; i < count; i++) {
+                int rid = attrResId(c, i);
+                if (rid == 0 || rid > resId) { insertIndex = i; break; }
+            }
+            return addAttr(c.bytes, insertIndex, ns, nameIdx, raw, dataType, data);
+        }
+
+        /** 已有属性的 resource id：优先 resmap，无 resmap/为 0 时按已知 android 属性名推断。 */
+        private int attrResId(Chunk c, int attrIndex) {
+            int off = attrOff(c, attrIndex);
+            int nameIdx = (int) u32(c.bytes, off + 4);
+            if (resmap != null && nameIdx >= 0 && nameIdx < resmap.size()) {
+                int rid = resmap.get(nameIdx).intValue();
+                if (rid != 0) return rid;
+            }
+            if (nameIdx >= 0 && nameIdx < strings.size()) {
+                int nsIdx = (int) u32(c.bytes, off);
+                boolean android = nsIdx == NO_INDEX
+                        || (nsIdx >= 0 && nsIdx < strings.size()
+                                && ANDROID_NS.equals(strings.get(nsIdx)));
+                if (android) return knownAttrId(strings.get(nameIdx));
+            }
+            return 0;
+        }
+
         byte[] build() {
-            // string pool 重建（索引不变、新串在末尾）
+            // string pool 重建（索引不变、新串在末尾）；下标动态定位，防插入 chunk 后漂移
             byte[] poolBytes = doc.pool.build(strings);
-            chunks.get(doc.poolChunkIdx).bytes = poolBytes;
+            int poolIdx = -1;
+            int resmapIdx = -1;
+            for (int i = 0; i < chunks.size(); i++) {
+                if (poolIdx < 0 && chunks.get(i).type == CHUNK_STRING_POOL) poolIdx = i;
+                if (resmapIdx < 0 && chunks.get(i).type == CHUNK_RESOURCE_MAP) resmapIdx = i;
+            }
+            if (poolIdx < 0) throw new IllegalArgumentException("no string pool chunk");
+            chunks.get(poolIdx).bytes = poolBytes;
             // resource map：未动则原样保留
             if (resmapDirty) {
                 byte[] rm = new byte[8 + resmap.size() * 4];
@@ -511,10 +881,10 @@ public class Axml {
                 put16(rm, 2, 8);
                 put32(rm, 4, rm.length);
                 for (int i = 0; i < resmap.size(); i++) put32(rm, 8 + i * 4, resmap.get(i));
-                if (doc.resmapChunkIdx >= 0) {
-                    chunks.get(doc.resmapChunkIdx).bytes = rm;
+                if (resmapIdx >= 0) {
+                    chunks.get(resmapIdx).bytes = rm;
                 } else {
-                    chunks.add(doc.poolChunkIdx + 1, new Chunk(CHUNK_RESOURCE_MAP, rm));
+                    chunks.add(poolIdx + 1, new Chunk(CHUNK_RESOURCE_MAP, rm));
                 }
             }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -534,18 +904,42 @@ public class Axml {
         }
     }
 
-    /** 在 start element chunk 末尾追加一个属性，返回新 chunk 字节。 */
-    private static byte[] addAttr(byte[] chunk, int ns, int name, int raw, int dataType, int data) {
+    /**
+     * 在 start element chunk 的 insertIndex 处插入一个属性，返回新 chunk 字节。
+     * 严格校验 attributeStart/attributeSize/属性区边界，畸形直接抛异常不硬写；
+     * 插入点在 id/class/style 属性之前时同步修正其 1-based 索引。
+     */
+    private static byte[] addAttr(byte[] chunk, int insertIndex, int ns, int name,
+                                  int raw, int dataType, int data) {
+        if (chunk.length < 36) throw new IllegalArgumentException("start element chunk too short");
         int attrStart = u16(chunk, 24);
         int attrSize = u16(chunk, 26);
         int attrCount = u16(chunk, 28);
+        if (attrStart < 20) {
+            throw new IllegalArgumentException("bad attributeStart " + attrStart
+                    + " (must be >= 20, attrExt size)");
+        }
+        if (16 + attrStart > chunk.length) {
+            throw new IllegalArgumentException("attributeStart out of bounds: " + attrStart);
+        }
+        if (attrCount > 0 && attrSize < 20) {
+            throw new IllegalArgumentException("bad attributeSize " + attrSize);
+        }
         if (attrSize < 20) attrSize = 20;
         if (attrCount >= 0xffff) throw new IllegalArgumentException("too many attributes");
-        int insertPos = 16 + attrStart + attrCount * attrSize;
-        if (insertPos > chunk.length) throw new IllegalArgumentException("attribute area out of bounds");
+        if (16L + attrStart + (long) attrCount * attrSize > chunk.length) {
+            throw new IllegalArgumentException("attribute area out of bounds");
+        }
+        if (insertIndex < 0 || insertIndex > attrCount) {
+            throw new IllegalArgumentException("attribute insert index out of bounds: "
+                    + insertIndex);
+        }
+        int insertPos = 16 + attrStart + insertIndex * attrSize;
         byte[] out = new byte[chunk.length + attrSize];
         System.arraycopy(chunk, 0, out, 0, insertPos);
         System.arraycopy(chunk, insertPos, out, insertPos + attrSize, chunk.length - insertPos);
+        // 新属性槽先清零（attrSize>20 的尾部也不能留旧数据）
+        for (int i = insertPos; i < insertPos + attrSize; i++) out[i] = 0;
         put32(out, insertPos, ns);
         put32(out, insertPos + 4, name);
         put32(out, insertPos + 8, raw);
@@ -555,6 +949,11 @@ public class Axml {
         put32(out, insertPos + 16, data);
         put16(out, 26, attrSize);
         put16(out, 28, attrCount + 1);
+        // idIndex/classIndex/styleIndex（偏移 30/32/34，1-based，0=无）
+        for (int f = 30; f <= 34; f += 2) {
+            int idx = u16(out, f);
+            if (idx > 0 && insertIndex < idx) put16(out, f, idx + 1);
+        }
         put32(out, 4, out.length);
         return out;
     }
@@ -565,7 +964,11 @@ public class Axml {
         return 16 + attrStart + attrIndex * attrSize;
     }
 
-    /** 按属性名查找，优先 android 命名空间，其次任意命名空间。返回属性序号或 -1。 */
+    /**
+     * 按属性名查找 android 属性：只认 android 命名空间，或无命名空间（ns=-1，
+     * 部分工具产出的清单靠 resource map id 识别）；其它命名空间（app:/tools: 等）
+     * 同名属性不回退命中，避免把自定义属性当 android 属性改掉。返回序号或 -1。
+     */
     private static int findAttr(Chunk c, String attrName, List<String> strings) {
         int count = u16(c.bytes, 28);
         int fallback = -1;
@@ -579,7 +982,7 @@ public class Axml {
             if (nsIdx >= 0 && nsIdx < strings.size() && ANDROID_NS.equals(strings.get(nsIdx))) {
                 return i;
             }
-            if (fallback < 0) fallback = i;
+            if (nsIdx == NO_INDEX && fallback < 0) fallback = i;
         }
         return fallback;
     }
@@ -607,6 +1010,9 @@ public class Axml {
         if ("versionName".equals(name)) return 0x0101021c;
         if ("targetSdkVersion".equals(name)) return 0x01010270;
         if ("allowBackup".equals(name)) return 0x01010280;
+        if ("maxSdkVersion".equals(name)) return RES_MAX_SDK;
+        if ("targetActivity".equals(name)) return RES_TARGET_ACTIVITY;
+        if ("versionCodeMajor".equals(name)) return RES_VERSION_CODE_MAJOR;
         return 0;
     }
 
@@ -695,6 +1101,9 @@ public class Axml {
                     int attrStart = u16(c.bytes, 24);
                     int attrSize = u16(c.bytes, 26);
                     int attrCount = u16(c.bytes, 28);
+                    if (attrStart < 20 || 16 + attrStart > c.bytes.length) {
+                        throw new IllegalArgumentException("bad attributeStart " + attrStart);
+                    }
                     if (attrCount > 0 && (attrSize < 20
                             || 16L + attrStart + (long) attrCount * attrSize > c.bytes.length)) {
                         throw new IllegalArgumentException("attribute area out of bounds");
@@ -716,17 +1125,15 @@ public class Axml {
 
         int findAttr(Chunk c, String attrName, boolean androidNs) {
             if (!androidNs) {
-                // 无命名空间属性（如 package）：优先 ns=-1
+                // 无命名空间属性（如 package）：只认 ns=-1，不回退任意命名空间
                 int count = u16(c.bytes, 28);
-                int fallback = -1;
                 for (int i = 0; i < count; i++) {
                     int off = attrOff(c, i);
                     String n = poolStr((int) u32(c.bytes, off + 4));
                     if (!attrName.equals(n)) continue;
                     if ((int) u32(c.bytes, off) == NO_INDEX) return i;
-                    if (fallback < 0) fallback = i;
                 }
-                return fallback;
+                return -1;
             }
             return Axml.findAttr(c, attrName, pool.strings);
         }
@@ -843,11 +1250,22 @@ public class Axml {
             int count = newStrings.size();
             int headerSize = 28;
             int stringsStart = headerSize + (count + styleCount) * 4;
+            // UTF-8 池长度前缀上限 32767（字符数与字节数都算）：任一字符串超限时
+            // 整池转 UTF-16 重建（索引顺序不变、styles 按索引引用不受影响），不截断不报错。
+            boolean useUtf8 = utf8;
+            if (useUtf8) {
+                for (String str : newStrings) {
+                    if (str.length() > 0x7fff || encodeUtf8Cesu(str).length > 0x7fff) {
+                        useUtf8 = false;
+                        break;
+                    }
+                }
+            }
             byte[][] encoded = new byte[count][];
             int[] offsets = new int[count];
             int pos = 0;
             for (int i = 0; i < count; i++) {
-                encoded[i] = encode(newStrings.get(i), utf8);
+                encoded[i] = encode(newStrings.get(i), useUtf8);
                 offsets[i] = pos;
                 pos += encoded[i].length;
             }
@@ -866,7 +1284,7 @@ public class Axml {
             put32(out, 12, styleCount);
             int newFlags = flags;
             if (count != strings.size()) newFlags &= ~1; // 追加字符串后不再保证排序
-            if (utf8) newFlags |= 0x100; else newFlags &= ~0x100;
+            if (useUtf8) newFlags |= 0x100; else newFlags &= ~0x100;
             put32(out, 16, newFlags);
             put32(out, 20, stringsStart);
             put32(out, 24, stylesStart);
@@ -925,7 +1343,9 @@ public class Axml {
         static byte[] encode(String s, boolean utf8) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             if (utf8) {
-                byte[] bytes = encodeUtf8(s);
+                // 池内 UTF-8 是 CESU-8：代理对逐个三字节（与 aapt2 产物一致），
+                // 写标准四字节形式 Android 侧解码会出错。
+                byte[] bytes = encodeUtf8Cesu(s);
                 writeLen8(out, s.length());
                 writeLen8(out, bytes.length);
                 out.write(bytes, 0, bytes.length);
@@ -1037,6 +1457,25 @@ public class Axml {
             } else {
                 out.write(0xf0 | (cp >> 18));
                 out.write(0x80 | ((cp >> 12) & 0x3f));
+                out.write(0x80 | ((cp >> 6) & 0x3f));
+                out.write(0x80 | (cp & 0x3f));
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** CESU-8 编码：每个 UTF-16 code unit 独立编码（代理对 = 3+3 字节），池内 UTF-8 用此形式。 */
+    static byte[] encodeUtf8Cesu(String s) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        for (int i = 0; i < s.length(); i++) {
+            int cp = s.charAt(i);
+            if (cp < 0x80) {
+                out.write(cp);
+            } else if (cp < 0x800) {
+                out.write(0xc0 | (cp >> 6));
+                out.write(0x80 | (cp & 0x3f));
+            } else {
+                out.write(0xe0 | (cp >> 12));
                 out.write(0x80 | ((cp >> 6) & 0x3f));
                 out.write(0x80 | (cp & 0x3f));
             }

@@ -10,7 +10,10 @@ import java.io.FileOutputStream;
 import java.io.FilterOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.IOException;
 import java.security.KeyStore;
+import java.security.KeyStoreException;
+import java.security.UnrecoverableKeyException;
 import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
@@ -20,8 +23,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.zip.Adler32;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
@@ -42,6 +47,13 @@ public class Packer {
             return "ERROR: AndroidManifest.xml 不存在，未做任何修改";
         if (newName == null || newName.trim().isEmpty())
             return "ERROR: 新版本号为空，未做任何修改";
+        for (int i = 0; i < newName.length(); i++) {
+            char c = newName.charAt(i);
+            if (c < 0x20 || c == 0x7f)
+                return "ERROR: 新版本号含控制字符，未做任何修改";
+        }
+        if (newCode < 0)
+            return "ERROR: versionCode 不能为负（" + newCode + "），未做任何修改";
         byte[] data = readAll(manifest);
         Axml.Edit edit = new Axml.Edit();
         edit.versionName = newName;
@@ -55,6 +67,19 @@ public class Packer {
         }
         if (out == null || out.length == 0)
             return "ERROR: 修改版本号失败（Axml 返回空），未做任何修改";
+        // 写回前复核编辑结果真的生效，不报假成功
+        try {
+            Axml.Info after = Axml.parse(out);
+            if (!newName.equals(after.versionName))
+                return "ERROR: 修改版本号后复核不符（versionName="
+                        + after.versionName + "），未做任何修改";
+            if (newCode > 0 && after.versionCode != newCode)
+                return "ERROR: 修改版本号后复核不符（versionCode="
+                        + after.versionCode + "），未做任何修改";
+        } catch (Exception e) {
+            return "ERROR: 修改版本号后复核解析失败（" + e.getMessage()
+                    + "），未做任何修改";
+        }
         writeBack(manifest, out);
         return "OK";
     }
@@ -100,12 +125,14 @@ public class Packer {
                     + e.getMessage();
         }
         File[] top = ws.listFiles();
+        if (top == null)
+            return "ERROR: 阶段=工作区 无法列出工作区文件（权限或 IO 错误）: " + ws;
         List<File> dexes = new ArrayList<File>();
-        if (top != null) {
-            for (File f : top) {
-                if (f.isFile() && f.getName().toLowerCase(Locale.US)
-                        .endsWith(".dex")) dexes.add(f);
-            }
+        for (File f : top) {
+            if (!f.isFile()) continue;
+            String badDex = badDexName(f.getName());
+            if (badDex != null) return "ERROR: 阶段=dex " + badDex;
+            if (f.getName().toLowerCase(Locale.US).endsWith(".dex")) dexes.add(f);
         }
         if (dexes.isEmpty())
             return "ERROR: 阶段=dex 工作区没有 dex 文件";
@@ -157,6 +184,12 @@ public class Packer {
                     || !isDigit(header[6])) {
                 return "magic 不对，不是 dex 文件";
             }
+            String ver = new String(new byte[]{header[4], header[5], header[6]},
+                    "US-ASCII");
+            if (!("035".equals(ver) || "037".equals(ver) || "038".equals(ver)
+                    || "039".equals(ver) || "040".equals(ver) || "041".equals(ver))) {
+                return "未知 dex 版本 " + ver + "，拒绝打包（避免按旧格式误处理）";
+            }
             long storedChecksum = u32le(header, 8);
             if (storedChecksum != adler.getValue())
                 return "checksum（Adler32）不匹配，dex 可能已损坏或被改坏";
@@ -181,14 +214,28 @@ public class Packer {
         return b >= '0' && b <= '9';
     }
 
+    /**
+     * 顶层 dex 文件名大小写校验：Android 只认小写 classes.dex / classes2.dex…，
+     * classes.DEX 这类打进包也不会被加载。命中返回错误说明（含改名建议），否则 null。
+     */
+    static String badDexName(String name) {
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.matches("classes[0-9]*\\.dex") && !lower.equals(name)) {
+            return "dex 文件名大小写不对: " + name + "，请改名为 " + lower
+                    + "（Android 只加载小写 classes*.dex）";
+        }
+        return null;
+    }
+
     private static long u32le(byte[] d, int off) {
         return (d[off] & 0xffL) | ((d[off + 1] & 0xffL) << 8)
                 | ((d[off + 2] & 0xffL) << 16) | ((d[off + 3] & 0xffL) << 24);
     }
 
     /**
-     * 在 dir 下取一个不覆盖已有文件的唯一文件：name 不存在直接用；
-     * 已存在则在扩展名前加时间戳后缀，仍冲突再加 -1/-2...。
+     * 在 dir 下取一个不覆盖已有文件的唯一文件，并<b>立即以空文件占位</b>
+     * （createNewFile 原子创建），并发调用不会拿到同一个名字。
+     * 调用方随后写入/签名覆盖这个空占位即可（sign 会先删空占位再输出）。
      * name 只取文件名部分（防路径穿越）。dir 不存在会自动建。
      */
     public static File uniqueFile(File dir, String name) {
@@ -200,8 +247,6 @@ public class Packer {
         if (slash >= 0) base = base.substring(slash + 1);
         if (base.isEmpty() || ".".equals(base) || "..".equals(base))
             base = "output";
-        File f = new File(dir, base);
-        if (!f.exists()) return f;
         String stem = base, ext = "";
         int dot = base.lastIndexOf('.');
         if (dot > 0) {
@@ -210,12 +255,38 @@ public class Packer {
         }
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
                 .format(new Date());
-        f = new File(dir, stem + "_" + stamp + ext);
-        int i = 1;
-        while (f.exists()) {
-            f = new File(dir, stem + "_" + stamp + "-" + (i++) + ext);
+        for (int i = 0; ; i++) {
+            String candidate;
+            if (i == 0) candidate = base;
+            else if (i == 1) candidate = stem + "_" + stamp + ext;
+            else candidate = stem + "_" + stamp + "-" + (i - 1) + "-"
+                    + (System.nanoTime() & 0xffff) + ext;
+            File f = new File(dir, candidate);
+            try {
+                if (f.createNewFile()) return f; // 原子占位
+            } catch (IOException e) {
+                throw new IllegalArgumentException("创建输出文件失败: " + f
+                        + " " + e.getMessage());
+            }
+            if (i > 1000) throw new IllegalArgumentException("无法生成唯一文件名: " + base);
         }
-        return f;
+    }
+
+    /**
+     * 唯一临时文件（已占位），如未签名包 .unsigned-xxxx.apk，避免并发打包互相覆盖。
+     * prefix/suffix 只取安全字符，suffix 如 ".apk"。
+     */
+    public static File uniqueTempFile(File dir, String prefix, String suffix) {
+        String p = prefix == null ? "tmp" : prefix.replaceAll("[^0-9A-Za-z._-]", "_");
+        String suf = suffix == null ? "" : suffix.replaceAll("[^0-9A-Za-z._-]", "_");
+        if (p.isEmpty()) p = "tmp";
+        return uniqueFile(dir, p + "-" + System.currentTimeMillis() + "-"
+                + (System.nanoTime() & 0xffffff) + suf);
+    }
+
+    /** 未签名包唯一路径（.unsigned-*.apk，已占位）。 */
+    public static File uniqueUnsignedFile(File dir) {
+        return uniqueTempFile(dir, ".unsigned", ".apk");
     }
 
     private static class CountingOutputStream extends FilterOutputStream {
@@ -229,26 +300,54 @@ public class Packer {
         }
     }
 
+    /** zipWorkspaceReport 结果：产物 + 条目数 + 被跳过的符号链接清单。 */
+    public static class ZipResult {
+        public File file;
+        public int entries;
+        /** 未打入包的符号链接（相对路径），不跟随以免成环/指到工作区外。 */
+        public List<String> skippedSymlinks = new ArrayList<String>();
+    }
+
+    /**
+     * 把工作区打成未签名 APK（zip）。遇到符号链接直接抛 IOException 说明路径
+     * （不跟随、不静默丢文件）；能接受跳过链接时用 zipWorkspaceReport 看清单。
+     */
     public static File zipWorkspace(File ws, File out) throws Exception {
+        return zipWorkspaceInternal(ws, out, true).file;
+    }
+
+    /** 同 zipWorkspace，但符号链接跳过并在结果中列出，不抛异常。 */
+    public static ZipResult zipWorkspaceReport(File ws, File out) throws Exception {
+        return zipWorkspaceInternal(ws, out, false);
+    }
+
+    private static ZipResult zipWorkspaceInternal(File ws, File out,
+                                                  boolean failOnSymlink) throws Exception {
+        if (ws == null || !ws.isDirectory())
+            throw new IOException("工作区不存在: " + ws);
+        if (out == null) throw new IOException("输出路径为空");
         File outParent = out.getAbsoluteFile().getParentFile();
         if (outParent != null && !outParent.isDirectory()) outParent.mkdirs();
+        ZipResult result = new ZipResult();
+        result.file = out;
         CountingOutputStream cos = new CountingOutputStream(
                 new FileOutputStream(out));
         ZipOutputStream zos = new ZipOutputStream(cos);
         try {
-            zipDir(ws, ws, zos, cos, out.getCanonicalFile());
+            zipDir(ws, ws, "", zos, cos, out.getCanonicalFile(),
+                    failOnSymlink, result, new HashSet<String>());
         } finally {
             zos.close();
         }
-        return out;
+        return result;
     }
 
     // STORED 条目数据对齐：用 extra 填充使数据起始偏移对齐
-    // .so 对齐 4096（页对齐可直接 mmap），resources.arsc 对齐 4
+    // .so/.SO 对齐 4096（页对齐可直接 mmap），resources.arsc 对齐 4
     private static void setAlignmentExtra(ZipEntry e, String rel,
                                           CountingOutputStream cos)
             throws Exception {
-        int align = rel.endsWith(".so") ? 4096 : 4;
+        int align = rel.toLowerCase(Locale.US).endsWith(".so") ? 4096 : 4;
         int nameLen = rel.getBytes("UTF-8").length;
         long headerStart = cos.count;
         // 本地头 30 字节 + 文件名 + extra；extra 至少 4 字节头
@@ -261,32 +360,75 @@ public class Packer {
         e.setExtra(extra);
     }
 
-    /** 顶层不打进 base 包的目录/文件（快照、split 分目录、原始哈希、产物等）。 */
+    /**
+     * 不打进 base 包的路径：
+     * 顶层：.opened、.orig_hashes、out/、.snapshots/、_splits/、.git/、report.md；
+     * 任意层级：.git 目录、*.tmp / *.tmp-* 临时文件、.DS_Store。
+     * （assets/report.md、assets/*.tmp 之外的正常资源不受影响——*.tmp 在 assets 里
+     * 也排除，临时文件不该进包。）
+     */
     private static boolean isExcludedFromZip(String rel) {
-        return rel.equals(".opened")
-                || rel.equals(".orig_hashes")
-                || rel.equals("out") || rel.startsWith("out/")
-                || rel.equals(".snapshots") || rel.startsWith(".snapshots/")
-                || rel.equals("_splits") || rel.startsWith("_splits/");
+        int slash = rel.indexOf('/');
+        String top = slash < 0 ? rel : rel.substring(0, slash);
+        if (top.equals(".opened") || top.equals(".orig_hashes")
+                || top.equals("out") || top.equals(".snapshots")
+                || top.equals("_splits") || top.equals(".git")) return true;
+        if (rel.equals("report.md")) return true;
+        String name = slash < 0 ? rel : rel.substring(rel.lastIndexOf('/') + 1);
+        if (name.equals(".git") || name.equals(".DS_Store")) return true;
+        String lower = name.toLowerCase(Locale.US);
+        if (lower.endsWith(".tmp") || lower.contains(".tmp-")) return true;
+        return false;
     }
 
-    private static void zipDir(File root, File dir, ZipOutputStream zos,
-                               CountingOutputStream cos, File outFile)
+    /** META-INF 顶层签名文件（重签名时必须去掉）；services/ 等合法文件保留。 */
+    private static boolean isSignatureFile(String rel) {
+        if (!rel.startsWith("META-INF/")) return false;
+        String name = rel.substring("META-INF/".length());
+        if (name.indexOf('/') >= 0) return false; // 子目录文件保留
+        String up = name.toUpperCase(Locale.US);
+        return up.equals("MANIFEST.MF") || up.endsWith(".SF")
+                || up.endsWith(".RSA") || up.endsWith(".DSA")
+                || up.endsWith(".EC") || up.startsWith("SIG-");
+    }
+
+    private static void zipDir(File root, File dir, String prefix,
+                               ZipOutputStream zos, CountingOutputStream cos,
+                               File outFile, boolean failOnSymlink,
+                               ZipResult result, Set<String> seenEntries)
             throws Exception {
         File[] files = dir.listFiles();
-        if (files == null) return;
+        if (files == null) {
+            throw new IOException("无法列出目录（权限或 IO 错误），打包中止: " + dir);
+        }
         java.util.Arrays.sort(files);
         for (File f : files) {
-            String rel = root.toURI().relativize(f.toURI()).getPath();
-            if (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+            String rel = prefix.isEmpty() ? f.getName() : prefix + "/" + f.getName();
             if (isExcludedFromZip(rel)) continue;
-            if (f.isDirectory()) { zipDir(root, f, zos, cos, outFile); continue; }
+            if (java.nio.file.Files.isSymbolicLink(f.toPath())) {
+                if (failOnSymlink) {
+                    throw new IOException("工作区含符号链接，未打包（不跟随以免成环"
+                            + "/指到工作区外）: " + rel
+                            + "；请换成真实文件或删除该链接");
+                }
+                result.skippedSymlinks.add(rel);
+                continue;
+            }
+            if (f.isDirectory()) {
+                zipDir(root, f, rel, zos, cos, outFile, failOnSymlink, result, seenEntries);
+                continue;
+            }
+            if (!f.isFile()) continue;
             if (f.getCanonicalFile().equals(outFile)) continue; // 产物自身不打进包
-            String up = rel.toUpperCase(Locale.US);
-            if (up.startsWith("META-INF/") && (up.endsWith(".SF")
-                    || up.endsWith(".RSA") || up.endsWith(".DSA")
-                    || up.endsWith(".EC") || up.endsWith("MANIFEST.MF"))) continue;
-            boolean stored = rel.endsWith(".so")
+            if (prefix.isEmpty()) {
+                String badDex = badDexName(f.getName());
+                if (badDex != null) throw new IOException(badDex);
+            }
+            if (isSignatureFile(rel)) continue;
+            if (!seenEntries.add(rel)) {
+                throw new IOException("zip 条目重名，打包中止: " + rel);
+            }
+            boolean stored = rel.toLowerCase(Locale.US).endsWith(".so")
                     || rel.equals("resources.arsc");
             ZipEntry e = new ZipEntry(rel);
             e.setTime(f.lastModified());
@@ -313,11 +455,40 @@ public class Packer {
             while ((n = in.read(buf)) > 0) zos.write(buf, 0, n);
             in.close();
             zos.closeEntry();
+            result.entries++;
         }
+    }
+
+    /** 签名结果：产物、实际使用的别名、签名证书 SHA-256 指纹与主题。 */
+    public static class SignResult {
+        public File output;
+        public String alias;
+        /** 冒号分隔大写十六进制，如 "AB:CD:..."。 */
+        public String certSha256;
+        public String certSubject;
+    }
+
+    /** 证书 SHA-256 指纹（冒号分隔大写十六进制）。 */
+    public static String certFingerprint(X509Certificate cert) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(cert.getEncoded());
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < digest.length; i++) {
+            if (i > 0) sb.append(':');
+            sb.append(Character.toUpperCase(Character.forDigit((digest[i] >> 4) & 0xf, 16)));
+            sb.append(Character.toUpperCase(Character.forDigit(digest[i] & 0xf, 16)));
+        }
+        return sb.toString();
     }
 
     /** 内置 debug 签名（行为与旧版一致）。 */
     public static void sign(Context ctx, File unsigned, File signed)
+            throws Exception {
+        signWithResult(ctx, unsigned, signed);
+    }
+
+    /** 内置 debug 签名，返回别名与证书指纹。 */
+    public static SignResult signWithResult(Context ctx, File unsigned, File signed)
             throws Exception {
         KeyStore ks = KeyStore.getInstance("PKCS12");
         InputStream in = ctx.getAssets().open("debug.p12");
@@ -327,18 +498,34 @@ public class Packer {
         X509Certificate cert = (X509Certificate) ks.getCertificate("debug");
         doSign(unsigned, signed, "debug", key,
                 Collections.singletonList(cert));
+        SignResult r = new SignResult();
+        r.output = signed;
+        r.alias = "debug";
+        r.certSha256 = certFingerprint(cert);
+        r.certSubject = cert.getSubjectX500Principal().getName();
+        return r;
     }
 
     /**
-     * 自定义 keystore 签名。支持 JKS / PKCS12：按扩展名优先
-     * （.jks->JKS，.p12/.pfx/.pkcs12->PKCS12），失败再试另一种；
-     * 无扩展名先试 PKCS12 再 JKS。alias 为空取第一个 key entry；
-     * keyPass 为空用 ksPass。
-     * 注意：部分 Android 系统 KeyStore 不提供 JKS 实现，此时会抛
-     * 明确异常（真机未验证，见交付说明）。
+     * 自定义 keystore 签名。支持 JKS / PKCS12 / BKS（provider 可用时）：
+     * 按扩展名优先（.jks->JKS，.bks->BKS，.p12/.pfx/.pkcs12->PKCS12），
+     * 格式不符再试其它类型；密码错误与格式不支持分开报错。
+     * alias 为空且 keystore 里只有一个 key entry 时自动用它；多个时抛异常
+     * 列出别名要求明确选择，不擅自挑第一个。keyPass 为空用 ksPass，
+     * key 密码错误单独报错。
+     * 注意：部分 Android 系统 KeyStore 不提供 JKS/BKS 实现，此时会抛
+     * 明确异常说明 provider 不可用（真机未验证，见交付说明）。
      */
     public static void signCustom(File unsigned, File signed, String ksPath,
                                   String ksPass, String alias, String keyPass)
+            throws Exception {
+        signCustomWithResult(unsigned, signed, ksPath, ksPass, alias, keyPass);
+    }
+
+    /** 同 signCustom，返回实际别名与证书指纹。 */
+    public static SignResult signCustomWithResult(File unsigned, File signed,
+                                                  String ksPath, String ksPass,
+                                                  String alias, String keyPass)
             throws Exception {
         if (ksPath == null || ksPath.trim().isEmpty())
             throw new IllegalArgumentException("keystore 路径为空");
@@ -352,16 +539,26 @@ public class Packer {
         String lower = ksFile.getName().toLowerCase(Locale.US);
         List<String> types = new ArrayList<String>();
         if (lower.endsWith(".jks")) {
-            types.add("JKS"); types.add("PKCS12");
+            types.add("JKS"); types.add("PKCS12"); types.add("BKS");
+        } else if (lower.endsWith(".bks")) {
+            types.add("BKS"); types.add("PKCS12"); types.add("JKS");
         } else {
-            // .p12/.pfx/.pkcs12 及其它：先 PKCS12 再 JKS
-            types.add("PKCS12"); types.add("JKS");
+            // .p12/.pfx/.pkcs12 及其它：先 PKCS12 再 JKS/BKS
+            types.add("PKCS12"); types.add("JKS"); types.add("BKS");
         }
         KeyStore ks = null;
-        Exception lastErr = null;
+        String usedType = null;
+        List<String> failures = new ArrayList<String>();
+        boolean passwordSuspect = false;
         for (String type : types) {
+            KeyStore candidate;
             try {
-                KeyStore candidate = KeyStore.getInstance(type);
+                candidate = KeyStore.getInstance(type);
+            } catch (KeyStoreException e) {
+                failures.add(type + " provider 不可用");
+                continue;
+            }
+            try {
                 FileInputStream in = new FileInputStream(ksFile);
                 try {
                     candidate.load(in, storePass);
@@ -369,30 +566,54 @@ public class Packer {
                     in.close();
                 }
                 ks = candidate;
+                usedType = type;
                 break;
             } catch (Exception e) {
-                lastErr = e;
+                String msg = String.valueOf(e.getMessage());
+                failures.add(type + ": " + msg);
+                String ml = msg.toLowerCase(Locale.US);
+                if (ml.contains("password") || ml.contains("tampered")
+                        || ml.contains("integrity")) {
+                    passwordSuspect = true;
+                }
             }
         }
         if (ks == null) {
-            throw new Exception("keystore 打开失败（密码错误或格式不支持）: "
-                    + (lastErr == null ? "" : lastErr.getMessage()), lastErr);
+            if (passwordSuspect) {
+                throw new Exception("keystore 打开失败：密码错误（或文件已损坏）。"
+                        + "已试 " + joinComma(failures));
+            }
+            throw new Exception("keystore 打开失败：格式不支持或 provider 不可用。"
+                    + "已试 " + joinComma(failures));
         }
 
+        List<String> keyAliases = new ArrayList<String>();
+        Enumeration<String> aliases = ks.aliases();
+        while (aliases.hasMoreElements()) {
+            String a = aliases.nextElement();
+            if (ks.isKeyEntry(a)) keyAliases.add(a);
+        }
         String useAlias = alias == null ? "" : alias.trim();
         if (useAlias.isEmpty()) {
-            Enumeration<String> aliases = ks.aliases();
-            while (aliases.hasMoreElements()) {
-                String a = aliases.nextElement();
-                if (ks.isKeyEntry(a)) { useAlias = a; break; }
-            }
-            if (useAlias.isEmpty())
-                throw new Exception("keystore 里没有可用的 key entry");
+            if (keyAliases.isEmpty())
+                throw new Exception("keystore 里没有可用的 key entry（" + usedType + "）");
+            if (keyAliases.size() > 1)
+                throw new Exception("keystore 里有多个 key 别名，请明确选择其一: "
+                        + joinComma(keyAliases));
+            useAlias = keyAliases.get(0);
+        } else if (!ks.containsAlias(useAlias)) {
+            throw new Exception("keystore 里找不到别名: " + useAlias
+                    + "（现有 key 别名: " + joinComma(keyAliases) + "）");
         } else if (!ks.isKeyEntry(useAlias)) {
-            throw new Exception("keystore 里找不到别名（或不是 key entry）: "
-                    + useAlias);
+            throw new Exception("别名 " + useAlias
+                    + " 不是 key entry（可能是受信任证书），不能签名");
         }
-        PrivateKey key = (PrivateKey) ks.getKey(useAlias, keyPassword);
+        PrivateKey key;
+        try {
+            key = (PrivateKey) ks.getKey(useAlias, keyPassword);
+        } catch (UnrecoverableKeyException e) {
+            throw new Exception("取私钥失败：key 密码错误（别名 " + useAlias + "）", e);
+        }
         if (key == null)
             throw new Exception("取私钥失败（key 密码错误？）别名: " + useAlias);
         List<X509Certificate> certs = new ArrayList<X509Certificate>();
@@ -409,6 +630,21 @@ public class Packer {
         if (certs.isEmpty())
             throw new Exception("keystore 里别名没有证书: " + useAlias);
         doSign(unsigned, signed, useAlias, key, certs);
+        SignResult r = new SignResult();
+        r.output = signed;
+        r.alias = useAlias;
+        r.certSha256 = certFingerprint(certs.get(0));
+        r.certSubject = certs.get(0).getSubjectX500Principal().getName();
+        return r;
+    }
+
+    private static String joinComma(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (String x : list) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(x);
+        }
+        return sb.toString();
     }
 
     private static void doSign(File unsigned, File signed, String signerName,
@@ -416,6 +652,8 @@ public class Packer {
             throws Exception {
         File parent = signed.getAbsoluteFile().getParentFile();
         if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        // uniqueFile 的空占位先删掉，apksig 才能创建输出
+        if (signed.isFile() && signed.length() == 0) signed.delete();
         ApkSigner.SignerConfig config = new ApkSigner.SignerConfig.Builder(
                 signerName, key, certs).build();
         new ApkSigner.Builder(Collections.singletonList(config))
