@@ -122,7 +122,7 @@ nav button.on{color:var(--accent);font-weight:700}
     <button onclick="packVersion()">修改并打包</button>
     <div class="small" id="packResult"></div>
   </div>
-  <div class="card small">v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
+  <div class="card small">v0.7：root 逐路径实测+授权引导、打包流式防大包溢出与 .so/arsc 对齐、工作区跟随存储回退、源 APK 变化提示重解包。v0.6：存储/root 修复 + 系统文件管理器选文件 + 加固识别 + Manifest 组件 + 工作区文件管理 + 分析 + AI + 日志。重打包安装在下一步。</div>
 </section>
 
 <nav>
@@ -198,6 +198,13 @@ function openWorkspace(apkPath,pkg,name){
   setTimeout(function(){
     var r=B.openWorkspace(apkPath,pkg);
     if(r.indexOf('ERROR')===0){toast(r);return}
+    if(r.indexOf('STALE')===0){
+      var parts=r.split('\n');
+      if(confirm(parts[2]+'。重新解包会覆盖工作区里的修改，确定重新解包吗？')){
+        r=B.reopenWorkspace(apkPath,pkg);
+        if(r.indexOf('ERROR')===0){toast(r);return}
+      }else r=parts[1];
+    }
     wsPath=r;curDir=r;
     $('wsTitle').textContent='📂 '+name+' 工作区';
     try{report=JSON.parse(B.analyzeApk(apkPath))}catch(e){report=null}
