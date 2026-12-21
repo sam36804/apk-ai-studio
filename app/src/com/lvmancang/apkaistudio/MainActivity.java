@@ -284,6 +284,18 @@ public class MainActivity extends Activity {
                     if (pi.requestedPermissions != null)
                         for (String p : pi.requestedPermissions) perms.put(p);
                     o.put("permissions", perms);
+                    JSONArray danger = new JSONArray();
+                    String[] dangerNames = {"READ_SMS","SEND_SMS","READ_CONTACTS",
+                        "ACCESS_FINE_LOCATION","RECORD_AUDIO","CAMERA",
+                        "READ_EXTERNAL_STORAGE","WRITE_EXTERNAL_STORAGE",
+                        "READ_PHONE_STATE","CALL_PHONE","SYSTEM_ALERT_WINDOW",
+                        "REQUEST_INSTALL_PACKAGES","MANAGE_EXTERNAL_STORAGE",
+                        "QUERY_ALL_PACKAGES","BIND_ACCESSIBILITY_SERVICE"};
+                    if (pi.requestedPermissions != null)
+                        for (String p : pi.requestedPermissions)
+                            for (String d : dangerNames)
+                                if (p.endsWith(d)) danger.put(p);
+                    o.put("dangerousPermissions", danger);
                     o.put("activities", pi.activities == null ? 0 : pi.activities.length);
                     JSONArray actNames = new JSONArray();
                     if (pi.activities != null)
@@ -306,6 +318,10 @@ public class MainActivity extends Activity {
                 JSONArray soList = new JSONArray();
                 JSONArray assetList = new JSONArray();
                 String framework = "原生";
+                long uncompressed = 0;
+                java.util.TreeSet<String> abiSet = new java.util.TreeSet<String>();
+                ArrayList<String> bigNames = new ArrayList<String>();
+                ArrayList<Long> bigSizes = new ArrayList<Long>();
                 String packer = "";
                 JSONArray dexList = new JSONArray();
                 Enumeration<? extends ZipEntry> en = zip.entries();
@@ -313,6 +329,15 @@ public class MainActivity extends Activity {
                     ZipEntry e = en.nextElement();
                     String n = e.getName();
                     total++;
+                    if (e.getSize() > 0) {
+                        uncompressed += e.getSize();
+                        int ins = 0;
+                        while (ins < bigSizes.size() && bigSizes.get(ins) >= e.getSize()) ins++;
+                        if (ins < 10) { bigNames.add(ins, n); bigSizes.add(ins, e.getSize());
+                            if (bigNames.size() > 10) { bigNames.remove(10); bigSizes.remove(10); } }
+                    }
+                    if (n.startsWith("lib/")) { String[] parts = n.split("/");
+                        if (parts.length > 2) abiSet.add(parts[1]); }
                     if (n.endsWith(".dex")) {
                         dex++;
                         JSONObject d = new JSONObject();
@@ -321,23 +346,34 @@ public class MainActivity extends Activity {
                         dexList.put(d);
                     }
                     String ln = n.toLowerCase();
-                    if (ln.contains("libjiagu")) packer = "极固加固";
+                    if (ln.contains("libjiagu") || ln.contains(".jiagu")) packer = "极固加固";
                     else if (ln.contains("libdexhelper") || ln.contains("libsecexe")
                             || ln.contains("libsecmain")) packer = "梆梆/爱加密加固";
                     else if (ln.contains("libshella") || ln.contains("libshell"))
                         packer = "腾讯乐固加固";
-                    else if (ln.contains("libprotectclass") || ln.contains("libjiagu")
-                            || ln.contains("libqcloud")) packer = "360/其他加固";
+                    else if (ln.contains("libprotectclass")) packer = "360加固";
                     else if (ln.contains("libchaosvmp") || ln.contains("libvmprotect"))
                         packer = "VMP 加固";
-                    else if (ln.contains(".jiagu")) packer = "极固加固";
-                    else if (n.endsWith(".so")) {
+                    else if (ln.contains("libnesec")) packer = "网易易盾加固";
+                    else if (ln.contains("libbaiduprotect")) packer = "百度加固";
+                    else if (ln.contains("libsgmain") || ln.contains("libsgsecurity"))
+                        packer = "阿里聚安全加固";
+                    else if (ln.contains("libddog")) packer = "娜迦加固";
+                    else if (ln.contains("libpairipcore")) packer = "Google PairIP";
+                    else if (ln.contains("libdexguard")) packer = "DexGuard";
+                    if (n.endsWith(".so")) {
                         so++;
                         if (soList.length() < 50) soList.put(n);
                         if (n.contains("libflutter")) framework = "Flutter";
                         else if (n.contains("libunity") || n.contains("libil2cpp"))
                             framework = "Unity";
-                    } else if (n.startsWith("assets/")) {
+                        else if (n.contains("libreactnative") || n.contains("libhermes"))
+                            framework = "React Native";
+                        else if (n.contains("libmonodroid") || n.contains("libxamarin"))
+                            framework = "Xamarin/.NET";
+                        else if (n.contains("libcocos2d")) framework = "Cocos";
+                    }
+                    else if (n.startsWith("assets/")) {
                         assets++;
                         if (assetList.length() < 50 && !e.isDirectory())
                             assetList.put(n);
@@ -354,6 +390,17 @@ public class MainActivity extends Activity {
                 o.put("framework", framework);
                 o.put("packer", packer);
                 o.put("dexList", dexList);
+                o.put("uncompressedSize", uncompressed);
+                JSONArray abiList = new JSONArray();
+                for (String a : abiSet) abiList.put(a);
+                o.put("abiList", abiList);
+                JSONArray bigList = new JSONArray();
+                for (int i = 0; i < bigNames.size(); i++) {
+                    JSONObject b = new JSONObject();
+                    b.put("name", bigNames.get(i)); b.put("size", bigSizes.get(i));
+                    bigList.put(b);
+                }
+                o.put("largestFiles", bigList);
                 return o.toString();
             } catch (Exception e) {
                 return "{\"error\":\"" + e.getMessage() + "\"}";
@@ -512,6 +559,16 @@ public class MainActivity extends Activity {
                                   String newName, int newCode) {
             try {
                 File ws = new File(wsPath);
+                if (!ws.isDirectory()) return "ERROR: 工作区不存在，先打开工作区";
+                if (!new File(ws, "AndroidManifest.xml").exists())
+                    return "ERROR: 工作区缺 AndroidManifest.xml，不能打包";
+                boolean hasDex = false;
+                File[] top = ws.listFiles();
+                if (top != null) for (File t : top)
+                    if (t.getName().endsWith(".dex")) hasDex = true;
+                if (!hasDex) return "ERROR: 工作区没有 dex 文件，不能打包";
+                if (newName == null || !newName.matches("[0-9A-Za-z._-]+"))
+                    return "ERROR: 版本号只能用数字字母和 ._-";
                 File manifest = new File(ws, "AndroidManifest.xml");
                 String r = Packer.patchVersion(manifest, oldName, newName, newCode);
                 if (!"OK".equals(r)) return r;
@@ -522,8 +579,9 @@ public class MainActivity extends Activity {
                 File signed = new File(outDir,
                         ws.getName() + "_" + newName + ".apk");
                 Packer.sign(MainActivity.this, unsigned, signed);
+                long signedSize = signed.length();
                 unsigned.delete();
-                return "OK\n" + signed.getAbsolutePath();
+                return "OK\n" + signed.getAbsolutePath() + "\n大小 " + signedSize + " 字节";
             } catch (Exception e) {
                 return "ERROR: " + e.getMessage();
             }
