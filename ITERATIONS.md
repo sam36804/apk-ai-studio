@@ -1,3 +1,11 @@
+## v4.1.1（versionCode 62：v4.1.0 复核 P1 修复）
+- 流式假完成修复：200 空 SSE/错误 JSON/纯文本/只有思考过程一律按失败返回并保留错误详情（429/5xx 不丢），不再合成空 choices 报「Agent 完成」；流式超时改为无数据超时（每 chunk 重置，长回答不被总时长掐断），超时/取消等 Java 终结回调确认才 settle。
+- diff 真审批：执行前确认开关开启时，write_file/replace_text 先展开 diff 预览再确认，拒绝不落盘；写入成败回写同一 diff 标签（已写入/失败·未落盘），不再双份 diff、成败标签不假。
+- 插件字段保真：lpClean 只用于显示不写回，name/text/returnSpec 解析与保存原样保留（string 返回值/toast 空格与字面 \uXXXX 不被任意保存静默改掉）；AI 保存超限明示拒绝不静默截断；return_value 校验值本身（boolean 只 true/false、数值范围），保存时即拒坏值。
+- 配置失败分支：文件落盘校验失败不同步 RemotePreferences/本地镜像（界面报未保存时目标不会实际生效）；从未保存点重试同步不落盘默认探针；首次落盘失败 saved=false 不假报。
+- P2 顺手：注入模式提示词更新 method_hook 能力、AI 保存后旧同步标签清除、流式残留气泡清除、tool_call arguments 对象型拼装。
+- 构建须 build-tools 35.0.0（d8 34 处理 libxposed-service 会 NPE），本地无 BT35 时走 GitHub Actions。真机未验本版修复（流式长回答/空响应、diff 拒绝、插件保真、配置失败分支）。
+
 ## v4.1.0（versionCode 61：架构整理 + 流式/预览/方法 Hook）
 - v4.0 架构整理（行为不变）：ProcessManager（CallGate/WsLocks/UnconfirmedKills/HttpGate）与 CrashLog（启动判定/崩溃段/窗口）从 MainActivity 拆出，旧入口保留兼容；工具规格单一表 TOOL_SPECS（名称/类别/只读/超时/确认/注入拦截），前端注册、只读、确认、注入拦截派生，Java ToolSpecs 同表。
 - Agent 流式输出：stream:true 增量接收思考/正文，tool_calls 按 index 拼 name/arguments，界面节流渲染；接口不支持流式（400/404/422 且无 chunk）自动改非流式重试。

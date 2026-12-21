@@ -4,6 +4,14 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## v4.1.1（versionCode 62：v4.1.0 复核 P1 修复）
+- 流式假完成修复：200 空 SSE/错误 JSON/纯文本/只有思考过程一律按失败返回并保留错误详情（429/5xx 不丢），不再合成空 choices 报「Agent 完成」；流式超时改为无数据超时（每 chunk 重置，长回答不被总时长掐断），超时/取消等 Java 终结回调确认才 settle。
+- diff 真审批：执行前确认开关开启时，write_file/replace_text 先展开 diff 预览再确认，拒绝不落盘；写入成败回写同一 diff 标签（已写入/失败·未落盘），不再双份 diff、成败标签不假。
+- 插件字段保真：lpClean 只用于显示不写回，name/text/returnSpec 解析与保存原样保留（string 返回值/toast 空格与字面 \uXXXX 不被任意保存静默改掉）；AI 保存超限明示拒绝不静默截断；return_value 校验值本身（boolean 只 true/false、数值范围），保存时即拒坏值。
+- 配置失败分支：文件落盘校验失败不同步 RemotePreferences/本地镜像（界面报未保存时目标不会实际生效）；从未保存点重试同步不落盘默认探针；首次落盘失败 saved=false 不假报。
+- P2 顺手：注入模式提示词更新 method_hook 能力、AI 保存后旧同步标签清除、流式残留气泡清除、tool_call arguments 对象型拼装。
+- 构建须 build-tools 35.0.0（d8 34 处理 libxposed-service 会 NPE），本地无 BT35 时走 GitHub Actions。真机未验本版修复（流式长回答/空响应、diff 拒绝、插件保真、配置失败分支）。
+
 ## v4.1.0（versionCode 61：架构整理 + 流式/预览/方法 Hook）
 - v4.0 架构整理（行为不变）：ProcessManager（CallGate/WsLocks/UnconfirmedKills/HttpGate）与 CrashLog（启动判定/崩溃段/窗口）从 MainActivity 拆出，旧入口保留兼容；工具规格单一表 TOOL_SPECS（名称/类别/只读/超时/确认/注入拦截），前端注册、只读、确认、注入拦截派生，Java ToolSpecs 同表。
 - Agent 流式输出：stream:true 增量接收思考/正文，tool_calls 按 index 拼 name/arguments，界面节流渲染；接口不支持流式（400/404/422 且无 chunk）自动改非流式重试。
@@ -228,8 +236,7 @@
 - Agent 默认直接执行：run_command/write_file（含 root 命令）默认不弹窗确认，
   「执行前确认」开关在「我的→Agent 执行」，默认关、可开回。不是白名单模式，
   AI 给出的 shell 会被实际执行，只在自己可信的接口/提示词下使用。
-- write_file 的 diff 是执行后的记录（掐头去尾、每侧截断 100 行），
-  不是执行前预览确认；旧文件不可读时明示不可比。
+- write_file/replace_text 落盘前展开真 diff 预览；「执行前确认」开启时预览后确认、拒绝不落盘，成败回写同一 diff 标签；旧文件不可读时明示不可比。
 - API Key 存本机应用私有存储，不进源码仓库与发布包；Android 备份/换机迁移
   是否携带未真机验证，不要当已隔离。
 - `app/assets/debug.p12` 是随包分发的测试签名钥匙（重打包测试签名用），
@@ -239,12 +246,12 @@
   但已跟踪文件不会自动取消跟踪）。
 
 ## 构建
-工具链钉版：JDK 17、Android SDK build-tools 34.0.0、android-34 平台，
+工具链钉版：JDK 17、Android SDK build-tools 35.0.0、android-34 平台（BT34 的 d8 处理 libxposed-service 会 NPE，勿降版；本地无 BT35 走 GitHub Actions），
 build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 （`TOOLS` / `JAVA_HOME` / `BT` / `ANDROID_JAR`），或把工具链放工程内
 `toolchain/`（jdk + android-sdk 布局）；都没设时借用别工程
 `~/workspace/kaiadan_apk/tools` 并大字警告。
-版本在 build.sh 顶部（当前 3.9.3 / versionCode 58），界面
+版本在 build.sh 顶部（当前 4.1.1 / versionCode 62；v4.0/code 60 为架构整理、随 v4.1.0/code 61 一并发布），界面
 `app/web/core.js` 的 `APP_VERSION` 必须同步，不一致拒绝构建。
 `VERSION_NAME`/`VERSION_CODE` 可用环境变量覆盖但会校验格式（防路径穿越）；
 同版产物已存在时拒绝覆盖，重打同版显式 `ALLOW_OVERWRITE=1 bash build.sh`。
