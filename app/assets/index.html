@@ -78,6 +78,13 @@ nav button.on{color:var(--accent);font-weight:700}
 .page{display:none}.page.on{display:block}
 .backbar{display:flex;align-items:center;gap:10px;padding:12px 14px 0}.backbar b{font-size:16px}
 .toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);background:#000d;color:#fff;padding:10px 18px;border-radius:24px;font-size:13.5px;display:none;z-index:40;max-width:88vw;text-align:center}
+/* v2.8 */
+button{min-height:40px;border-radius:12px}
+input,textarea,select{border-radius:12px}
+.chat-ai,.chat-me{content-visibility:auto;contain-intrinsic-size:auto 80px}
+.diff{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:12px;font:12px/1.5 monospace;overflow-x:auto;white-space:pre}
+.diff .del{background:rgba(255,80,80,.18)}
+.diff .add{background:rgba(60,200,100,.18)}
 </style>
 </head>
 <body>
@@ -413,7 +420,7 @@ nav button.on{color:var(--accent);font-weight:700}
 <script>
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='2.7.3'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='2.8.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
@@ -466,6 +473,13 @@ function $(id){return document.getElementById(id)}
 function toast(t){var el=$('toast');el.textContent=t;el.style.display='block';
   setTimeout(function(){el.style.display='none'},2600)}
 var chatSink={set html(v){var e=$('chatLog');if(e.insertAdjacentHTML)e.insertAdjacentHTML('beforeend',v);else e.innerHTML+=v}};
+function showDiff(path,a,b){
+  var x=String(a).split('\n'),y=String(b).split('\n'),p=0,q=0;
+  while(p<x.length&&p<y.length&&x[p]===y[p])p++;
+  while(q<x.length-p&&q<y.length-p&&x[x.length-1-q]===y[y.length-1-q])q++;
+  function rows(l,c,m){return l.slice(p,l.length-q).slice(0,100).map(function(t){return '<div class="'+c+'">'+m+' '+esc(t)+'</div>'}).join('')}
+  chatSink.html='<details class="diff"><summary>📝 '+esc(path)+'（第 '+(p+1)+' 行起，-'+(x.length-p-q)+' +'+(y.length-p-q)+'）</summary>'+rows(x,'del','-')+rows(y,'add','+')+'</details>';
+}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function fmtSize(n){return n>1048576?(n/1048576).toFixed(1)+' MB':n>1024?Math.round(n/1024)+' KB':n+' B'}
@@ -2525,7 +2539,11 @@ function runToolAsync(name,args,run){
         .then(function(r){if(r.indexOf('ERROR')===0)return r;
           var d;try{d=JSON.parse(r)}catch(e){return r}
           return dexResultHead(d,args.mode||'strings')+'\n'+(d.hits||[]).join('\n')});
-      else if(name==='write_file')call=bridgeCall('writeFile',[args.path,args.content],run);
+      else if(name==='write_file')call=bridgeCall('readFile',[args.path],run).then(function(old){
+        if(run&&run.stopped)return 'ERROR: 已取消';
+        return bridgeCall('writeFile',[args.path,args.content],run).then(function(r){
+          if(r==='OK')showDiff(args.path,String(old).indexOf('ERROR')===0?'':old,args.content);
+          return r})});
       else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,!!args.root,args.timeout_sec||toolTimeoutSec()],run);
       else if(name==='grab_logcat')call=bridgeCall('logcat',[current?current.pkg:'',2000],run)
         .then(function(r){return crashExtract(r,current?current.pkg:'')});
@@ -2823,7 +2841,7 @@ function sendAgent(text,s){
       if(agentRun!==run||run.finished)return;
       run.phase='tool';
       if(run.stopped||r.cancelled){finishAgent('(被用户停止，模型请求已确认终止)');return}
-      if(!r.ok&&(r.status===429||r.status>=500)&&(run.retries||0)<3){
+      if(!r.ok&&(r.status===429||r.status>=500||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<3){
         run.retries=(run.retries||0)+1;run.step--;
         statusEl.textContent='🤖 HTTP '+r.status+'，第 '+run.retries+' 次重试…';
         setTimeout(loop,2000*Math.pow(2,run.retries-1));return;
