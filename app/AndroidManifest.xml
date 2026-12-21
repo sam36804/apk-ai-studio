@@ -71,7 +71,7 @@
         <!-- LSPosed 模块合一：工坊本身即模块，启用后勾目标应用作用域注入 -->
         <meta-data android:name="xposedmodule" android:value="true"/>
         <meta-data android:name="xposeddescription" android:value="APK AI 工坊：分析/改包 + LSPosed 探针插件（BRIDGE_OK 日志确认注入）"/>
-        <meta-data android:name="xposedminversion" android:value="82"/>
+        <meta-data android:name="xposedminversion" android:value="93"/>
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope"/>
         <!-- 插件配置只读导出，供被注入的目标进程读取（不含密钥） -->
         <provider android:name=".PluginConfigProvider"
