@@ -120,7 +120,7 @@
 <section class="page" id="page-tools">
   <div class="sect">逆向工具</div>
   <div class="grid">
-    <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心</b><span>计划 / 记忆 / 对比 / 测试</span></div>
+    <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心 <span class="badge warn">实验</span></b><span>计划 / 记忆 / 对比 / 测试 · 真机未验</span></div>
     <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
     <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
     <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
@@ -132,10 +132,10 @@
   </div>
   <div class="sect">扩展</div>
   <div class="grid">
-    <div class="tool" onclick="switchPage('mcp')"><span class="ico">🔌</span><b>MCP</b><span>服务器配置 / 测试</span></div>
+    <div class="tool" onclick="switchPage('mcp')"><span class="ico">🔌</span><b>MCP <span class="badge warn">实验</span></b><span>服务器配置 / 测试 · 真机未验</span></div>
     <div class="tool" onclick="switchPage('me')"><span class="ico">🎓</span><b>技能与提示词</b><span>预设 / 自定义</span></div>
-    <div class="tool" onclick="switchPage('perf')"><span class="ico">📈</span><b>性能</b><span>设备 / 内存 / 电量</span></div>
-    <div class="tool" onclick="switchPage('browser')"><span class="ico">🌐</span><b>浏览器</b><span>打开网页查资料</span></div>
+    <div class="tool" onclick="switchPage('perf')"><span class="ico">📈</span><b>性能 <span class="badge warn">实验</span></b><span>设备 / 内存 / 电量 · 真机未验</span></div>
+    <div class="tool" onclick="switchPage('browser')"><span class="ico">🌐</span><b>浏览器 <span class="badge warn">实验</span></b><span>打开网页查资料 · 真机未验</span></div>
     <div class="tool" onclick="switchPage('term')"><span class="ico">💻</span><b>终端</b><span>shell / root</span></div>
     <div class="tool" onclick="switchPage('exp')"><span class="ico">🧬</span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
   </div>
@@ -313,12 +313,12 @@
     <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
     <div class="small" style="margin-top:6px">作用域只能在 LSPosed 界面手动勾（模块→APK AI 工坊→作用域→勾目标应用），工坊内改不了。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
   <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
-    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志（同名重载全覆盖）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
+    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志；方法 Hook：可记录参数并按规格修改返回值（类型不符不替换、打 HOOK_FAIL）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
     <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
     <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
-    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option></select></div>
+    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook（参数/返回值）</option></select></div>
     <input type="text" id="lpText" placeholder="提示文字（屏幕提示用，留空=注入成功）">
-    <input type="text" id="lpCls" placeholder="类名（方法日志用）"><input type="text" id="lpMethod" placeholder="方法名（方法日志用）">
+    <input type="text" id="lpCls" placeholder="类名（方法插件用）"><input type="text" id="lpMethod" placeholder="方法名（方法插件用）"><input type="text" id="lpReturn" placeholder="返回值（method_hook，如 boolean:true / int:0 / string:text / null，留空不替换）"><label class="small"><input type="checkbox" id="lpLogArgs"> 记录方法参数与原返回值</label>
     <input type="hidden" id="lpEditId">
     <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
     <button class="ghost" id="lpCancelEdit" onclick="lsposedCancelEdit()" style="display:none">取消编辑</button></div>
@@ -369,6 +369,11 @@
     • Ubuntu 沙箱 / X11：需 proot/chroot 镜像与前台服务，体积大，当前用终端 shell/root 替代。<br>
     • 性能悬浮窗：需悬浮窗权限与前台服务，后续按需单加；当前性能页可看设备/内存/电量。<br><br>
     这些不是已可用功能，不要当已实现。</div>
+  <div class="card small"><b>✅ v3.9.4 真机验收清单（不加功能）</b><br><br>
+    样本：①普通单包 ②Split 包 ③大型多 dex 包，各走两条链路，结果逐项打勾/记失败原因，没验过的功能界面标「实验」。<br><br>
+    <b>链路 A 改包</b>：分析→改版本号→打包签名→安装→启动→查崩溃日志（无 FATAL）。Split 样本另记 install-multiple 结果；大型多 dex 另记 Dex 索引耗时/是否卡死。<br>
+    <b>链路 B 注入</b>：LSPosed 启用工坊+勾作用域→插件中心建屏幕提示（目标留空）→同步状态 RemotePreferences 已确认→强停重启目标→弹「注入成功」Toast→日志 INJECTED→BRIDGE_OK→toast shown。关掉插件重启目标应不再弹（验门控）。<br><br>
+    验收标准：3 样本×2 链路全过才算 v3.9.4 验收通过；失败项记样本/步骤/日志，不写「已修复」。</div>
 </section>
 
 <!-- 我的 / 设置 -->

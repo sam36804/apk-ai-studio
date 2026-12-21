@@ -25,7 +25,7 @@ function sendAgent(text,s){
   var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[状态: verified/unverified/partial/failed]是档位：只有 verified 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
   var taskWorkMode=workMode();
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt();
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
@@ -179,12 +179,27 @@ function sendAgent(text,s){
     run.phase='model';run.httpPending=true;
     statusEl.textContent='🤖 Agent 第 '+run.step+' 步：等待模型…';
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
-    httpPostTracked(aiChatUrl(s.baseUrl),
+    var streamEl=null;
+    httpStreamTracked(aiChatUrl(s.baseUrl),
       {'Content-Type':'application/json','Authorization':'Bearer '+s.key},
-      JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),
+      JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),stream:true,
         tools:agentToolsAll(run),tool_choice:'auto'}),
       {onId:function(id){run.httpId=id},
-       registerCancel:function(fn){run.httpCancelFn=fn}})
+       registerCancel:function(fn){run.httpCancelFn=fn},
+       onDelta:function(acc){statusEl.textContent='🤖 Agent 第 '+run.step+' 步：流式接收 思考 '+acc.reasoning.length+' 字 · 回答 '+acc.content.length+' 字'+(acc.toolCalls.length?' · 工具调用拼装中':'');
+         if(acc.content){if(!streamEl){streamEl=document.createElement('div');streamEl.className='chat-ai md';$('chatLog').appendChild(streamEl)}
+           streamEl.innerHTML=mdLite(acc.content)}}})
+    .then(function(r){
+      if((r.streamUnsupported||(!r.ok&&!r.gotChunk&&!r.cancelled&&[400,404,422].indexOf(r.status)>=0))&&!run.stopped){
+        statusEl.textContent='🤖 接口不支持流式，改非流式重试…';
+        return httpPostTracked(aiChatUrl(s.baseUrl),
+          {'Content-Type':'application/json','Authorization':'Bearer '+s.key},
+          JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),
+            tools:agentToolsAll(run),tool_choice:'auto'}),
+          {onId:function(id){run.httpId=id},registerCancel:function(fn){run.httpCancelFn=fn}});
+      }
+      if(streamEl&&r.acc&&r.acc.content)streamEl.remove();
+      return r;})
     .then(function(r){
       run.httpPending=false;run.httpCancelFn=null;
       if(agentRun!==run||run.finished)return;

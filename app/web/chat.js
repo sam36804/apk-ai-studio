@@ -32,7 +32,7 @@ function sendChat(prefill,fromPump){
   var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')，工作区 '+wsPath):'未选择')+'\n';
   if(report&&reportForWs===wsPath)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+'（模式 '+(typeof editMode!=='undefined'?editMode:'?')+(typeof editMode!=='undefined'&&editMode!=='text-full'?'，非完整文本、勿当全文':'')+'）内容：\n'+$('editor').value.slice(0,6000);
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
+  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
     .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
   $('chatCtxInfo').textContent='上下文：报告 '+((report&&reportForWs===wsPath)?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
   var payload={model:s.model,temperature:0,messages:msgs,stream:true};
@@ -114,7 +114,7 @@ function lpClean(v){var t=String(v==null?'':v);
 t=t.replace(/\\u([0-9a-fA-F]{4})/g,function(m,h){return String.fromCharCode(parseInt(h,16))});
 return t.replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').replace(/\s+/g,' ').trim()}
 function lpName(p){var n=lpClean(p&&p.name);if(n)return n;
-return (p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
+return (p&&p.type==='method_hook'?'方法 Hook 插件':p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
 function lpParse(text){var out=[];String(text||'').split('\n').forEach(function(line){
 if(!line.trim())return;var f=[],cur='',i,c,n;
 for(i=0;i<line.length;i++){c=line[i];
@@ -122,11 +122,11 @@ if(c==='\\'&&i+1<line.length){n=line[++i];cur+=n==='t'?'\t':n==='n'?'\n':n==='r'
 else if(c==='\t'){f.push(cur);cur=''}else cur+=c}
 f.push(cur);if(f.length<4||!f[0].trim())return;
 out.push({id:lpClean(f[0]),enabled:f[1].trim()==='1',target:lpClean(f[2]),
-type:(f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:lpClean(f[4]),
-cls:lpClean(f[5]),method:lpClean(f[6]),text:lpClean(f[7])})});return out}
+type:(f[3].trim()==='method_hook'?'method_hook':f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':'probe'),name:lpClean(f[4]),
+cls:lpClean(f[5]),method:lpClean(f[6]),text:lpClean(f[7]),returnSpec:lpClean(f[8]),logArgs:String(f[9]||'').trim()==='1'})});return out}
 function lpEsc(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/\t/g,'\\t').replace(/\n/g,'\\n').replace(/\r/g,'\\r')}
-function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||''].map(lpEsc).join('\t')}).join('\n')+'\n'}
-function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_log'?'方法日志':'探针 BRIDGE_OK（只验证注入）'}
+function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||'',p.returnSpec||'',p.logArgs?'1':'0'].map(lpEsc).join('\t')}).join('\n')+'\n'}
+function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_hook'?'方法 Hook（参数/返回值）':p.type==='method_log'?'方法日志':'探针 BRIDGE_OK（只验证注入）'}
 /* 默认探针判定（纯函数）：Java 无配置时回默认探针文本供展示，未落盘不生效。
 * v3.8 起优先走 lsposedPluginListEx 的 saved 真值区分「未落盘默认探针」与
 * 「用户真保存的同 id 探针」；旧桥无 Ex 时 saved=null，退回同 id 启发式明示。 */
@@ -281,7 +281,7 @@ return '<div class="lp-row"><span style="flex:1;min-width:0;word-break:break-all
 '<br><span class="small">管理目标：'+esc(p.target||'所有作用域（LSPosed 勾了哪个应用就管哪个）')+'</span>'+
 '<br><span class="small">类型：'+lpTypeLabel(p)+
 (p.type==='toast'?'<br>提示文字：'+esc(p.text||'注入成功（默认）'):'')+
-(p.cls?'<br>类：'+esc(p.cls)+'<br>方法：'+esc(p.method||'（未填）'):'')+
+(p.cls?'<br>类：'+esc(p.cls)+'<br>方法：'+esc(p.method||'（未填）'):'')+(p.returnSpec?'<br>返回值：'+esc(p.returnSpec):'')+(p.logArgs?'<br>记录参数/结果：是':'')+
 '<br>id：'+esc(p.id)+'</span></span>'+
 '<label class="lp-switch" title="打开/关闭插件"><input type="checkbox" '+
 (p.enabled?'checked ':'')+'onchange="lsposedToggle('+i+',this.checked)">'+
@@ -345,7 +345,7 @@ if(!lsposedSave()&&wasLast)
 toast('删除最后一个插件保存未确认成功，列表已按文件真值刷新')}
 function lsposedEdit(i){var p=lsposedPlugins[i];if(!p)return;
 $('lpEditId').value=p.id;$('lpName').value=p.name||'';$('lpPkg').value=p.target||'';
-$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';
+$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';if($('lpReturn'))$('lpReturn').value=p.returnSpec||'';if($('lpLogArgs'))$('lpLogArgs').checked=!!p.logArgs;
 $('lpSaveBtn').textContent='保存修改';$('lpCancelEdit').style.display='';
 $('lpResult').textContent='编辑中：'+(p.name||p.id)+'（保存后重启目标生效）';
 var form=$('lpFormCard');if(form&&form.scrollIntoView)form.scrollIntoView({behavior:'smooth',block:'start'})}
@@ -374,8 +374,8 @@ function lsposedAdd(){var name=$('lpName').value.trim()||'BRIDGE_OK 探针';
 var type=$('lpType').value;
 var p={id:'p'+Date.now().toString(36),enabled:true,
 target:$('lpPkg').value.trim(),type:type,name:name,
-cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:($('lpText')?$('lpText').value.trim():'')||(type==='toast'?'注入成功':'')};
-if(type==='method_log'&&(!p.cls||!p.method)){toast('方法日志要填类名和方法名');return}
+cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:($('lpText')?$('lpText').value.trim():'')||(type==='toast'?'注入成功':''),returnSpec:$('lpReturn')?$('lpReturn').value.trim():'',logArgs:$('lpLogArgs')?$('lpLogArgs').checked:false};
+if((type==='method_log'||type==='method_hook')&&(!p.cls||!p.method)){toast('方法插件要填类名和方法名');return} if(type==='method_hook'&&p.returnSpec&&!/^(boolean|int|integer|long|float|double|string|null|void)(:.*)?$/i.test(p.returnSpec)){toast('返回值格式如 boolean:true / int:0 / string:text / null');return}
 if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回，旧配置未动）');return}
 var editId=$('lpEditId').value;
 if(editId){
@@ -418,18 +418,19 @@ var action=String(args.action||'create');
 if(['create','update','enable','disable','delete'].indexOf(action)<0)
 return {error:'action 须为 create/update/enable/disable/delete'};
 var type=args.type===undefined?'probe':String(args.type);
-if(type!=='probe'&&type!=='method_log'&&type!=='toast')
-return {error:'type 须为 probe、method_log 或 toast'};
+if(type!=='probe'&&type!=='method_log'&&type!=='method_hook'&&type!=='toast')
+return {error:'type 须为 probe、method_log、method_hook 或 toast'};
 var cfg={action:action,id:String(args.id||'').trim(),
 name:String(args.name||'').trim().slice(0,80),
 target:String(args.target||'').trim(),
 type:type,cls:String(args.cls||'').trim(),
-method:String(args.method||'').trim(),text:String(args.text||'').trim().slice(0,100),
+method:String(args.method||'').trim(),text:String(args.text||'').trim().slice(0,100),returnSpec:String(args.return_value||args.returnSpec||'').trim().slice(0,500),logArgs:args.log_args===true||args.logArgs===true,
 enabled:args.enabled===undefined?undefined:args.enabled===true};
 if(cfg.target&&!/^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$/.test(cfg.target))
 return {error:'target 不是合法包名：'+cfg.target};
-if((action==='create'||action==='update')&&type==='method_log'&&(!cfg.cls||!cfg.method))
-return {error:'method_log 插件必须填 cls（全限定类名）和 method（方法名）'};
+if((action==='create'||action==='update')&&(type==='method_log'||type==='method_hook')&&(!cfg.cls||!cfg.method))
+return {error:'方法插件必须填 cls（全限定类名）和 method（方法名）'};
+if(cfg.returnSpec&&!/^(boolean|int|integer|long|float|double|string|null|void)(:[\s\S]*)?$/i.test(cfg.returnSpec))return {error:'return_value 格式须为 boolean:true/int:0/string:text/null 等'};
 if(cfg.cls&&!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(cfg.cls))
 return {error:'cls 不是合法全限定类名：'+cfg.cls};
 if(cfg.method&&!/^[A-Za-z_$][\w$]*$/.test(cfg.method))
@@ -487,7 +488,7 @@ var p={id:cfg.id||('p'+Date.now().toString(36)),
 enabled:cfg.enabled===undefined?true:cfg.enabled,
 target:cfg.target,type:cfg.type,
 name:cfg.name||(cfg.type==='probe'?'BRIDGE_OK 探针':cfg.type==='toast'?'屏幕提示':'方法日志'),
-cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text};
+cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text,returnSpec:cfg.returnSpec,logArgs:cfg.logArgs};
 list.push(p);verb='已新建插件 id='+p.id+'「'+p.name+'」';
 }else{
 if(idx<0)return 'ERROR: 找不到插件（id/name 不匹配），先 lsposed_plugin_list 查看';
@@ -504,10 +505,12 @@ if(args.type!==undefined)o.type=cfg.type;
 if(args.cls!==undefined)o.cls=cfg.cls;
 if(args.method!==undefined)o.method=cfg.method;
 if(args.text!==undefined)o.text=cfg.text;
+if(args.return_value!==undefined||args.returnSpec!==undefined)o.returnSpec=cfg.returnSpec;
+if(args.log_args!==undefined||args.logArgs!==undefined)o.logArgs=cfg.logArgs;
 if(o.type==='toast'&&!o.text)o.text='注入成功';
 if(cfg.enabled!==undefined)o.enabled=cfg.enabled;
-if(o.type==='method_log'&&(!o.cls||!o.method))
-return 'ERROR: 更新后 method_log 缺 cls/method，已中止未写回';
+if((o.type==='method_log'||o.type==='method_hook')&&(!o.cls||!o.method))
+return 'ERROR: 更新后方法插件缺 cls/method，已中止未写回';
 verb='已更新插件 id='+o.id+'「'+o.name+'」';
 }
 }
@@ -925,6 +928,32 @@ function httpPostTracked(url,headers,body,opts){
         finish({ok:false,status:0,body:'HTTP 调用失败：'+e.message,headers:'{}'})}
     }
     attempt();
+  });
+}
+function httpStreamTracked(url,headers,body,opts){
+  opts=opts||{}; return new Promise(function(resolve){
+    if(!B||!B.httpPostStream){resolve({ok:false,status:0,body:'无流式桥',streamUnsupported:true});return}
+    var acc=newStreamAcc(),settled=false,cancelled=false,got=false,id='cb'+(++seq),lastCb=0;
+    function finish(r){if(settled)return;settled=true;delete streamHandlers[id];resolve(r)}
+    if(opts.onId)opts.onId(id);
+    if(opts.registerCancel)opts.registerCancel(function(){cancelled=true;if(B.httpCancel)B.httpCancel(id)});
+    var timer=setTimeout(function(){cancelled=true;if(B.httpCancel)B.httpCancel(id);
+      finish({ok:false,status:0,body:'流式超时',timedOut:true,acc:acc})},(opts.timeoutSec||httpTimeoutSec())*1000);
+    streamHandlers[id]=function(type,status,data){
+      if(type==='chunk'){got=true;streamAccFeed(acc,String(data||'')+'\n',false);
+        var now=Date.now(); if(opts.onDelta&&now-lastCb>120){lastCb=now;opts.onDelta(acc)} return}
+      clearTimeout(timer);
+      if(type==='cancelled'){finish({ok:false,status:status||0,body:'已取消',cancelled:true,acc:acc});return}
+      if(type==='error'){finish({ok:false,status:status||0,body:String(data||''),acc:acc,gotChunk:got});return}
+      streamAccFeed(acc,'',true);
+      if(data&&!acc.content&&!acc.toolCalls.length){try{var d=JSON.parse(data);var c=aiChoiceOf(d);
+        if(!c.error){acc.content=aiTextOf(c.msg.content);acc.toolCalls=c.msg.tool_calls||[];acc.finishReason=c.finishReason}}catch(e){}}
+      if(acc.error){finish({ok:false,status:status,body:acc.error,acc:acc,gotChunk:got});return}
+      finish({ok:status>=200&&status<300,status:status,acc:acc,gotChunk:got,
+        body:JSON.stringify({choices:[{message:{content:acc.content,tool_calls:acc.toolCalls.filter(Boolean)},finish_reason:acc.finishReason}]})});
+    };
+    try{B.httpPostStream(url,JSON.stringify(headers||{}),body,id)}
+    catch(e){clearTimeout(timer);finish({ok:false,status:0,body:'流式调用失败：'+e.message,streamUnsupported:true,acc:acc})}
   });
 }
 // 异步桥
@@ -2867,7 +2896,7 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'validate_changes',description:'校验当前工作区修改：Manifest 解析/dex 结构/arsc 复读逐项报告，未验证明示',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'ai_memory_rebuild',description:'由真实分析重建工作区 .ai/ 项目记忆七文件（带时间与来源）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'lsposed_plugin_list',description:'列插件中心现有 LSPosed 插件配置（按目标包分组，报已打开/已关闭数；用户在插件中心改的开关以此为准）',parameters:{type:'object',properties:{}}}},
- {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志（须 cls+method）或 toast 屏幕提示（text 提示文字，默认注入成功，Hook Activity.onCreate 弹 Toast）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','toast']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},enabled:{type:'boolean'}},required:['action']}}},
+ {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志、method_hook 方法 Hook（须 cls+method，可 log_args 记录参数、return_value 修改返回值）或 toast 屏幕提示（text 提示文字，默认注入成功，Hook Activity.onCreate 弹 Toast）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','method_hook','toast']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},return_value:{type:'string',description:'method_hook 返回值规格 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void，留空只记录不替换'},log_args:{type:'boolean',description:'记录方法参数与原返回值'},enabled:{type:'boolean'}},required:['action']}}},
  {type:'function',function:{name:'lsposed_probe_log',description:'抓 BRIDGE_OK/INJECTED/HOOK_FAIL 注入日志（带时间标注）确认插件是否真进目标进程；旧日志/无时间不得宣称注入成功',parameters:{type:'object',properties:{}}}}
 ]);
 // 修正旧工具描述：read_file 分段、pack 任意长度
@@ -2903,27 +2932,13 @@ function agentToolsAll(run){
   return filterToolsForMode(tools,run&&run.workMode);
 }
 // v3.5 工具注册表：统一声明能力/类别/schema/超时/只读，Agent 按注册表选工具
-var TOOL_CATEGORY={run_command:'shell',grab_logcat:'android',install_apk:'android',
-  launch_app:'android',force_stop:'android',screenshot:'android',test_script:'android',
-  crash_analyze:'android',merge_splits:'apk',pack_apk:'apk',analyze:'apk',
-  dex_search:'apk',dex_index:'apk',dex_xref:'apk',method_detail:'apk',
-  dex_replace_string:'apk',arsc_strings:'apk',arsc_replace_string:'apk',
-  manifest_info:'apk',manifest_edit:'apk',resource_lookup:'apk',
-  validate_changes:'apk',compare_apk:'apk',task_plan:'agent',task_step:'agent',
-  todo_write:'agent',project_memory_read:'agent',project_memory_write:'agent',
-  ai_memory_rebuild:'agent',workspace_stats:'project',build_history:'project',
-  lsposed_plugin_list:'plugin',lsposed_plugin_save:'plugin',lsposed_probe_log:'plugin'};
-var READONLY_TOOLS={list_dir:1,read_file:1,search_workspace:1,dex_search:1,
-  grab_logcat:1,analyze:1,manifest_info:1,arsc_strings:1,read_hex:1,
-  project_memory_read:1,dex_index:1,dex_xref:1,method_detail:1,compare_apk:1,
-  workspace_stats:1,build_history:1,crash_analyze:1,resource_lookup:1,
-  validate_changes:1,lsposed_plugin_list:1,lsposed_probe_log:1};
+var TOOL_CATEGORY={},READONLY_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){TOOL_CATEGORY[n]=TOOL_SPECS[n].category;if(TOOL_SPECS[n].readOnly)READONLY_TOOLS[n]=1});
 (function registerAllTools(){
   if(typeof TaskEngine==='undefined'||!TaskEngine.registerTool)return;
   AGENT_TOOLS_V26.forEach(function(t){
     var n=t.function.name;
     try{TaskEngine.registerTool(n,TOOL_CATEGORY[n]||'apk',
-      t.function.parameters,agentModeCfg().toolTimeoutSec*1000,
+      t.function.parameters,(TOOL_SPECS[n]?TOOL_SPECS[n].timeoutSec:agentModeCfg().toolTimeoutSec)*1000,
       !!READONLY_TOOLS[n],{overwrite:true})}catch(e){}
   });
 })();
@@ -3021,9 +3036,7 @@ function validateToolArgs(name,args){
     return 'project_memory_write 疑似含密钥/口令，已拒绝写入项目记忆';
   return '';
 }
-var CONFIRM_TOOLS={write_file:1,replace_text:1,run_command:1,delete_file:1,copy_file:1,move_file:1,
-  pack_apk:1,manifest_edit:1,dex_replace_string:1,arsc_replace_string:1,
-  install_apk:1,merge_splits:1,force_stop:1,lsposed_plugin_save:1};
+var CONFIRM_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].confirm)CONFIRM_TOOLS[n]=1});
 function confirmToolIfNeeded(name,args){
   if(!confirmExecOn())return true;
   if(name.indexOf('mcp__')!==0&&!CONFIRM_TOOLS[name])return true;
@@ -3121,18 +3134,26 @@ function runToolAsync(name,args,run){
         var oldErr=oldStr.indexOf('ERROR')===0?oldStr:'';
         // 读不到旧文件（不存在/二进制/过大）时 diff 无从比对：明示不可比，
         // 不把新内容整表当新增行冒充 diff
+        if(!oldErr)showDiff(args.path,oldStr,args.content,'落盘前预览');
         return bridgeCall('writeFile',[args.path,args.content],run).then(function(r){
           if(r==='OK'){
             if(oldErr)chatSink.html='<details class="diff"><summary>📝 '+esc(args.path)+
               '（已写入；旧内容不可读，diff 不可比：'+esc(oldErr.slice(0,120))+'）</summary></details>';
-            else showDiff(args.path,oldStr,args.content);
+            else showDiff(args.path,oldStr,args.content,'已写入');
             if(editPath===args.path)markEditorStale('Agent 已写入当前打开文件');
             renderFiles();
           }
           return r})});
       else if(name==='replace_text'){
         var patchPath=args.path;
-        call=bridgeCall('replaceText',[patchPath,args.expected_old,args.replacement,
+        call=bridgeCall('readFile',[patchPath],run).then(function(old){
+          var oldStr=String(old==null?'':old);
+          if(oldStr.indexOf('ERROR')!==0){
+            var parts=oldStr.split(args.expected_old);
+            if(parts.length-1===(args.expected_count||1))
+              showDiff(patchPath,oldStr,parts.join(args.replacement),'落盘前预览');
+          }
+          return bridgeCall('replaceText',[patchPath,args.expected_old,args.replacement,
           args.expected_count||1],run).then(function(r){
             if(String(r).indexOf('[状态: verified]')===0){
               if(editPath===patchPath)markEditorStale('Agent 已执行精确补丁，请重新载入文件');
@@ -3140,7 +3161,7 @@ function runToolAsync(name,args,run){
               return r+'\n提示：后端已在工作区锁内完成匹配校验、快照捕获和原子写入。';
             }
             return r;
-          });
+          });});
       }
       else if(name==='run_command')call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run);
       else if(name==='grab_logcat'){

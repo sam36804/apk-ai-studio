@@ -117,11 +117,7 @@ var TaskEngine = (function () {
   }
 
   /* ---------------- 7. 工具注册表 + 统一信封 ---------------- */
-  var KNOWN_READONLY_TOOLS = {
-    analyze: 1, read_file: 1, read_hex: 1, list_dir: 1, search_workspace: 1,
-    dex_search: 1, arsc_strings: 1, manifest_info: 1, grab_logcat: 1,
-    project_memory_read: 1, result_validate: 1
-  };
+  var KNOWN_READONLY_TOOLS = {analyze:1,read_file:1,read_hex:1,list_dir:1,search_workspace:1,dex_search:1,arsc_strings:1,manifest_info:1,grab_logcat:1,project_memory_read:1,result_validate:1}; if(typeof TOOL_SPECS!=='undefined'){KNOWN_READONLY_TOOLS={result_validate:1};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].readOnly)KNOWN_READONLY_TOOLS[n]=1})}
   var STATUS_TIERS = ['verified', 'unverified', 'partial', 'failed'];
 
   function createToolRegistry() {

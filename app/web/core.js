@@ -1,7 +1,8 @@
 
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
-var APP_VERSION='3.9.2'; // 版本号单一来源（build.sh 同步由发布流程处理）
+function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
+var APP_VERSION='4.1.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -148,16 +149,122 @@ function renderWorkMode(){
     ?'描述要注入的效果，AI 生成插件配置（不改包）…'
     :'问 Agent，或下达改包任务…';
 }
-/* 注入模式禁止的改包/写文件类工具（只读分析、日志、插件配置、计划/记忆放行） */
-var INJECT_BLOCKED_TOOLS={write_file:1,replace_text:1,copy_file:1,move_file:1,
-  delete_file:1,pack_apk:1,install_apk:1,manifest_edit:1,dex_replace_string:1,
-  arsc_replace_string:1,merge_splits:1,screenshot:1,test_script:1,ai_memory_rebuild:1};
+/* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked]
+ * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。 */
+var TOOL_SPECS={};
+[["todo_write", "agent", 0, 60, 0, 0],
+["project_memory_read", "agent", 1, 60, 0, 0],
+["project_memory_write", "agent", 0, 60, 0, 0],
+["list_dir", "apk", 1, 60, 0, 0],
+["read_file", "apk", 1, 60, 0, 0],
+["search_workspace", "apk", 1, 120, 0, 0],
+["dex_search", "apk", 1, 120, 0, 0],
+["write_file", "apk", 0, 60, 1, 1],
+["replace_text", "apk", 0, 60, 1, 1],
+["run_command", "shell", 0, 60, 1, 0],
+["grab_logcat", "android", 1, 60, 0, 0],
+["analyze", "apk", 1, 300, 0, 0],
+["pack_apk", "apk", 0, 600, 1, 1],
+["copy_file", "apk", 0, 120, 1, 1],
+["move_file", "apk", 0, 120, 1, 1],
+["delete_file", "apk", 0, 120, 1, 1],
+["manifest_info", "apk", 1, 60, 0, 0],
+["manifest_edit", "apk", 0, 120, 1, 1],
+["dex_replace_string", "apk", 0, 300, 1, 1],
+["arsc_strings", "apk", 1, 120, 0, 0],
+["arsc_replace_string", "apk", 0, 120, 1, 1],
+["read_hex", "apk", 1, 60, 0, 0],
+["install_apk", "android", 0, 600, 1, 1],
+["launch_app", "android", 0, 120, 0, 0],
+["force_stop", "android", 0, 60, 1, 0],
+["merge_splits", "apk", 0, 300, 1, 1],
+["task_plan", "agent", 0, 60, 0, 0],
+["task_step", "agent", 0, 60, 0, 0],
+["dex_index", "apk", 1, 300, 0, 0],
+["dex_xref", "apk", 1, 300, 0, 0],
+["method_detail", "apk", 1, 300, 0, 0],
+["compare_apk", "apk", 1, 300, 0, 0],
+["workspace_stats", "project", 1, 120, 0, 0],
+["build_history", "project", 1, 60, 0, 0],
+["screenshot", "android", 0, 60, 0, 1],
+["test_script", "android", 0, 600, 0, 1],
+["crash_analyze", "android", 1, 60, 0, 0],
+["resource_lookup", "apk", 1, 120, 0, 0],
+["validate_changes", "apk", 1, 300, 0, 0],
+["ai_memory_rebuild", "agent", 0, 300, 0, 1],
+["lsposed_plugin_list", "plugin", 1, 60, 0, 0],
+["lsposed_plugin_save", "plugin", 0, 60, 1, 0],
+["lsposed_probe_log", "plugin", 1, 60, 0, 0]].forEach(function(a){TOOL_SPECS[a[0]]={name:a[0],category:a[1],readOnly:!!a[2],timeoutSec:a[3],confirm:!!a[4],injectBlocked:!!a[5]}});
+function toolSpec(name){return TOOL_SPECS[name]||null}
+var INJECT_BLOCKED_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].injectBlocked)INJECT_BLOCKED_TOOLS[n]=1});
 function modeToolNameBlocked(name){
   name=String(name||'');
   return !!INJECT_BLOCKED_TOOLS[name]||name.indexOf('mcp__')===0;
 }
 /* run_command 注入模式拦截（纯函数，启发式而非沙箱）：只读命令放行，
  * 明显写文件/改包/安装命令拦截并给出原因。个人自用口径，明示不静默。 */
+/* 引号感知分段/分词/掩码（v3.9.3，与 Java InjectGuard 同口径）：
+ * ; & | && || 换行只在引号外算分隔符，grep -E 'error|mount'
+ * 引号里的 mount 不是命令，不误拦；引号内空格不切词。 */
+function shellMaskQuoted(s){
+  var out='',quote='';
+  for(var i=0;i<s.length;i++){
+    var c=s[i];
+    if(quote==="'"){if(c==="'"){quote='';out+=c}continue}
+    if(quote==='"'){
+      if(c==='\\'&&i+1<s.length){i++;continue}
+      if(c==='"'){quote='';out+=c}
+      continue;
+    }
+    if(c==='\\'&&i+1<s.length){out+=c+s[++i];continue}
+    if(c==="'"||c==='"')quote=c;
+    out+=c;
+  }
+  return out;
+}
+function shellSplitSegments(s){
+  var out=[],cur='',quote='';
+  for(var i=0;i<s.length;i++){
+    var c=s[i];
+    if(quote==="'"){cur+=c;if(c==="'")quote='';continue}
+    if(quote==='"'){
+      cur+=c;
+      if(c==='\\'&&i+1<s.length)cur+=s[++i];
+      else if(c==='"')quote='';
+      continue;
+    }
+    if(c==='\\'&&i+1<s.length){cur+=c+s[++i];continue}
+    if(c==="'"||c==='"'){quote=c;cur+=c;continue}
+    if(c==='\n'||c===';'){out.push(cur);cur='';continue}
+    if(c==='|'||c==='&'){
+      if(c==='&'&&i+1<s.length&&/[0-9]/.test(s[i+1])){cur+=c;continue}
+      if(i+1<s.length&&s[i+1]===c)i++;
+      out.push(cur);cur='';continue;
+    }
+    cur+=c;
+  }
+  out.push(cur);
+  return out;
+}
+function shellSplitTokens(seg){
+  var out=[],cur='',quote='';
+  for(var i=0;i<seg.length;i++){
+    var c=seg[i];
+    if(quote==="'"){cur+=c;if(c==="'")quote='';continue}
+    if(quote==='"'){
+      cur+=c;
+      if(c==='\\'&&i+1<seg.length)cur+=seg[++i];
+      else if(c==='"')quote='';
+      continue;
+    }
+    if(c==='\\'&&i+1<seg.length){cur+=c+seg[++i];continue}
+    if(c==="'"||c==='"'){quote=c;cur+=c;continue}
+    if(/\s/.test(c)){if(cur){out.push(cur);cur=''}continue}
+    cur+=c;
+  }
+  if(cur)out.push(cur);
+  return out;
+}
 function injectShellBlockReason(cmd,ws){
   var s=String(cmd==null?'':cmd);
   if(!s.trim())return '命令为空';
@@ -169,16 +276,16 @@ function injectShellBlockReason(cmd,ws){
     if(r)return r;
   }
   /* 重定向写文件（去掉引号内文本再查，grep 'a>b' 不误伤；>/dev/null、2>&1 放行） */
-  var noQuote=s.replace(/'[^']*'/g,"''").replace(/"[^"]*"/g,'""');
+  var noQuote=shellMaskQuoted(s);
   var redir=noQuote.match(/(?:^|[\s;|&])\d*>>?\s*([^\s;|&]+)/);
   if(redir&&redir[1]!=='/dev/null'&&!/^&\d+$/.test(redir[1]))
     return 'shell 重定向写文件（'+redir[1]+'）';
   if(/>\s*\(/.test(noQuote))return 'shell 进程替换写出';
-  var segments=s.split(/\n|;|&&|\|\||\|/);
+  var segments=shellSplitSegments(s);
   for(var i=0;i<segments.length;i++){
     var seg=segments[i].trim();
     if(!seg)continue;
-    var tokens=seg.split(/\s+/).filter(Boolean);
+    var tokens=shellSplitTokens(seg);
     /* 跳过 env 赋值与 sudo/busybox/toybox/command/exec/xargs 前缀看真命令 */
     var j=0;
     while(j<tokens.length&&(/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[j])||
@@ -186,7 +293,7 @@ function injectShellBlockReason(cmd,ws){
     if(j>=tokens.length)continue;
     var base=tokens[j].replace(/^.*\//,'').replace(/^['"]|['"]$/g,'');
     var rest=tokens.slice(j+1).join(' ');
-    var segNoQuote=seg.replace(/'[^']*'/g,"''").replace(/"[^"]*"/g,'""');
+    var segNoQuote=shellMaskQuoted(seg);
     var touchesWs=!!workspace&&seg.indexOf(workspace)>=0;
     var apkLike=/\.(apk|dex|arsc)\b|AndroidManifest\.xml/.test(seg);
     var tmpOnly=function(tok){return /^(\/tmp\/|\/data\/local\/tmp\/)/.test(String(tok||'').replace(/^['"]|['"]$/g,''))};
@@ -350,7 +457,7 @@ function capChatDom(){
 var chatSink={set html(v){var e=$('chatLog');
   if(e.insertAdjacentHTML)e.insertAdjacentHTML('beforeend',v);else e.innerHTML+=v;
   capChatDom()}};
-function showDiff(path,a,b){
+function showDiff(path,a,b,label){
   var x=String(a).split('\n'),y=String(b).split('\n'),p=0,q=0;
   while(p<x.length&&p<y.length&&x[p]===y[p])p++;
   while(q<x.length-p&&q<y.length-p&&x[x.length-1-q]===y[y.length-1-q])q++;
@@ -378,7 +485,7 @@ function showDiff(path,a,b){
     return '<div class="'+(o[0]==='-'?'del':'add')+'">'+o[0]+' '+esc(o[1])+'</div>'}).join('');
   var trunc=changed.length>200?'<div class="small">…（只显示前 200 行变更，diff 已截断：删 '+delN+' 行、增 '+addN+' 行）</div>':'';
   var big=xm.length*ym.length>4000000?'<div class="small">变更段过大，未做行级对齐，整段删/增显示</div>':'';
-  chatSink.html='<details class="diff"><summary>📝 '+esc(path)+'（事后记录，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
+  chatSink.html='<details class="diff" open><summary>📝 '+esc(path)+'（'+esc(label||'事后记录')+'，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -835,7 +942,43 @@ if(r.sseBuf){streamFeed(r,'\n',true)}
 if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData=[]}
 }
 }
+/* v4.1 Agent 流式：增量拼 content/reasoning/tool_calls（按 index 拼 arguments） */
+var streamHandlers={};
+function newStreamAcc(){return {content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[]}}
+function streamAccDispatch(acc,payload){
+  payload=String(payload||'').trim(); if(!payload||payload==='[DONE]')return;
+  var d;try{d=JSON.parse(payload)}catch(e){return}
+  var err=aiErrorOf(d); if(err){acc.error=err;return}
+  if(!Array.isArray(d.choices)||!d.choices.length)return;
+  var ch=isObj(d.choices[0])?d.choices[0]:{};
+  if(ch.finish_reason)acc.finishReason=ch.finish_reason;
+  var msg=isObj(ch.delta)?ch.delta:(isObj(ch.message)?ch.message:{});
+  acc.reasoning+=aiTextOf(msg.reasoning_content)||aiTextOf(msg.reasoning)||aiTextOf(msg.thinking);
+  acc.content+=aiTextOf(msg.content);
+  if(Array.isArray(msg.tool_calls))msg.tool_calls.forEach(function(tc){
+    if(!isObj(tc))return; var idx=Number.isInteger(tc.index)?tc.index:acc.toolCalls.length;
+    var cur=acc.toolCalls[idx]||(acc.toolCalls[idx]={id:'',type:'function',function:{name:'',arguments:''}});
+    if(tc.id)cur.id=String(tc.id); if(tc.type)cur.type=String(tc.type);
+    if(isObj(tc.function)){if(tc.function.name)cur.function.name+=String(tc.function.name);
+      if(tc.function.arguments)cur.function.arguments+=String(tc.function.arguments);}
+  });
+}
+function streamAccFeed(acc,data,flush){
+  acc.sseBuf+=String(data||''); var lines=acc.sseBuf.split('\n'); acc.sseBuf=flush?'':lines.pop();
+  lines.forEach(function(raw){var line=raw.replace(/\r$/,'');
+    if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}return}
+    if(line.charAt(0)===':')return;
+    if(line.indexOf('data:')===0){acc.sseData.push(line.slice(5).replace(/^ /,''));
+      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){acc.sseData=[];return}
+      try{JSON.parse(j);streamAccDispatch(acc,j);acc.sseData=[]}catch(e){} return}
+    if(/^(event|id|retry):/.test(line))return;
+    if(acc.sseData.length){acc.sseData[acc.sseData.length-1]+=line;
+      var j2=acc.sseData.join('\n').trim(); try{JSON.parse(j2);streamAccDispatch(acc,j2);acc.sseData=[]}catch(e){} return}
+    streamAccDispatch(acc,line);});
+  if(flush&&acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}
+}
 window.__aiStream=function(id,type,status,data){
+var handler=streamHandlers[id]; if(handler){handler(type,status,data);return;}
 var r=activeReq;
 if(!r||r.id!==id||r.done)return;
 r.lastChunkAt=Date.now();
