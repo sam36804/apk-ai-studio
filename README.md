@@ -4,6 +4,12 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## v3.8.2（versionCode 54：v3.8.1 独立复查修复）
+- 修 AI 保存插件失败后插件中心仍显示未保存的新开关状态（假已关闭）：保存失败按文件真值刷新。
+- 修打开插件中心时双通道同步失败不提示：首次落盘/列表修复 prefs 同步失败明示警告（统计行+AI list），修复方向按配置序号取新，不拿旧文件覆盖较新 prefs。
+- 插件分组对 __proto__/constructor 等特殊目标名不再渲染崩溃；重复 id 时点哪行改哪行。
+- 真机未验：插件中心显示、开关重启生效、BRIDGE_OK。
+
 ## v3.8.1（versionCode 53：合并 loop 闭环 + 插件中心显示修复）
 - 以 v3.8.0 为基线合入 loop.js 自主闭环（改包模式系统提示）、HookEntry/PluginConfig 配置序号取新（双通道比 seq，关掉的插件不靠旧 prefs 复活；首次打开插件中心默认探针落盘）、.github workflow 保留。
 - 插件中心显示修复：分组标明「目标应用」，每行序号+插件名+管理目标+类型，类/方法分行，字面 unicode 解码、替换符/控制符清洗，空名兜底带目标；AI 列表同步标明管理目标。
@@ -206,7 +212,7 @@ build.sh 逐项校验版本，不符直接失败。路径用环境变量指定
 （`TOOLS` / `JAVA_HOME` / `BT` / `ANDROID_JAR`），或把工具链放工程内
 `toolchain/`（jdk + android-sdk 布局）；都没设时借用别工程
 `~/workspace/kaiadan_apk/tools` 并大字警告。
-版本在 build.sh 顶部（当前 3.8.0 / versionCode 52），界面
+版本在 build.sh 顶部（当前 3.8.2 / versionCode 54），界面
 `app/web/core.js` 的 `APP_VERSION` 必须同步，不一致拒绝构建。
 `VERSION_NAME`/`VERSION_CODE` 可用环境变量覆盖但会校验格式（防路径穿越）；
 同版产物已存在时拒绝覆盖，重打同版显式 `ALLOW_OVERWRITE=1 bash build.sh`。
