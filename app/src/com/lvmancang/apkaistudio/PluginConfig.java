@@ -13,6 +13,13 @@ import java.util.List;
  * 配置存工坊私有目录文件 + SharedPreferences 双写：目标进程主通道
  * XSharedPreferences（包可见性下 ContentProvider 查询在 targetSdk>=30
  * 的应用里返回 null，插件不生效），Provider 只读导出作兜底。
+ *
+ * v3.7.1：双写文本首行带序号 `#meta\t<seq>`（旧解析器字段数不足
+ * 自动跳过，向后兼容）。保存时 seq 取文件/prefs 两边最大值+1，
+ * 两路写同一份带序号文本；注入端两路都读、按 seq 取新者，prefs
+ * 同步失败留下的旧配置盖不过文件里的新配置（关掉的插件不复活）。
+ * 无序号的旧配置 seq=0，两边同为 0 时以文件为准（文件先写、
+ * 是真相源，旧版 prefs 同步失败的残留由此被文件纠正）。
  */
 public final class PluginConfig {
     public static final String TYPE_PROBE = "probe";
@@ -36,10 +43,12 @@ public final class PluginConfig {
     }
 
     /**
-     * 首次无配置时工坊插件页展示的默认：一个启用的 BRIDGE_OK 探针
-     * （所有作用域）。仅供界面展示，用户保存一次后才落盘生效；
-     * HookEntry 读不到配置时绝不回退到此默认（fail-closed，
-     * 防已禁用插件因配置缺失/损坏复活）。
+     * 默认探针：一个启用的 BRIDGE_OK 探针（所有作用域）。
+     * v3.7.1 起首次列出插件（配置文件不存在）时由工坊真正落盘
+     * 并同步 prefs，界面显示「已打开」与实际生效一致，新用户按
+     * 页面步骤重启目标即可看到 BRIDGE_OK。HookEntry 读不到配置
+     * 时仍绝不回退到此默认（fail-closed，防已禁用插件因配置
+     * 缺失/损坏复活）；空文件（删光插件）不重新落盘默认探针。
      */
     public static String defaultText() {
         Plugin p = new Plugin();
@@ -60,7 +69,7 @@ public final class PluginConfig {
             if (f.size() < 4) continue;
             Plugin p = new Plugin();
             p.id = f.get(0).trim();
-            if (p.id.isEmpty()) continue;
+            if (p.id.isEmpty() || p.id.startsWith("#")) continue;
             p.enabled = "1".equals(f.get(1).trim());
             p.target = f.get(2).trim();
             p.type = TYPE_METHOD_LOG.equals(f.get(3).trim())
@@ -85,6 +94,73 @@ public final class PluginConfig {
               .append(esc(p.method)).append('\n');
         }
         return sb.toString();
+    }
+
+    /** 配置序号：首行 `#meta\t<seq>`；无/坏序号按 0（旧版配置）。 */
+    public static long seqOf(String text) {
+        if (text == null) return 0;
+        int nl = text.indexOf('\n');
+        String first = (nl < 0 ? text : text.substring(0, nl)).trim();
+        if (!first.startsWith("#meta\t")) return 0;
+        try {
+            long v = Long.parseLong(first.substring(6).trim());
+            return v > 0 ? v : 0;
+        } catch (Exception e) { return 0; }
+    }
+
+    /** 给配置文本打序号（剥掉旧 #meta 行与 #warn 行后加新首行）。 */
+    public static String withSeq(String text, long seq) {
+        StringBuilder body = new StringBuilder();
+        if (text != null) {
+            for (String line : text.split("\n")) {
+                String t = line.trim();
+                if (t.startsWith("#meta\t") || t.startsWith("#warn\t"))
+                    continue;
+                if (line.isEmpty() && body.length() == 0) continue;
+                body.append(line).append('\n');
+            }
+        }
+        return "#meta\t" + seq + "\n" + body.toString();
+    }
+
+    /** 下一个序号：两边现有最大值+1（任一为 null 按 0）。 */
+    public static long nextSeq(String a, String b) {
+        return Math.max(seqOf(a), seqOf(b)) + 1;
+    }
+
+    /**
+     * 首次落盘判定（纯逻辑）：配置文件不存在（existing==null 且
+     * 文件确实不存在，由调用方确认，损坏文件不算不存在）时返回
+     * 应落盘的默认探针文本（序号=prefs 现有序号+1，盖过任何旧
+     * prefs 残留）；文件已存在（含空文件=删光插件）返回 null，
+     * 不覆盖、不复活默认探针。
+     */
+    public static String firstPersistText(String existingFileText,
+                                          String prefsText) {
+        if (existingFileText != null) return null;
+        return withSeq(defaultText(), nextSeq(null, prefsText));
+    }
+
+    /**
+     * 注入端双通道取新（纯逻辑）：
+     * - fileReachable=true 表示 Provider 查询成功拿到行（文件
+     *   文本可为 null=文件不存在）：文件不存在一律 fail-closed
+     *   返回 null，绝不拿 prefs 残留复活（正常路径 prefs 必有
+     *   对应文件，文件没了说明配置已被清/删）；文件存在则按
+     *   seq 取新者，同 seq（含旧版双 0）以文件为准。
+     * - fileReachable=false 表示 Provider 查不到（包可见性/超时/
+     *   异常，无法核对新鲜度）：退回 prefs 文本（可为 null=
+     *   两路皆无，fail-closed）。这是 XSharedPreferences 主通道
+     *   的存在意义，不能因 Provider 不可见就全关插件；prefs
+     *   同步持续失败且 Provider 又不可见时旧配置可能残留，
+     *   靠保存端同步失败警告+作废旧 prefs 兜底（见 MainActivity）。
+     */
+    public static String chooseConfig(String prefsText, String fileText,
+                                      boolean fileReachable) {
+        if (!fileReachable) return prefsText;
+        if (fileText == null) return null;
+        if (prefsText == null) return fileText;
+        return seqOf(prefsText) > seqOf(fileText) ? prefsText : fileText;
     }
 
     /** 对某包生效的插件子集 */

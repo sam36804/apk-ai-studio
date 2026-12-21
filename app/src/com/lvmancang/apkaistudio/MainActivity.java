@@ -85,7 +85,14 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(bridge, "AndroidBridge");
         setContentView(webView);
         webView.loadUrl("file:///android_asset/index.html");
-        handleShareIntent(getIntent());
+        Intent startIntent = getIntent();
+        if (startIntent != null && "com.lvmancang.apkaistudio.INSTALL_STATUS"
+                .equals(startIntent.getAction())) {
+            handleInstallStatus(startIntent);
+            setIntent(new Intent(this, MainActivity.class));
+        } else {
+            handleShareIntent(startIntent);
+        }
     }
 
 
@@ -107,6 +114,7 @@ public class MainActivity extends Activity {
         if (intent != null && "com.lvmancang.apkaistudio.INSTALL_STATUS"
                 .equals(intent.getAction())) {
             handleInstallStatus(intent);
+            setIntent(new Intent(this, MainActivity.class));
             return;
         }
         handleShareIntent(intent);
@@ -130,10 +138,20 @@ public class MainActivity extends Activity {
                 return;
             }
         }
-        String r = status == android.content.pm.PackageInstaller.STATUS_SUCCESS
-                ? "OK 安装成功，重启工坊即是新版"
-                : "ERROR: 安装未完成（status=" + status + "）"
-                    + (msg == null ? "" : "：" + msg);
+        String r;
+        if (status == android.content.pm.PackageInstaller.STATUS_SUCCESS)
+            r = "OK 安装成功，重启工坊即是新版";
+        else if (status == android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED)
+            r = "ERROR: 安装已取消，更新包还在，可再次安装";
+        else if (status == android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT
+                || status == android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE)
+            r = "ERROR_SIGNATURE: 签名不一致无法覆盖安装。先备份工坊数据，"
+                + "卸载旧版，再到 GitHub Releases 下载正式包安装（卸载会清空数据）";
+        else if (status == android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE)
+            r = "ERROR: 存储空间不足，清理后可再次安装（更新包还在）";
+        else
+            r = "ERROR: 安装未完成（status=" + status + "）"
+                + (msg == null ? "" : "：" + msg);
         queueJs("window.__updateInstallResult && window.__updateInstallResult("
                 + JSONObject.quote(r) + ")");
     }
@@ -1769,6 +1787,20 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void callAsync(final String id, final String method,
                               final String argsJson, final String kind) {
+            callAsyncMode(id, method, argsJson, kind, "", "");
+        }
+
+        /**
+         * 带任务工作模式的异步桥：前端 bridgeCall 对 Agent 任务传
+         * run.workMode（pack/inject，任务启动时快照）与工作区路径，
+         * dispatch 执行前过 InjectGuard，注入任务的改包类桥调用与
+         * shell 写命令在 Java 侧也被拒并明示。手动 UI 调用不带模式
+         * （workMode 空），不受注入拦截限制。启发式判定，非沙箱。
+         */
+        @JavascriptInterface
+        public void callAsyncMode(final String id, final String method,
+                              final String argsJson, final String kind,
+                              final String workMode, final String ws) {
             final String k = "agent".equals(kind) ? "agent" : "ui";
             if (id == null || id.isEmpty()) return;
             java.util.concurrent.FutureTask<Void> ft =
@@ -1783,7 +1815,7 @@ public class MainActivity extends Activity {
                     try {
                         checkInterrupted();
                         JSONArray a = new JSONArray(argsJson == null ? "[]" : argsJson);
-                        result = dispatch(method, a);
+                        result = dispatch(method, a, workMode, ws);
                         // 非进程工具可能吞掉中断照常完成：已落盘的如实回报结果，
                         // 不假装"已取消什么都没发生"；未落盘的由各工具自己
                         // checkInterrupted/报告 PARTIAL。
@@ -1860,8 +1892,21 @@ public class MainActivity extends Activity {
             executor.shutdownNow();
         }
 
-        private String dispatch(String m, JSONArray a) throws Exception {
+        private String dispatch(String m, JSONArray a, String workMode,
+                                String ws) throws Exception {
             checkInterrupted();
+            // 注入模式 Java 侧真拦截（前端拦截之外的第二道）：改包/写
+            // 文件类桥方法与 shell 写命令在此拒绝，不执行、不静默。
+            if (InjectGuard.isInject(workMode)) {
+                String[] argStrs = new String[a.length()];
+                for (int i = 0; i < a.length(); i++)
+                    argStrs[i] = a.optString(i);
+                String effWs = ws != null && !ws.isEmpty()
+                        ? ws : activeSnap.current().ws;
+                String block = InjectGuard.bridgeBlockReason(
+                        workMode, m, argStrs, effWs);
+                if (!block.isEmpty()) return "ERROR: " + block;
+            }
             if ("clearActiveSnapshot".equals(m)) { clearActiveSnapshot(); return "OK"; }
             if ("clearActiveSnapshotIf".equals(m)) {
                 clearActiveSnapshotIf(a.optString(0), a.optString(1), a.optString(2));
@@ -1888,6 +1933,9 @@ public class MainActivity extends Activity {
             if ("readFile".equals(m)) return readFile(a.optString(0));
             if ("readFileRange".equals(m)) return readFileRange(a.optString(0), a.optLong(1), a.optInt(2, 200000));
             if ("writeFile".equals(m)) return writeFile(a.optString(0), a.optString(1));
+            if ("replaceText".equals(m))
+                return replaceText(a.optString(0), a.optString(1),
+                        a.optString(2), a.optInt(3, 1));
             if ("listDir".equals(m)) return listDir(a.optString(0));
             if ("searchWorkspace".equals(m)) return searchWorkspace(a.optString(0), a.optString(1));
             if ("searchWorkspaceEx".equals(m)) return searchWorkspaceEx(a.optString(0), a.optString(1), a.optBoolean(2), a.optString(3));
@@ -1918,6 +1966,18 @@ public class MainActivity extends Activity {
             if ("downloadUpdate".equals(m))
                 return downloadUpdate(a.optString(0), a.optString(1), a.optLong(2));
             if ("installUpdate".equals(m)) return installUpdate(a.optString(0));
+            if ("dexIndex".equals(m)) return dexIndex(a.optString(0));
+            if ("dexXref".equals(m)) return dexXref(a.optString(0), a.optString(1), a.optString(2));
+            if ("methodDetail".equals(m)) return methodDetail(a.optString(0), a.optString(1), a.optString(2));
+            if ("compareApk".equals(m)) return compareApk(a.optString(0), a.optString(1));
+            if ("workspaceStats".equals(m)) return workspaceStats(a.optString(0));
+            if ("buildHistory".equals(m)) return buildHistory(a.optString(0));
+            if ("screenshot".equals(m)) return screenshot(a.optString(0));
+            if ("testScript".equals(m)) return testScript(a.optString(0), a.optString(1));
+            if ("crashAnalyze".equals(m)) return crashAnalyze(a.optString(0));
+            if ("resourceLookup".equals(m)) return resourceLookup(a.optString(0), a.optString(1));
+            if ("validateChanges".equals(m)) return validateChanges(a.optString(0));
+            if ("aiMemoryRebuild".equals(m)) return aiMemoryRebuild(a.optString(0));
             return "ERROR: 未知异步方法 " + m;
         }
 
@@ -3556,7 +3616,8 @@ public class MainActivity extends Activity {
                     return "ERROR: 目标必须是普通文件，且不能是符号链接";
                 if (target.length() > 4L * 1024 * 1024)
                     return "ERROR: 文件超过 4MB，拒绝整文件补丁";
-                // 直接读字节，不用 readFile 的 "ERROR:" 前缀判错（正文以 ERROR: 开头会被误拒）
+                // 直接读字节，不用 readFile 的 "ERROR:" 前缀判错
+                //（正文以 ERROR: 开头会被误拒，v3.7 线此修合入）
                 byte[] raw = java.nio.file.Files.readAllBytes(target.toPath());
                 for (byte b : raw) if (b == 0)
                     return "ERROR: 二进制文件，不能文本补丁";
@@ -3591,7 +3652,14 @@ public class MainActivity extends Activity {
                 out.append(before, pos, before.length());
                 String result = writeFileLocked(path, out.toString());
                 if (!"OK".equals(result)) return result;
-                return "[状态: verified] 精确补丁已原子写入；匹配 " + count
+                // 回读逐字比对才报 verified，不凭写入调用成功假报
+                String after = new String(
+                        java.nio.file.Files.readAllBytes(target.toPath()),
+                        "UTF-8");
+                if (!after.equals(out.toString()))
+                    return "[状态: partial] 精确补丁已写入但回读内容与预期"
+                            + "不一致，请重新读取文件确认；匹配 " + count + " 处";
+                return "[状态: verified] 精确补丁已原子写入并回读确认；匹配 " + count
                         + " 处；原文件 " + before.length() + " 字符，新文件 "
                         + out.length() + " 字符；SHA-256 " + sha256(target);
             } catch (InterruptedException e) {
@@ -3959,6 +4027,7 @@ public class MainActivity extends Activity {
                             "打包产物验证失败，不要安装（产物保留供排查）\n"
                                     + packMsg + restoreNote, checks, warns);
                 }
+                recordBuildHistory(wsPath, signed.getAbsolutePath(), packStatus);
                 return Verify.result(packStatus, packMsg, checks, warns);
             } catch (Exception e) {
                 // 失败：恢复工作区 Manifest、删残产物；恢复/删除失败如实报告，
@@ -4416,6 +4485,9 @@ public class MainActivity extends Activity {
                             +(out.isEmpty()?"":"\n"+out);
                     if(r.timeout)return "PARTIAL 命令超时，结果未知: "+cmd
                             +(out.isEmpty()?"":"\n"+out);
+                    if(r.exit!=0)
+                        return "ERROR: "+cmd+" 失败 [exit="+r.exit+"]"
+                                +(out.isEmpty()?"":"\n"+out);
                     if("clearData".equals(action)&&!out.contains("Success"))
                         return "ERROR: 清除数据失败\n"+out;
                     return "OK "+cmd+(out.isEmpty()?"":"\n"+out);
@@ -4457,23 +4529,81 @@ public class MainActivity extends Activity {
         /** 配置同步到 MODE_WORLD_READABLE prefs 供 XSharedPreferences 读。
          *  LSPosed 接管该模式的 prefs 存储/权限，目标进程不受包可见性限制。
          *  同步失败不阻断文件保存，但返回 false 供界面明示。 */
+        private android.content.SharedPreferences pluginPrefs(){
+            return getSharedPreferences(PluginConfig.PREFS_NAME,
+                    android.content.Context.MODE_WORLD_READABLE);
+        }
+        private String readPluginPrefs(){
+            try{
+                android.content.SharedPreferences sp=pluginPrefs();
+                if(!sp.contains(PluginConfig.PREFS_KEY))return null;
+                return sp.getString(PluginConfig.PREFS_KEY,null);
+            }catch(Exception e){ return null; }
+        }
         private boolean syncPluginPrefs(String text){
             try{
-                android.content.SharedPreferences sp=getSharedPreferences(
-                        PluginConfig.PREFS_NAME,
-                        android.content.Context.MODE_WORLD_READABLE);
-                return sp.edit().putString(PluginConfig.PREFS_KEY,text).commit();
-            }catch(Exception e){ return false; }
+                if(pluginPrefs().edit()
+                        .putString(PluginConfig.PREFS_KEY,text).commit())
+                    return true;
+            }catch(Exception e){ /* 落到作废旧 prefs */ }
+            try{ pluginPrefs().edit()
+                    .remove(PluginConfig.PREFS_KEY).commit(); }
+            catch(Exception ignored){}
+            return false;
+        }
+        /** 首次无配置：默认探针真正落盘（带序号盖过旧 prefs），
+         *  界面显示已打开与实际生效一致；已有文件（含空）不动。 */
+        private String firstPersistPluginConfig()throws Exception{
+            java.io.File f=PluginConfigProvider.configFile(MainActivity.this);
+            String raw=PluginConfigProvider.readConfigForHook(MainActivity.this);
+            if(raw!=null||f.isFile())return null;
+            String first=PluginConfig.firstPersistText(null,readPluginPrefs());
+            writeBytesAtomic(f,first.getBytes("UTF-8"));
+            syncPluginPrefs(first);
+            return first;
         }
         @JavascriptInterface
         public String lsposedPluginList(){
             try{
                 // 旧版只有文件配置时顺手同步到 prefs（文件不存在不写，
                 // 不把默认探针落盘，保持 fail-closed 语义）
+                String first=firstPersistPluginConfig();
+                if(first!=null)return first;
                 String raw=PluginConfigProvider.readConfigForHook(
                         MainActivity.this);
-                if(raw!=null) syncPluginPrefs(raw);
+                if(raw!=null&&!raw.equals(readPluginPrefs()))
+                    syncPluginPrefs(raw);
                 return PluginConfigProvider.readConfig(MainActivity.this);
+            }
+            catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
+        /**
+         * 带 saved 标记的插件列表：JSON {"saved":bool,"text":"..."}。
+         * saved=false 表示从未保存、text 只是默认探针展示（未落盘、
+         * 未生效），前端据此明示，不再靠同 id 启发式猜；用户真保存
+         * 了仅一个同 id 全作用域探针时 saved=true，不误标。配置
+         * 文件损坏/过大仍回 ERROR，不拿默认探针冒充。
+         */
+        @JavascriptInterface
+        public String lsposedPluginListEx(){
+            try{
+                boolean saved=PluginConfigProvider.hasSavedConfig(
+                        MainActivity.this);
+                String text;
+                if(saved){
+                    text=PluginConfigProvider.readConfig(MainActivity.this);
+                    if(!text.equals(readPluginPrefs()))
+                        syncPluginPrefs(text);
+                }else{
+                    // v3.8.1 首次打开插件中心即落盘默认探针，
+                    // saved 回 true 与实际生效一致（不再展示假打开）
+                    text=firstPersistPluginConfig();
+                    saved=true;
+                }
+                JSONObject o=new JSONObject();
+                o.put("saved",saved);
+                o.put("text",text);
+                return o.toString();
             }
             catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
@@ -4486,12 +4616,23 @@ public class MainActivity extends Activity {
                     if(!pl.target.isEmpty()&&!isValidPkg(pl.target))
                         return "ERROR: 目标包名不合法: "+pl.target;
                 }
-                String serialized=PluginConfig.serialize(list);
+                long seq=PluginConfig.nextSeq(
+                        PluginConfigProvider.readConfigForHook(
+                                MainActivity.this),
+                        readPluginPrefs());
+                String serialized=PluginConfig.withSeq(
+                        PluginConfig.serialize(list),seq);
                 writeBytesAtomic(PluginConfigProvider.configFile(MainActivity.this),
                         serialized.getBytes("UTF-8"));
                 boolean prefsOk=syncPluginPrefs(serialized);
-                return "OK 已保存 "+list.size()+" 个插件。重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。"
-                        +(prefsOk?"":"警告：SharedPreferences 同步失败，目标进程可能读不到配置（包可见性），请重试保存。");
+                if(!prefsOk)
+                    // PARTIAL 前缀明示：文件已写但 prefs 同步失败，
+                    // 目标进程可能读旧配置（已禁用插件可能复活），
+                    // 不得宣称已生效；前端 lpSaveVerdict 兼容此格式。
+                    return "PARTIAL 已保存 "+list.size()+" 个插件到文件，但 "
+                            +"SharedPreferences 同步失败：目标进程可能读旧配置"
+                            +"（已禁用插件可能复活），请重试保存。";
+                return "OK 已保存 "+list.size()+" 个插件。重启目标应用后生效（先在 LSPosed 启用工坊并勾目标作用域）。";
             }catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
 
@@ -6055,6 +6196,283 @@ public class MainActivity extends Activity {
 
 
 
+
+        // ---- v3.5 任务中心桥接 ----
+        private byte[][] wsDexBytes(String ws) throws Exception {
+            java.util.List<File> fs = wsDexFiles(ws);
+            byte[][] arr = new byte[fs.size()][];
+            for (int i = 0; i < fs.size(); i++)
+                arr[i] = java.nio.file.Files.readAllBytes(fs.get(i).toPath());
+            return arr;
+        }
+        @JavascriptInterface
+        public String dexIndex(String ws) {
+            try { checkInterrupted();
+                byte[][] dexes = wsDexBytes(ws);
+                if (dexes.length == 0) return "ERROR: 工作区无 classes*.dex";
+                return new DexIndex(dexes).indexSummary();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: dex 索引失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String dexXref(String ws, String kind, String query) {
+            try { checkInterrupted();
+                byte[][] dexes = wsDexBytes(ws);
+                if (dexes.length == 0) return "ERROR: 工作区无 classes*.dex";
+                return new DexIndex(dexes).xrefText(
+                        kind == null ? "" : kind,
+                        query == null ? "" : query, 200);
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: xref 失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String methodDetail(String ws, String cls, String method) {
+            try { checkInterrupted();
+                byte[][] dexes = wsDexBytes(ws);
+                if (dexes.length == 0) return "ERROR: 工作区无 classes*.dex";
+                return new DexIndex(dexes).methodDetailText(
+                        (cls == null ? "" : cls) + "->"
+                        + (method == null ? "" : method))
+                        + "\n注：smali 风格反汇编子集，未覆盖指令已标注；"
+                        + "Java 反编译未集成 JADX，不冒充。";
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 方法详情失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String compareApk(String a, String b) {
+            try { checkInterrupted();
+                return ProjectOps.compareApk(new File(a == null ? "" : a),
+                        new File(b == null ? "" : b)).toText();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: APK 对比失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String workspaceStats(String ws) {
+            try { checkInterrupted();
+                if (ws == null || ws.isEmpty()) return "ERROR: 未选择工作区";
+                return ProjectOps.workspaceStats(new File(ws)).toText();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 工作区统计失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String buildHistory(String ws) {
+            try {
+                if (ws == null || ws.isEmpty()) return "ERROR: 未选择工作区";
+                File f = new File(ws, ".ai/build_history.json");
+                if (!f.exists()) return "（暂无构建历史；打包成功后自动记录到 .ai/build_history.json）";
+                return new String(java.nio.file.Files.readAllBytes(f.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            } catch (Exception e) { return "ERROR: 构建历史读取失败: " + e.getMessage(); }
+        }
+        void recordBuildHistory(String ws, String apkPath, String status) {
+            try {
+                File dir = new File(ws, ".ai"); dir.mkdirs();
+                ProjectOps.BuildRecord rec = ProjectOps.BuildRecord.ofArtifact(
+                        new File(apkPath), "", "test-or-custom", status, "");
+                ProjectOps.appendBuildRecord(
+                        new File(dir, "build_history.json"), rec);
+            } catch (Exception ignored) { }
+        }
+        @JavascriptInterface
+        public String screenshot(String ws) {
+            try { checkInterrupted();
+                String base = (ws == null || ws.isEmpty())
+                        ? getCacheDir().getAbsolutePath() : ws;
+                File dir = new File(base, "tests"); dir.mkdirs();
+                File out = new File(dir, "shot-" + System.currentTimeMillis() + ".png");
+                CmdResult r = runSu("screencap -p " + out.getAbsolutePath(), 30000);
+                if (out.exists() && out.length() > 0)
+                    return "[状态: verified] 截图已保存: " + out.getAbsolutePath()
+                            + " (" + out.length() + " 字节)";
+                return "ERROR: 截屏失败（需 root）: " + (r.out + r.err).trim();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 截屏失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String testScript(String ws, String script) {
+            try { checkInterrupted();
+                ProjectOps.ParseResult pr = ProjectOps.parseScript(
+                        script == null ? "" : script);
+                if (!pr.ok()) return "ERROR: 测试脚本解析失败:\n"
+                        + String.join("\n", pr.errors);
+                java.util.List<String> problems =
+                        ProjectOps.validateSteps(pr.steps);
+                if (!problems.isEmpty()) return "ERROR: 测试脚本校验失败:\n"
+                        + String.join("\n", problems);
+                ProjectOps.TestReport report = new ProjectOps.TestReport(
+                        "test_script", System.currentTimeMillis(), null);
+                int idx = 0;
+                for (ProjectOps.Step step : pr.steps) {
+                    checkInterrupted();
+                    String cmd = ProjectOps.toShellCommand(step);
+                    long t0 = System.currentTimeMillis();
+                    int exit = 0; String out = "";
+                    if (cmd == null || cmd.isEmpty()) {
+                        out = "(无 shell 命令步骤)";
+                    } else {
+                        CmdResult r = runSu(cmd, 60000);
+                        exit = r.exit;
+                        out = (r.out + r.err).trim()
+                                + (r.timeout ? "\n[超时]" : "")
+                                + (r.cancelled ? "\n[已取消]" : "");
+                        if (r.timeout || r.cancelled) exit = -1;
+                    }
+                    report.results.add(new ProjectOps.StepResult(++idx, step,
+                            cmd == null ? "" : cmd, exit, out,
+                            System.currentTimeMillis() - t0));
+                }
+                String head = pr.warnings.isEmpty() ? ""
+                        : "警告: " + String.join("; ", pr.warnings) + "\n";
+                return head + report.toText()
+                        + (report.allPassed() ? "[状态: verified] 测试脚本全过"
+                           : "[状态: failed] 测试脚本有失败步骤，见上");
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 测试脚本失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String crashAnalyze(String pkg) {
+            try { checkInterrupted();
+                String log = logcat(pkg == null ? "" : pkg, 4000);
+                if (log.startsWith("ERROR")) return log;
+                return ProjectOps.analyzeLogcat(log, pkg == null ? "" : pkg).toText();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 崩溃分析失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String resourceLookup(String ws, String query) {
+            try { checkInterrupted();
+                String q = query == null ? "" : query.trim();
+                if (q.isEmpty()) return "ERROR: 查询为空";
+                StringBuilder sb = new StringBuilder();
+                File arsc = new File(ws, "resources.arsc");
+                if (arsc.exists()) {
+                    byte[] data = java.nio.file.Files.readAllBytes(arsc.toPath());
+                    java.util.List<Arsc.Entry> hits = Arsc.listStrings(data, q, 100);
+                    sb.append("arsc 字符串命中 ").append(hits.size())
+                      .append("（总数 ").append(Arsc.countStrings(data, q)).append("）\n");
+                    for (Arsc.Entry h : hits)
+                        sb.append('#').append(h.index).append('\t')
+                          .append(h.value == null ? "" : h.value).append('\n');
+                } else sb.append("工作区无 resources.arsc\n");
+                String mf = manifestInfo(ws);
+                if (mf != null && mf.contains(q))
+                    sb.append("Manifest 中出现该字符串（见 manifest_info 全文）\n");
+                sb.append("注：资源 ID↔名称完整映射依赖 arsc 类型表解析，"
+                        + "当前为字符串池+Manifest 查找，未覆盖项明示。");
+                return sb.toString();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 资源查找失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String validateChanges(String ws) {
+            StringBuilder sb = new StringBuilder();
+            boolean allOk = true;
+            try { checkInterrupted();
+                String mf = manifestInfo(ws);
+                boolean mfOk = mf != null && !mf.startsWith("ERROR");
+                sb.append(mfOk ? "✓ Manifest 可解析\n" : "✗ Manifest 解析失败: " + mf + "\n");
+                allOk &= mfOk;
+                java.util.List<File> dexes = wsDexFiles(ws);
+                if (dexes.isEmpty()) { sb.append("✗ 无 dex\n"); allOk = false; }
+                for (File d : dexes) {
+                    byte[] data = java.nio.file.Files.readAllBytes(d.toPath());
+                    boolean ok = DexTools.validate(data);
+                    String v = ok ? "" : DexTools.validateError(data);
+                    sb.append(ok ? "✓ " : "✗ ").append(d.getName())
+                      .append(" 结构校验").append(ok ? "通过" : ": " + v).append('\n');
+                    allOk &= ok;
+                }
+                File arsc = new File(ws, "resources.arsc");
+                if (arsc.exists()) {
+                    byte[] data = java.nio.file.Files.readAllBytes(arsc.toPath());
+                    Arsc.Info info = Arsc.info(data);
+                    boolean ok = info != null;
+                    sb.append(ok ? "✓ resources.arsc 可复读\n" : "✗ resources.arsc 复读失败\n");
+                    allOk &= ok;
+                } else sb.append("- 无 resources.arsc（未验证）\n");
+                sb.append(allOk ? "[状态: verified] 静态校验全过（运行验证仍需安装启动）"
+                        : "[状态: failed] 静态校验有失败项，见上");
+                return sb.toString();
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: 校验失败: " + e.getMessage(); }
+        }
+        @JavascriptInterface
+        public String aiMemoryRebuild(String ws) {
+            try { checkInterrupted();
+                if (ws == null || ws.isEmpty()) return "ERROR: 未选择工作区";
+                File dir = new File(ws, ".ai"); dir.mkdirs();
+                String report = analyzeWorkspace(ws);
+                String mf = manifestInfo(ws);
+                String dexIdx = "";
+                try { dexIdx = dexIndex(ws); } catch (Exception ignored) { }
+                long now = System.currentTimeMillis();
+                String ts = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss",
+                        java.util.Locale.CHINA).format(new java.util.Date(now));
+                writeText(new File(dir, "project.json"),
+                        "{\"workspace\":\"" + ws.replace("\\", "\\\\")
+                        .replace("\"", "\\\"") + "\",\"generatedAt\":\"" + ts
+                        + "\",\"source\":\"analyzeWorkspace+manifestInfo+dexIndex\"}");
+                writeText(new File(dir, "architecture.md"),
+                        "# 架构（生成于 " + ts + "，来源：真实分析报告）\n\n"
+                        + "## 分析报告\n```\n" + truncStr(report, 12000) + "\n```\n"
+                        + "## Manifest\n```\n" + truncStr(mf, 6000) + "\n```\n");
+                writeText(new File(dir, "file_index.json"),
+                        fileIndexJson(new File(ws)));
+                writeText(new File(dir, "symbol_index.json"),
+                        "{\"generatedAt\":\"" + ts + "\",\"dexIndex\":"
+                        + jsonString(dexIdx) + "}");
+                File th = new File(dir, "task_history.json");
+                if (!th.exists()) writeText(th, "[]");
+                File dec = new File(dir, "decisions.md");
+                if (!dec.exists()) writeText(dec, "# 决策记录\n（Agent 追加，勿覆盖）\n");
+                File ki = new File(dir, "known_issues.md");
+                if (!ki.exists()) writeText(ki, "# 已知问题\n（Agent 追加）\n");
+                return "[状态: verified] .ai/ 项目记忆已重建（" + ts
+                        + "）：project.json/architecture.md/file_index.json/"
+                        + "symbol_index.json/task_history.json/decisions.md/known_issues.md";
+            } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (Exception e) { return "ERROR: .ai 记忆重建失败: " + e.getMessage(); }
+        }
+        private String fileIndexJson(File root) {
+            StringBuilder sb = new StringBuilder("{\"generatedAt\":\"")
+                    .append(new java.text.SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss", java.util.Locale.CHINA)
+                            .format(new java.util.Date()))
+                    .append("\",\"files\":[");
+            java.util.List<File> all = new java.util.ArrayList<>();
+            collectFiles(root, all, 2000);
+            boolean first = true;
+            for (File f : all) {
+                String rel = root.toPath().relativize(f.toPath()).toString();
+                if (rel.startsWith(".ai") || rel.startsWith(".snapshots"))
+                    continue;
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"path\":").append(jsonString(rel))
+                  .append(",\"size\":").append(f.length()).append('}');
+            }
+            return sb.append("]}").toString();
+        }
+        private void collectFiles(File d, java.util.List<File> out, int cap) {
+            if (out.size() >= cap) return;
+            File[] fs = d.listFiles();
+            if (fs == null) return;
+            for (File f : fs) {
+                if (out.size() >= cap) return;
+                if (f.isDirectory()) collectFiles(f, out, cap);
+                else out.add(f);
+            }
+        }
+        private String truncStr(String s, int max) {
+            if (s == null) return "";
+            return s.length() <= max ? s : s.substring(0, max)
+                    + "\n…(已截断，共 " + s.length() + " 字)";
+        }
+        private String jsonString(String s) {
+            return "\"" + (s == null ? "" : s.replace("\\", "\\\\")
+                    .replace("\"", "\\\"").replace("\n", "\\n")) + "\"";
+        }
+
         @JavascriptInterface
         public String mergeSplits(String ws) {
             java.util.concurrent.locks.ReentrantLock lock;
@@ -6788,6 +7206,9 @@ public class MainActivity extends Activity {
                 InputStream in = code >= 200 && code < 300
                         ? c.getInputStream() : c.getErrorStream();
                 String body = in == null ? "" : readAllLimited(in, 1000000);
+                if (code == 403 || code == 429)
+                    return "ERROR: GitHub 限流（HTTP " + code
+                        + "），过一会儿再检查（自动检查每天最多一次）";
                 if (code < 200 || code >= 300)
                     return "ERROR: GitHub 返回 HTTP " + code + "，稍后再试";
                 return body;

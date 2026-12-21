@@ -30,11 +30,16 @@ import java.util.concurrent.TimeoutException;
  * 日志口径：INJECTED 只代表模块注入了目标进程（还没读配置/插件
  * 未生效）；BRIDGE_OK 只在有插件实际生效时打（探针已启用或
  * method_log 已成功挂上），全禁用/配置读不到绝不打 BRIDGE_OK。
- * 配置主通道 XSharedPreferences（v3.1.3）：Android 11 包可见性下
- * targetSdk>=30 的目标应用查工坊 ContentProvider 返回 null，插件
- * 不生效；XSharedPreferences 不受此限。Provider 查询仅作兜底。
- * 两路都读不到（缺失/损坏/超时/异常）一律 fail-closed：不启用
- * 任何探针，绝不回退默认探针使已禁用插件复活。
+ * 配置双通道（v3.7.1 起两路都读、按序号取新）：XSharedPreferences
+ * 不受 Android 11 包可见性限制（targetSdk>=30 的目标查工坊
+ * ContentProvider 返回 null），Provider 导出配置文件。保存时
+ * prefs 同步可能失败留下旧配置，只读 prefs 会让关掉的插件继续
+ * 跑，所以 prefs 有 key 也要查 Provider 比序号
+ * （PluginConfig.chooseConfig）：Provider 可达时以序号新者为准、
+ * 文件确认不存在则 fail-closed 不拿 prefs 残留复活；Provider
+ * 不可达（包可见性/超时）才退回 prefs 并在日志注明未核新鲜度。
+ * 两路都读不到一律 fail-closed：不启用任何探针，绝不回退默认
+ * 探针使已禁用插件复活。
  * 全部 try/catch：探针绝不能把目标应用搞崩，也不能拖住其启动。
  */
 public class HookEntry implements IXposedHookLoadPackage {
@@ -80,41 +85,58 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
+    /** Provider 查询结果：reachable=查询成功拿到行（text 可为
+     *  null=配置文件确认不存在）；不可达（包可见性返回 null
+     *  cursor/超时/异常）reachable=false，无法核对 prefs 新鲜度。 */
+    private static final class ProviderResult {
+        boolean reachable = false;
+        String text = null;
+    }
+
     private void onAttached(final Context ctx, final String pkg,
                             XC_LoadPackage.LoadPackageParam lp) {
-        String text = readConfigXsp();
-        if (text != null) {
-            applyConfig(text, pkg, lp);
-            return;
-        }
+        String prefsText = readConfigXsp();
+        ProviderResult pr;
         try {
-            text = queryConfigWithTimeout(ctx);
+            pr = queryConfigWithTimeout(ctx);
         } catch (TimeoutException e) {
+            pr = new ProviderResult();
             log("[LSPilot] INJECTED config query timeout ("
-                    + CONFIG_TIMEOUT_MS + "ms), no probe enabled"
-                    + " (fail-closed) pkg=" + pkg
+                    + CONFIG_TIMEOUT_MS + "ms) pkg=" + pkg
                     + " pid=" + Process.myPid());
-            return;
         } catch (Throwable t) {
-            log("[LSPilot] INJECTED config unreadable ("
-                    + t.getClass().getSimpleName()
-                    + "), no probe enabled (fail-closed) pkg=" + pkg
+            pr = new ProviderResult();
+            log("[LSPilot] INJECTED config query error ("
+                    + t.getClass().getSimpleName() + ") pkg=" + pkg
                     + " pid=" + Process.myPid());
+        }
+        String text = PluginConfig.chooseConfig(
+                prefsText, pr.text, pr.reachable);
+        if (text == null) {
+            // 两路皆无，或文件确认不存在（不拿 prefs 残留复活）。
+            log("[LSPilot] INJECTED config missing (XSharedPreferences+Provider), no probe enabled"
+                    + " (fail-closed; open the studio plugin center once)"
+                    + " pkg=" + pkg + " pid=" + Process.myPid());
             return;
         }
-        if (text == null) {
-            // Provider 无配置行：文件缺失/损坏/过大。不回退默认探针。
-            log("[LSPilot] INJECTED config missing (XSharedPreferences+Provider), no probe enabled"
-                    + " (fail-closed; open the studio plugin page and"
-                    + " save once) pkg=" + pkg
+        if (!pr.reachable && prefsText != null) {
+            log("[LSPilot] INJECTED config from XSharedPreferences seq="
+                    + PluginConfig.seqOf(prefsText)
+                    + " (Provider unreachable, freshness unverified) pkg="
+                    + pkg + " pid=" + Process.myPid());
+        } else if (prefsText != null && pr.text != null
+                && !prefsText.equals(pr.text)) {
+            log("[LSPilot] INJECTED config channels differ prefsSeq="
+                    + PluginConfig.seqOf(prefsText) + " fileSeq="
+                    + PluginConfig.seqOf(pr.text)
+                    + ", using newer pkg=" + pkg
                     + " pid=" + Process.myPid());
-            return;
         }
         applyConfig(text, pkg, lp);
     }
 
-    /** XSharedPreferences 主通道：读到（含空串=无插件）返回文本；
-     *  从未保存（无 key）/异常返回 null，调用方再走 Provider 兜底。 */
+    /** XSharedPreferences 通道：读到（含空串=无插件）返回文本；
+     *  从未保存（无 key）/异常返回 null。 */
     private String readConfigXsp() {
         try {
             XSharedPreferences xsp = new XSharedPreferences(
@@ -147,6 +169,9 @@ public class HookEntry implements IXposedHookLoadPackage {
                             + " id=" + p.id + " pkg=" + pkg
                             + " pid=" + Process.myPid());
                 }
+            } else if (PluginConfig.TYPE_METHOD_LOG.equals(p.type)) {
+                log("[LSPilot] HOOK_FAIL method_log config incomplete"
+                        + " id=" + p.id + " pkg=" + pkg);
             } else {
                 // 探针插件：已启用且配置可读即生效（Activity 日志见下）
                 anyEffective = true;
@@ -159,18 +184,24 @@ public class HookEntry implements IXposedHookLoadPackage {
     }
 
     /** 同步查 Provider 但带超时：查询放守护线程，attach 最多等
-     *  CONFIG_TIMEOUT_MS，超时放弃（查询线程不阻塞目标进程退出）。 */
-    private String queryConfigWithTimeout(final Context ctx) throws Exception {
-        FutureTask<String> task = new FutureTask<String>(
-                new Callable<String>() {
+     *  CONFIG_TIMEOUT_MS，超时放弃（查询线程不阻塞目标进程退出）。
+     *  cursor 为 null=包可见性等原因不可达；拿到行但值为 null=
+     *  配置文件确认不存在，两者严格区分（见 chooseConfig）。 */
+    private ProviderResult queryConfigWithTimeout(final Context ctx)
+            throws Exception {
+        FutureTask<ProviderResult> task = new FutureTask<ProviderResult>(
+                new Callable<ProviderResult>() {
                     @Override
-                    public String call() {
+                    public ProviderResult call() {
+                        ProviderResult r = new ProviderResult();
                         Cursor c = ctx.getContentResolver().query(
                                 PluginConfigProvider.CONFIG_URI,
                                 null, null, null, null);
-                        if (c == null) return null;
+                        if (c == null) return r;
                         try {
-                            return c.moveToFirst() ? c.getString(0) : null;
+                            r.reachable = true;
+                            r.text = c.moveToFirst() ? c.getString(0) : null;
+                            return r;
                         } finally { c.close(); }
                     }
                 });

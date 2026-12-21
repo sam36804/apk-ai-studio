@@ -66,6 +66,11 @@ public class PluginConfigProvider extends ContentProvider {
      * 文件存在但读不到/过大抛 IllegalStateException，界面明示错误，
      * 不拿默认配置冒充现有配置（保存会覆盖旧配置）。
      */
+    /** 是否已有落盘配置（文件存在即已保存，哪怕内容为空列表）。 */
+    static boolean hasSavedConfig(android.content.Context ctx) {
+        return configFile(ctx).isFile();
+    }
+
     static String readConfig(android.content.Context ctx) {
         try {
             String text = readRaw(ctx);
