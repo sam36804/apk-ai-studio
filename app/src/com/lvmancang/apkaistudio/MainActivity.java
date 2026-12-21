@@ -35,6 +35,9 @@ import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 
 public class MainActivity extends Activity {
     private WebView webView;
@@ -197,6 +200,94 @@ public class MainActivity extends Activity {
     }
 
     public class Bridge {
+        private final ConcurrentHashMap<String, HttpURLConnection> httpConns =
+                new ConcurrentHashMap<String, HttpURLConnection>();
+        private final ConcurrentHashMap<String, Boolean> httpCancelled =
+                new ConcurrentHashMap<String, Boolean>();
+
+        private void jsCallback(final String js) {
+            runOnUiThread(new Runnable() {
+                public void run() { webView.evaluateJavascript(js, null); }
+            });
+        }
+
+        @JavascriptInterface
+        public void httpCancel(String id) {
+            httpCancelled.put(id, Boolean.TRUE);
+            HttpURLConnection c = httpConns.get(id);
+            if (c != null) c.disconnect();
+        }
+
+        // 流式 POST：逐行回调 window.__aiStream(id, type, status, data)
+        // type=chunk（原始行）/ done（完整响应体，非流式时）/ error
+        @JavascriptInterface
+        public void httpPostStream(final String url, final String headersJson,
+                                   final String body, final String id) {
+            httpCancelled.remove(id);
+            new Thread(new Runnable() {
+                public void run() {
+                    int status = 0;
+                    try {
+                        HttpURLConnection c = (HttpURLConnection)
+                                new URL(url).openConnection();
+                        httpConns.put(id, c);
+                        c.setRequestMethod("POST");
+                        c.setDoOutput(true);
+                        c.setConnectTimeout(30000);
+                        c.setReadTimeout(180000);
+                        JSONObject h = new JSONObject(headersJson);
+                        Iterator<String> keys = h.keys();
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            c.setRequestProperty(k, h.getString(k));
+                        }
+                        OutputStream os = c.getOutputStream();
+                        os.write(body.getBytes("UTF-8"));
+                        os.close();
+                        status = c.getResponseCode();
+                        boolean ok = status >= 200 && status < 300;
+                        InputStream in = ok ? c.getInputStream() : c.getErrorStream();
+                        if (in == null) in = new java.io.ByteArrayInputStream(new byte[0]);
+                        String ctype = c.getContentType();
+                        boolean sse = ok && ctype != null
+                                && ctype.toLowerCase().contains("text/event-stream");
+                        if (!sse) {
+                            String resp = readAll(in);
+                            jsCallback("window.__aiStream && window.__aiStream('"
+                                    + id + "','done'," + status + ","
+                                    + JSONObject.quote(resp) + ")");
+                        } else {
+                            BufferedReader br = new BufferedReader(
+                                    new InputStreamReader(in, "UTF-8"));
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                if (Boolean.TRUE.equals(httpCancelled.get(id))) break;
+                                if (line.isEmpty()) continue;
+                                jsCallback("window.__aiStream && window.__aiStream('"
+                                        + id + "','chunk'," + status + ","
+                                        + JSONObject.quote(line) + ")");
+                            }
+                            boolean cancelled =
+                                    Boolean.TRUE.equals(httpCancelled.get(id));
+                            jsCallback("window.__aiStream && window.__aiStream('"
+                                    + id + "','" + (cancelled ? "cancelled" : "done")
+                                    + "'," + status + ",'')");
+                        }
+                    } catch (Exception e) {
+                        boolean cancelled =
+                                Boolean.TRUE.equals(httpCancelled.get(id));
+                        jsCallback("window.__aiStream && window.__aiStream('"
+                                + id + "','" + (cancelled ? "cancelled" : "error")
+                                + "'," + status + ","
+                                + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
+                    } finally {
+                        httpConns.remove(id);
+                        httpCancelled.remove(id);
+                    }
+                }
+            }).start();
+        }
+
         @JavascriptInterface
         public void requestAllFiles() {
             try {
