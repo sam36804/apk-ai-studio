@@ -679,6 +679,34 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
       'v382 重复 id 点第二行只关第二行');
   }
 
+  {
+    // v3.9.1 toast 插件 AI 创建/列表/序列化 + 同步状态明示
+    let cur = 'p1\t1\tcom.a\tprobe\t探针\t\t\t\n'; let saved = null;
+    const { sandbox: sb, els } = load({
+      pluginEx: () => ({ saved: true, text: cur, warning: '',
+        syncState: 'file_only', serviceConnected: false,
+        fileSeq: 5, remoteSeq: 0, localSeq: 5 }),
+      pluginSave: (x) => { saved = x; cur = x; return 'OK 已保存'; },
+    });
+    sb.lsposedList();
+    ok(/仅落盘文件/.test(els.lpStats.textContent) && /seq=5/.test(els.lpStats.textContent),
+      'v391 同步状态 file_only 明示在统计行');
+    const r = sb.lsposedAiSave({ action: 'create', name: '开屏提示',
+      type: 'toast', target: 'io.github.hypercar' });
+    const rows = sb.lpParse(saved);
+    const tp = rows.find(p => p.type === 'toast');
+    ok(tp && tp.text === '注入成功' && /unverified/.test(r),
+      'v391 AI 创建 toast 默认注入成功');
+    ok(/屏幕提示/.test(els.lsposedList.innerHTML) && /注入成功/.test(els.lsposedList.innerHTML),
+      'v391 插件中心显示 toast 类型与文字');
+    ok(/type=toast text=注入成功/.test(sb.lsposedAiList()),
+      'v391 AI list 显示 toast 文字');
+    const r2 = sb.lsposedAiSave({ action: 'update', name: '开屏提示',
+      text: '插件已生效' });
+    ok(sb.lpParse(saved).find(p => p.type === 'toast').text === '插件已生效',
+      'v391 AI 更新 toast 文字');
+  }
+
   console.log('----');
   console.log('merge_v380: ' + pass + ' pass / ' + fail + ' fail');
   process.exit(fail ? 1 : 0);

@@ -92,12 +92,11 @@ fi
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 JAVA_SOURCES=("$ROOT"/app/src/com/lvmancang/apkaistudio/*.java)
-mkdir -p "$OUT/xposed-api-classes"
-find "$ROOT/xposed-api/src" -name '*.java' > "$OUT/xposed-sources.txt"
-"$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR" \
-    -d "$OUT/xposed-api-classes" @"$OUT/xposed-sources.txt" 2>"$OUT/javac.log" \
-  || { echo "FAIL xposed-api 桩编译"; cat "$OUT/javac.log"; exit 1; }
-if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.jar:$OUT/xposed-api-classes" \
+for jar in libs/libxposed-api-102.jar libs/libxposed-service-102.jar libs/libxposed-interface-102.jar; do
+  python3 tools/verify_apk.py --jar "$ROOT/$jar" >/dev/null \
+    || { echo "FAIL $jar 不是合法 jar"; exit 1; }
+done
+if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
     -d "$OUT/classes" "${JAVA_SOURCES[@]}" \
     "$ROOT/tests_v272/Step2JavaTest.java" \
     "$ROOT/tests_v272/Step3JavaTest.java" \
@@ -113,29 +112,29 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
   mkdir -p "$OUT/run/gh_v271"
   ln -s "$FIXTURE_ABS" "$OUT/run/gh_v271/apk-ai-studio-v2.7.1.apk"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR" com.lvmancang.apkaistudio.Step2JavaTest) \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" com.lvmancang.apkaistudio.Step2JavaTest) \
     || note_fail "[java] Step2JavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR" com.lvmancang.apkaistudio.Step3JavaTest) \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" com.lvmancang.apkaistudio.Step3JavaTest) \
     || note_fail "[java] Step3JavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.Step4JavaTest) \
     || note_fail "[java] Step4JavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.LsposedJavaTest) \
     || note_fail "[java] LsposedJavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.InjectGuardTest) \
     || note_fail "[java] InjectGuardTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.DexIndexTest) \
     || note_fail "[java] DexIndexTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.ProjectOpsTest) \
     || note_fail "[java] ProjectOpsTest"
 else

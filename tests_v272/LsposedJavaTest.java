@@ -99,6 +99,24 @@ public class LsposedJavaTest {
                 PluginConfig.reconcileAction(fileNewOff, prefsOldOn) == 2);
         check("reconcile prefs 缺失按文件修复",
                 PluginConfig.reconcileAction(null, fileNewOff) == 1);
+        // ---- v3.9.1 toast 插件 + 同步判定 ----
+        String toastText = "t1\t1\tio.github.hypercar\ttoast\t屏幕提示\t\t\t注入成功\n"
+                + "t2\t1\t\ttoast\t默认\t\t\t\n";
+        List<PluginConfig.Plugin> toasts = PluginConfig.parse(toastText);
+        check("v391 toast 类型解析", toasts.size() == 2
+                && PluginConfig.TYPE_TOAST.equals(toasts.get(0).type)
+                && "注入成功".equals(toasts.get(0).text));
+        check("v391 toast 文字往返+默认",
+                "注入成功".equals(PluginConfig.parse(
+                        PluginConfig.serialize(toasts)).get(0).text)
+                && "注入成功".equals(PluginConfig.toastText(toasts.get(1))));
+        check("v391 旧配置无 text 字段兼容",
+                PluginConfig.parse(text).size() == 3);
+        check("v391 同步判定 ok/file_only/partial/failed",
+                "ok".equals(PluginConfig.syncVerdict(true,true,true,true))
+                && "file_only".equals(PluginConfig.syncVerdict(true,false,false,true))
+                && "partial".equals(PluginConfig.syncVerdict(true,true,false,true))
+                && "failed".equals(PluginConfig.syncVerdict(false,true,true,true)));
         System.out.println("----\nlsposed-java: " + pass + " pass / "
                 + fail + " fail");
         if (fail > 0) System.exit(1);
