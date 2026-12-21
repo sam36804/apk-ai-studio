@@ -4380,7 +4380,9 @@ public class MainActivity extends Activity {
         public void keepAlive(boolean on) {
             try {
                 Intent i = new Intent(MainActivity.this, KeepAliveService.class);
-                if (on) startForegroundService(i); else stopService(i);
+                KeepAliveService.wanted = on;
+                if (on) startForegroundService(i);
+                else if (KeepAliveService.running != null) KeepAliveService.running.stopSelf();
             } catch (Exception ignored) {}
         }
 
