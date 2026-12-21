@@ -1614,6 +1614,36 @@ test('v300', 'HTTP超时上限600', async () => {
   assert(ctx.sandbox.httpTimeoutSec()===600,'超时未封顶600');
 });
 
+test('v310', '版本比较与Release解析：选公开APK不选个人版', async () => {
+  const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+  assert(sb.cmpVer('3.1.0','3.0.0')===1&&sb.cmpVer('v3.0.0','3.0.0')===0&&sb.cmpVer('2.9.9','3.0.0')===-1,'版本比较错');
+  const info=sb.parseRelease(JSON.stringify({tag_name:'v3.2.0',name:'x',body:'说明',assets:[
+    {name:'apk-ai-studio-v3.2.0_个人版.apk',browser_download_url:'https://github.com/a/b.apk',size:9},
+    {name:'apk-ai-studio-v3.2.0.apk',browser_download_url:'https://github.com/a/c.apk',size:10},
+    {name:'src.zip',browser_download_url:'https://github.com/a/d.zip',size:1}]}));
+  assert(info.version==='3.2.0'&&info.asset.name==='apk-ai-studio-v3.2.0.apk','资产选择错: '+JSON.stringify(info.asset));
+});
+test('v310', '检查更新：有新版弹窗，无新版不弹窗', async () => {
+  let tag='v99.0.0';
+  const ctx=load({storage:AI_STORAGE,bridgeHandler:m=>{
+    if(m==='checkUpdate')return JSON.stringify({tag_name:tag,body:'新功能',assets:[
+      {name:'apk-ai-studio-'+tag+'.apk',browser_download_url:'https://github.com/a/c.apk',size:10}]});
+    return 'bridge-ok:'+m;}});
+  const sb=ctx.sandbox;
+  await sb.checkUpdate(true);
+  assert(ctx.els.updateBox.style.display==='block','有新版未弹窗');
+  assert(/99\.0\.0/.test(ctx.els.updateTitle.textContent),'弹窗版本错');
+  sb.closeUpdate();tag='v'+sb.APP_VERSION;
+  await sb.checkUpdate(true);
+  assert(ctx.els.updateBox.style.display==='none','无新版误弹窗');
+});
+test('v310', 'MIUI风默认浅色：无存储主题时body带light不带dark', async () => {
+  const ctx=load({storage:AI_STORAGE});
+  assert(ctx.sandbox.document.body.classList.contains('light'),'默认非浅色');
+  assert(!ctx.sandbox.document.body.classList.contains('dark'),'默认误带dark');
+});
+
+
 (async () => {
   console.log('目标: ' + htmlPath);
   let pass = 0, fail = 0; const byGroup = {};
