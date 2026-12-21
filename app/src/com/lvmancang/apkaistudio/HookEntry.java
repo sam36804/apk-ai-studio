@@ -39,24 +39,39 @@ import java.util.concurrent.TimeoutException;
  * 重复 hook 方法/重复加 toast 插件。Toast 改 Activity.onResume
  * 后延迟 600ms 用 applicationContext 弹（onCreate 时窗口未显示
  * 易被吞）。
+ *
+ * v3.9.3：回调门控+身份去重。onPackageReady 先读到远端旧配置
+ * 装的 Hook 撤不掉（同步失败 file_only 时远端是旧的），attach
+ * 拿到 Provider 新配置后更新「当前生效清单」，method_log/toast/
+ * onResume 回调执行时先查 PluginConfig.isCurrent：关掉/删除/
+ * 改类/改方法/改文字的旧回调直接放行不生效。去重键改身份键
+ * （id+类型+目标+类+方法+toast 文字），改类/方法/文字会重新
+ * Hook/重新弹，不再被 id 去重吞掉。配置守卫改 seq+pkg+内容
+ * 哈希：同 seq 不同内容（远端旧/文件新）仍应用更新；旧 seq
+ * 晚到直接忽略，不让关掉的插件复活。配置缺失 fail-closed 时
+ * 清空当前清单，旧回调一并门控。
  */
 public class HookEntry extends XposedModule {
     private static final String TAG = "APKStudioHook";
     private static final String SELF = "com.lvmancang.apkaistudio";
     private static final long CONFIG_TIMEOUT_MS = 1500L;
     private boolean activityHooked = false;
-    /** 屏幕提示插件（applyConfig 收集，Activity.onResume 后延迟弹 Toast） */
-    private final java.util.List<PluginConfig.Plugin> toastPlugins =
-            new java.util.ArrayList<PluginConfig.Plugin>();
-    /** 已弹过/已排程的 toast 插件 id（每进程每插件只弹一次，防刷屏） */
+    /** 当前生效插件清单（按包；回调门控真相源，applyConfig 更新） */
+    private final java.util.Map<String, List<PluginConfig.Plugin>>
+            currentByPkg =
+            new java.util.HashMap<String, List<PluginConfig.Plugin>>();
+    /** 已应用的最新配置序号（按包；旧 seq 晚到忽略，防复活） */
+    private final java.util.Map<String, Long> latestSeqByPkg =
+            new java.util.HashMap<String, Long>();
+    /** 已弹过/已排程的 toast 身份键（改文字=新身份，可再弹一次） */
     private final java.util.Set<String> toastShown =
             new java.util.HashSet<String>();
-    /** 已应用配置守卫：seq|pkg（packageReady 立即应用与 attach 兜底
-     *  两路同 seq 只应用一次，防重复 hook/重复加 toast） */
+    /** 已应用配置守卫：seq|pkg|内容哈希（同内容两路只应用一次；
+     *  同 seq 不同内容仍应用，远端旧配置盖不过文件新配置） */
     private final java.util.Set<String> appliedConfigs =
             new java.util.HashSet<String>();
-    /** 已 hook 成功的方法日志插件 id（更新 seq 重应用时不重复 hook） */
-    private final java.util.Set<String> hookedMethodIds =
+    /** 已 hook 成功的方法日志身份键（改类/方法=新身份，重新 hook） */
+    private final java.util.Set<String> hookedMethodKeys =
             new java.util.HashSet<String>();
     private String processName = "";
 
@@ -145,6 +160,9 @@ public class HookEntry extends XposedModule {
         String text = PluginConfig.chooseConfig(
                 remoteText, pr.text, pr.reachable);
         if (text == null) {
+            // fail-closed 且清当前清单：packageReady 若已按远端旧
+            // 配置装了 Hook，回调门控让它不再生效。
+            clearCurrent(pkg);
             log("[LSPilot] INJECTED config missing "
                     + "(RemotePreferences+Provider), no probe enabled"
                     + " (fail-closed; open studio plugin center once,"
@@ -176,14 +194,26 @@ public class HookEntry extends XposedModule {
     }
 
     private void applyConfig(String text, String pkg, ClassLoader cl) {
-        // seq+pkg 守卫：packageReady 立即应用与 attach 兜底同 seq
-        // 只应用一次；attach 拿到更新 seq 时才再应用（插件级去重
-        // 见 hookedMethodIds/toastPlugins，防重复 hook/重复 toast）。
-        String guardKey = PluginConfig.seqOf(text) + "|" + pkg;
+        long seq = PluginConfig.seqOf(text);
+        // 旧 seq 晚到忽略：新配置已关掉的插件不被旧配置复活。
+        synchronized (latestSeqByPkg) {
+            Long latest = latestSeqByPkg.get(pkg);
+            if (latest != null && seq < latest.longValue()) {
+                log("[LSPilot] INJECTED stale config ignored seq=" + seq
+                        + " latest=" + latest + " pkg=" + pkg
+                        + " pid=" + Process.myPid());
+                return;
+            }
+            latestSeqByPkg.put(pkg, Long.valueOf(seq));
+        }
+        // 守卫带内容哈希：同 seq 同内容两路只应用一次；同 seq
+        // 不同内容（远端旧/文件新）必须再应用更新当前清单。
+        String guardKey = seq + "|" + pkg + "|" + text.hashCode()
+                + "|" + text.length();
         synchronized (appliedConfigs) {
             if (appliedConfigs.contains(guardKey)) {
                 log("[LSPilot] INJECTED config already applied seq="
-                        + PluginConfig.seqOf(text) + " pkg=" + pkg
+                        + seq + " pkg=" + pkg
                         + " pid=" + Process.myPid() + " (skip duplicate)");
                 return;
             }
@@ -191,6 +221,12 @@ public class HookEntry extends XposedModule {
         }
         List<PluginConfig.Plugin> active = PluginConfig.applicable(
                 PluginConfig.parse(text), pkg);
+        // 先更新当前清单再装 Hook：回调门控以最新配置为准，
+        // 旧 Hook（关掉/改类/改文字）从这一刻起不再生效。
+        synchronized (currentByPkg) {
+            currentByPkg.put(pkg,
+                    new java.util.ArrayList<PluginConfig.Plugin>(active));
+        }
         if (active.isEmpty()) {
             log("[LSPilot] INJECTED but no enabled plugin for pkg=" + pkg
                     + " pid=" + Process.myPid());
@@ -199,18 +235,21 @@ public class HookEntry extends XposedModule {
         boolean anyEffective = false;
         boolean anyFailed = false;
         for (PluginConfig.Plugin p : active) {
-            if (PluginConfig.TYPE_METHOD_LOG.equals(p.type)) {
+            String key = PluginConfig.identityKey(p);
+            if (PluginConfig.TYPE_METHOD_LOG.equals(p.type) || PluginConfig.TYPE_METHOD_HOOK.equals(p.type)) {
                 if (p.cls.isEmpty() || p.method.isEmpty()) {
                     anyFailed = true;
-                    log("[LSPilot] HOOK_FAIL method_log config incomplete"
+                    log("[LSPilot] HOOK_FAIL method plugin config incomplete"
                             + " id=" + p.id + " pkg=" + pkg);
-                } else if (isHooked(p.id)) {
+                } else if (isHooked(key)) {
                     anyEffective = true;
                     log("[LSPilot] BRIDGE_OK plugin already hooked name="
                             + p.name + " id=" + p.id + " pkg=" + pkg
                             + " pid=" + Process.myPid());
                 } else if (hookMethodLog(p, pkg, cl)) {
-                    synchronized (hookedMethodIds) { hookedMethodIds.add(p.id); }
+                    synchronized (hookedMethodKeys) {
+                        hookedMethodKeys.add(key);
+                    }
                     anyEffective = true;
                     log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
                             + " id=" + p.id + " pkg=" + pkg
@@ -219,18 +258,10 @@ public class HookEntry extends XposedModule {
                     anyFailed = true;
                 }
             } else if (PluginConfig.TYPE_TOAST.equals(p.type)) {
-                boolean added;
-                synchronized (toastPlugins) {
-                    added = true;
-                    for (PluginConfig.Plugin q : toastPlugins)
-                        if (q.id.equals(p.id)) { added = false; break; }
-                    if (added) toastPlugins.add(p);
-                }
                 anyEffective = true;
                 log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
                         + " id=" + p.id + " type=toast text="
                         + PluginConfig.toastText(p) + " pkg=" + pkg
-                        + (added ? "" : " (already queued, dedup)")
                         + " pid=" + Process.myPid());
             } else {
                 anyEffective = true;
@@ -242,17 +273,40 @@ public class HookEntry extends XposedModule {
         if (anyEffective) hookActivityOnce(pkg);
         if (anyFailed) {
             // 有插件没 hook 上（如 packageReady 时目标类未就绪）：
-            // 撤守卫，attach 兜底同 seq 可重试；已成功的靠插件级
+            // 撤守卫，attach 兜底同内容可重试；已成功的靠身份
             // 去重不重复 hook/toast。
             synchronized (appliedConfigs) { appliedConfigs.remove(guardKey); }
             log("[LSPilot] INJECTED config apply partial, guard released"
-                    + " for attach retry seq=" + PluginConfig.seqOf(text)
+                    + " for attach retry seq=" + seq
                     + " pkg=" + pkg + " pid=" + Process.myPid());
         }
     }
 
-    private boolean isHooked(String id) {
-        synchronized (hookedMethodIds) { return hookedMethodIds.contains(id); }
+    private void clearCurrent(String pkg) {
+        synchronized (currentByPkg) {
+            currentByPkg.put(pkg,
+                    new java.util.ArrayList<PluginConfig.Plugin>());
+        }
+    }
+
+    /** 回调门控：插件身份是否仍在该包当前生效清单里。 */
+    private boolean isCurrent(String pkg, PluginConfig.Plugin p) {
+        List<PluginConfig.Plugin> cur;
+        synchronized (currentByPkg) { cur = currentByPkg.get(pkg); }
+        return PluginConfig.isCurrent(cur, p);
+    }
+
+    private boolean hasCurrent(String pkg) {
+        synchronized (currentByPkg) {
+            List<PluginConfig.Plugin> cur = currentByPkg.get(pkg);
+            return cur != null && !cur.isEmpty();
+        }
+    }
+
+    private boolean isHooked(String key) {
+        synchronized (hookedMethodKeys) {
+            return hookedMethodKeys.contains(key);
+        }
     }
 
     private ProviderResult queryConfigWithTimeout(final Context ctx)
@@ -301,6 +355,9 @@ public class HookEntry extends XposedModule {
             hook(onResume).intercept(chain -> {
                 Object result = chain.proceed();
                 try {
+                    // 当前清单已空（插件全关/配置缺失）：旧 Hook
+                    // 不再打日志、不弹 Toast。
+                    if (!hasCurrent(pkg)) return result;
                     Object self = chain.getThisObject();
                     log("[LSPilot] BRIDGE_OK Activity onResume pkg=" + pkg
                             + " activity=" + self.getClass().getName()
@@ -318,17 +375,23 @@ public class HookEntry extends XposedModule {
     }
 
     /** 屏幕提示：onResume 后延迟 600ms 用 applicationContext 弹；
-     *  每个 toast 插件每进程只弹一次，失败打 HOOK_FAIL 并撤已弹
-     *  标记，下次 onResume 可重试。 */
+     *  每个 toast 身份每进程只弹一次（改文字=新身份可再弹），
+     *  排程前与弹出前都查当前清单，关掉/改文字的旧排程不弹；
+     *  失败打 HOOK_FAIL 并撤已弹标记，下次 onResume 可重试。 */
     private void showToasts(final Activity act, final String pkg) {
         java.util.List<PluginConfig.Plugin> list;
-        synchronized (toastPlugins) {
-            list = new java.util.ArrayList<PluginConfig.Plugin>(toastPlugins);
+        synchronized (currentByPkg) {
+            List<PluginConfig.Plugin> cur = currentByPkg.get(pkg);
+            list = cur == null
+                    ? new java.util.ArrayList<PluginConfig.Plugin>()
+                    : new java.util.ArrayList<PluginConfig.Plugin>(cur);
         }
         for (final PluginConfig.Plugin p : list) {
+            if (!PluginConfig.TYPE_TOAST.equals(p.type)) continue;
+            final String key = PluginConfig.identityKey(p);
             synchronized (toastShown) {
-                if (toastShown.contains(p.id)) continue;
-                toastShown.add(p.id);
+                if (toastShown.contains(key)) continue;
+                toastShown.add(key);
             }
             final String text = PluginConfig.toastText(p);
             try {
@@ -337,6 +400,14 @@ public class HookEntry extends XposedModule {
                 new Handler(Looper.getMainLooper()).postDelayed(
                         new Runnable() {
                     @Override public void run() {
+                        // 延迟期间插件被关/改文字：旧排程不弹，
+                        // 撤标记（重新启用同身份时还能弹）。
+                        if (!isCurrent(pkg, p)) {
+                            synchronized (toastShown) {
+                                toastShown.remove(key);
+                            }
+                            return;
+                        }
                         try {
                             Toast.makeText(appCtx, text,
                                     Toast.LENGTH_LONG).show();
@@ -345,7 +416,7 @@ public class HookEntry extends XposedModule {
                                     + " pid=" + Process.myPid());
                         } catch (Throwable t) {
                             synchronized (toastShown) {
-                                toastShown.remove(p.id);
+                                toastShown.remove(key);
                             }
                             log("[LSPilot] HOOK_FAIL toast failed id=" + p.id
                                     + " pkg=" + pkg + " err=" + t);
@@ -353,7 +424,7 @@ public class HookEntry extends XposedModule {
                     }
                 }, 600L);
             } catch (Throwable t) {
-                synchronized (toastShown) { toastShown.remove(p.id); }
+                synchronized (toastShown) { toastShown.remove(key); }
                 log("[LSPilot] HOOK_FAIL toast failed id=" + p.id
                         + " pkg=" + pkg + " err=" + t);
             }
@@ -367,11 +438,36 @@ public class HookEntry extends XposedModule {
             int count = 0;
             for (Method m : clazz.getDeclaredMethods()) {
                 if (!p.method.equals(m.getName())) continue;
+                final Method fm=m;
                 hook(m).intercept(chain -> {
-                    log("[LSPilot] BRIDGE_OK method called plugin=" + p.name
+                    if (!isCurrent(pkg, p)) return chain.proceed();
+                    Object[] argv=chain.getArgs().toArray();
+                    if (p.logArgs || PluginConfig.TYPE_METHOD_HOOK.equals(p.type))
+                        log("[LSPilot] BRIDGE_OK method called plugin=" + p.name
+                            + " " + p.cls + "." + p.method + " args="
+                            + PluginConfig.formatArgs(argv)
+                            + " pkg=" + pkg + " pid=" + Process.myPid());
+                    else log("[LSPilot] BRIDGE_OK method called plugin=" + p.name
                             + " " + p.cls + "." + p.method
                             + " pkg=" + pkg + " pid=" + Process.myPid());
-                    return chain.proceed();
+                    if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)
+                            && p.returnSpec != null && !p.returnSpec.trim().isEmpty()) {
+                        try {
+                            Object rv=PluginConfig.convertReturn(p.returnSpec, fm.getReturnType());
+                            log("[LSPilot] BRIDGE_OK method return replaced plugin=" + p.name
+                                + " " + p.cls + "." + p.method + " return="
+                                + PluginConfig.formatValue(rv) + " pkg=" + pkg);
+                            return rv;
+                        } catch(Throwable t) {
+                            log("[LSPilot] HOOK_FAIL return replace failed plugin=" + p.name
+                                + " spec=" + p.returnSpec + " err=" + t + " pkg=" + pkg);
+                        }
+                    }
+                    Object result=chain.proceed();
+                    if (p.logArgs) log("[LSPilot] BRIDGE_OK method result plugin=" + p.name
+                        + " " + p.cls + "." + p.method + " return="
+                        + PluginConfig.formatValue(result) + " pkg=" + pkg);
+                    return result;
                 });
                 count++;
             }

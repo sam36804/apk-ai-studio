@@ -9,7 +9,7 @@ import java.util.List;
  * 存储格式：一行一个插件，字段以 tab 分隔并转义（\\ \t \n \r）：
  *   id \t enabled(1/0) \t targetPkg(空=所有已勾作用域) \t type \t name \t cls \t method \t text
  * type: probe（BRIDGE_OK 探针）/ method_log（方法日志）/
- *       toast（屏幕提示：Hook Activity.onCreate 弹 Toast，text 为提示文字，
+ *       toast（屏幕提示：Hook Activity.onResume 后延迟弹 Toast，text 为提示文字，
  *       空=默认「注入成功」；第 8 字段 v3.9.1 新增，旧配置无此字段兼容）
  *
  * 配置存工坊私有目录文件 + SharedPreferences 双写：目标进程主通道
@@ -27,6 +27,7 @@ public final class PluginConfig {
     public static final String TYPE_PROBE = "probe";
     public static final String TYPE_METHOD_LOG = "method_log";
     public static final String TYPE_TOAST = "toast";
+    public static final String TYPE_METHOD_HOOK = "method_hook";
     public static final String DEFAULT_TOAST_TEXT = "注入成功";
     public static final String DEFAULT_ID = "bridge_ok_probe";
     /** XSharedPreferences 通道（v3.1.3 主通道）：工坊以
@@ -38,6 +39,7 @@ public final class PluginConfig {
     public static final class Plugin {
         public String id = "", target = "", type = TYPE_PROBE;
         public String name = "", cls = "", method = "", text = "";
+        public String returnSpec = ""; public boolean logArgs = false;
         public boolean enabled = true;
         /** 是否对该包生效：启用且（目标为空=所有作用域，或与包名相等） */
         public boolean appliesTo(String pkg) {
@@ -78,11 +80,14 @@ public final class PluginConfig {
             p.target = f.get(2).trim();
             String ty = f.get(3).trim();
             p.type = TYPE_METHOD_LOG.equals(ty) ? TYPE_METHOD_LOG
+                    : TYPE_METHOD_HOOK.equals(ty) ? TYPE_METHOD_HOOK
                     : TYPE_TOAST.equals(ty) ? TYPE_TOAST : TYPE_PROBE;
             if (f.size() > 4) p.name = f.get(4);
             if (f.size() > 5) p.cls = f.get(5).trim();
             if (f.size() > 6) p.method = f.get(6).trim();
             if (f.size() > 7) p.text = f.get(7);
+            if (f.size() > 8) p.returnSpec = f.get(8).trim();
+            if (f.size() > 9) p.logArgs = "1".equals(f.get(9).trim());
             out.add(p);
         }
         return out;
@@ -98,7 +103,9 @@ public final class PluginConfig {
               .append(esc(p.name)).append('\t')
               .append(esc(p.cls)).append('\t')
               .append(esc(p.method)).append('\t')
-              .append(esc(p.text)).append('\n');
+              .append(esc(p.text)).append('\t')
+              .append(esc(p.returnSpec)).append('\t')
+              .append(p.logArgs ? "1" : "0").append('\n');
         }
         return sb.toString();
     }
@@ -210,6 +217,37 @@ public final class PluginConfig {
         return remoteOk ? "ok" : "partial";
     }
 
+    /**
+     * 插件身份键（去重/回调门控用，v3.9.3）：id 之外把类型、目标、
+     * 类、方法、toast 文字都算进去。同一 id 改了类名/方法名/提示
+     * 文字就是新身份：新 Hook 会重新装，旧 Hook 回调因身份不在
+     * 当前配置里被门控跳过，不再靠 id 去重把改动吞掉。
+     */
+    public static String identityKey(Plugin p) {
+        if (p == null) return "";
+        String text = TYPE_TOAST.equals(p.type) ? toastText(p) : p.text;
+        return esc(p.id) + "\t" + esc(p.type) + "\t" + esc(p.target)
+                + "\t" + esc(p.cls) + "\t" + esc(p.method)
+                + "\t" + esc(text == null ? "" : text)
+                + "\t" + esc(p.returnSpec == null ? "" : p.returnSpec)
+                + "\t" + (p.logArgs ? "1" : "0");
+    }
+
+    /**
+     * 回调门控（纯逻辑）：该插件身份是否仍在当前生效清单里。
+     * 旧配置先装的 Hook 撤不掉，靠回调时查这里：插件被关掉、
+     * 删除、改类/方法/文字后，旧回调直接放行原方法、不打日志、
+     * 不弹 Toast（v3.9.3 评审：同步失败时远端旧配置先装 Hook，
+     * Provider 新配置关掉的插件不能继续生效）。
+     */
+    public static boolean isCurrent(List<Plugin> current, Plugin p) {
+        if (current == null || p == null) return false;
+        String key = identityKey(p);
+        for (Plugin q : current)
+            if (q.enabled && key.equals(identityKey(q))) return true;
+        return false;
+    }
+
     /** 对某包生效的插件子集 */
     public static List<Plugin> applicable(List<Plugin> all, String pkg) {
         List<Plugin> out = new ArrayList<Plugin>();
@@ -217,6 +255,35 @@ public final class PluginConfig {
         return out;
     }
 
+    /** 返回值规格 type:value（boolean/int/long/float/double/string/null/void）。 */
+    public static Object convertReturn(String spec, Class<?> rt) {
+        if (spec == null || spec.trim().isEmpty()) throw new IllegalArgumentException("empty returnSpec");
+        String t=spec.trim(); int i=t.indexOf(':'); String kind=(i<0?t:t.substring(0,i)).trim().toLowerCase();
+        String v=i<0?"":t.substring(i+1);
+        if ("void".equals(kind)) { if(rt!=Void.TYPE) throw new IllegalArgumentException("return type not void"); return null; }
+        if ("null".equals(kind)) { if(rt.isPrimitive()) throw new IllegalArgumentException("primitive cannot null"); return null; }
+        if ("boolean".equals(kind)) { if(rt!=Boolean.TYPE&&rt!=Boolean.class) throw new IllegalArgumentException("return type not boolean"); return Boolean.valueOf("true".equalsIgnoreCase(v.trim())); }
+        if ("int".equals(kind)||"integer".equals(kind)) { if(rt!=Integer.TYPE&&rt!=Integer.class) throw new IllegalArgumentException("return type not int"); return Integer.valueOf(v.trim()); }
+        if ("long".equals(kind)) { if(rt!=Long.TYPE&&rt!=Long.class) throw new IllegalArgumentException("return type not long"); return Long.valueOf(v.trim()); }
+        if ("float".equals(kind)) { if(rt!=Float.TYPE&&rt!=Float.class) throw new IllegalArgumentException("return type not float"); return Float.valueOf(v.trim()); }
+        if ("double".equals(kind)) { if(rt!=Double.TYPE&&rt!=Double.class) throw new IllegalArgumentException("return type not double"); return Double.valueOf(v.trim()); }
+        if ("string".equals(kind)) { if(rt!=String.class&&rt!=CharSequence.class&&rt!=Object.class) throw new IllegalArgumentException("return type not String"); return v; }
+        throw new IllegalArgumentException("unsupported returnSpec: "+kind);
+    }
+    public static String formatValue(Object v) {
+        if (v==null) return "null";
+        String t;
+        try { t=v.getClass().isArray() ? java.util.Arrays.deepToString(new Object[]{v}) : String.valueOf(v); }
+        catch(Throwable e){ t="<"+v.getClass().getName()+">"; }
+        t=t.replace('\n',' ').replace('\r',' ');
+        return t.length()>200?t.substring(0,200)+"…":t;
+    }
+    public static String formatArgs(Object[] args) {
+        if(args==null||args.length==0)return "[]";
+        StringBuilder sb=new StringBuilder("[");
+        for(int i=0;i<args.length;i++){if(i>0)sb.append(", ");sb.append(formatValue(args[i]));}
+        return sb.append(']').toString();
+    }
     static String esc(String s) {
         if (s == null) return "";
         return s.replace("\\", "\\\\").replace("\t", "\\t")
