@@ -60,6 +60,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 1002) {
+            String text = "";
+            if (resultCode == RESULT_OK && data != null) {
+                java.util.ArrayList<String> r = data.getStringArrayListExtra(
+                        android.speech.RecognizerIntent.EXTRA_RESULTS);
+                if (r != null && !r.isEmpty()) text = r.get(0);
+            }
+            final String js = "window.__voiceCallback && window.__voiceCallback("
+                    + org.json.JSONObject.quote(text) + ")";
+            runOnUiThread(new Runnable() {
+                public void run() { webView.evaluateJavascript(js, null); }
+            });
+            return;
+        }
         if (requestCode != 1001 || resultCode != RESULT_OK || data == null
                 || data.getData() == null) return;
         final Uri uri = data.getData();
@@ -892,6 +906,55 @@ public class MainActivity extends Activity {
         private void writeText(File f,String t)throws Exception{
             FileOutputStream fos=new FileOutputStream(f);
             fos.write(t.getBytes("UTF-8"));fos.close();
+        }
+
+        @JavascriptInterface
+        public String perfInfo() {
+            try {
+                JSONObject o = new JSONObject();
+                android.content.Intent bat = registerReceiver(null,
+                        new android.content.IntentFilter(
+                                android.content.Intent.ACTION_BATTERY_CHANGED));
+                int level = bat != null ? bat.getIntExtra(
+                        android.os.BatteryManager.EXTRA_LEVEL, -1) : -1;
+                int scale = bat != null ? bat.getIntExtra(
+                        android.os.BatteryManager.EXTRA_SCALE, 100) : 100;
+                int status = bat != null ? bat.getIntExtra(
+                        android.os.BatteryManager.EXTRA_STATUS, -1) : -1;
+                o.put("battery", scale > 0 ? level * 100 / scale : -1);
+                o.put("charging", status
+                        == android.os.BatteryManager.BATTERY_STATUS_CHARGING
+                        || status == android.os.BatteryManager.BATTERY_STATUS_FULL);
+                o.put("uptimeMin", android.os.SystemClock.elapsedRealtime() / 60000);
+                Runtime rt = Runtime.getRuntime();
+                o.put("appMemMB", (rt.totalMemory() - rt.freeMemory()) / 1048576);
+                o.put("cores", rt.availableProcessors());
+                return o.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void startVoice() {
+            try {
+                Intent intent = new Intent(
+                        android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "zh-CN");
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "请说话");
+                startActivityForResult(intent, 1002);
+            } catch (Exception e) {
+                jsCallback("window.__voiceCallback && window.__voiceCallback('')");
+            }
+        }
+
+        @JavascriptInterface
+        public void openBrowser(String url) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
