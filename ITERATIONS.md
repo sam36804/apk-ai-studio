@@ -1,3 +1,15 @@
+## v2.7.2（versionCode 32）
+> ⚠️ 真机门未过：桌面验证通过（tests_v272 全跑 + 打包签名校验），未装真机。真机清单见交付说明，装机实测前不要当真机已可用。
+
+- 第0步 备份 v2.7.1 基线（backup_v271_baseline，31 个源文件+哈希清单）+ 新建可复跑测试 tests_v272（Node vm 桩跑 index.html 真逻辑 + javac）；基线 8/8，step1 新验收基线 5/21 复现卡死。
+- 第1步 Agent 不卡死：畸形 tool_calls 校验净化不执行、ERROR 回模型，非数组回模型重发；chain/loop/HTTP/快照抛错 catch 收尾；stopAgent 无在途直收、有在途等确认；MCP 拒绝/超时/null 工具守卫。验收 29/29。
+- 第2步 停止竞态闭环：CallGate 锁内决胜、active 快照 owner/代次/票据、未确认终止 pid 登记+闸门、运行中回滚/清理拦截、并发解包串行锁。验收 JS 34/34+进程树 1/1+javac+Java 8/8。
+- 第3步 接线最后一公里：warnings 到达用户、dex defined/referenced 标注、arsc/dex 子串提示、splits 打开/报告/合并复核、packVersion 独立 code、crashExtract 同步、launch 降 PARTIAL、降级报告明示、insertChat 顺序、保存代次、解包失败恢复、captured 损坏不误删。验收 60/60。
+- 第4步 验证层最小版：新增 Verify.java（纳入 build.sh 的 find *.java 构建与上传集）；结构化四档 verified/unverified/partial/failed，旧格式不报已验证；Manifest 复读+系统 getPackageArchiveInfo 比对、arsc 复读计数、dex 完整 validate、打包产物 Manifest/系统解析/签名指纹/对齐复检、安装后探活、快照 begin 失败中止。验收 72/72。
+- 第5步 真机门：本地无法做，未过，明示交付清单（exported/label 系统识别优先、全流程、停止压力、su 杀树、logcat -T、JKS/BKS、对齐、dex 排序表现等）。
+- 第6步 打包发布准备：版本号 2.7.2/code32（build.sh+APP_VERSION+README/ITERATIONS 同步）、原签名打包、VERIFY 与同证书核对、私人标识扫源码+APK 解包、干净上传集 gh_v272（含 Verify.java 共 7 个 Java）。
+- 明确不修：多 dex pending 内存、listDir 哈希、快照成本、http 无重试/流式重定向、testAi 只看 2xx；dex 方法补丁/xref/字符串池重建排 v2.8。
+
 ## v2.7.1
 - 按 v2.7 复核「还差什么」清单： 一行级全修 + 必须修全修，v2.8 项顺手做 dex 标识符 force 入口/versionCodeMajor 桥/hex 翻页与 Agent hex/http 超时设置；dex 方法补丁、arsc 任意长度、split 完整合并仍排 v2.8。
 - 验证见交付报告；真机未验证（exported 排序识别、su 杀树、MCP 实连、logcat -T、BKS/JKS、图标桌面）。

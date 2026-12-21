@@ -4,6 +4,17 @@
 选定一个 APK 后解包浏览、编辑文件、生成分析报告（含加固识别），
 接入自有 AI 接口聊天辅助分析，并可本地重打包、测试签名。
 
+## 功能（v2.7.2：Agent 不卡死 + 停止竞态 + 接线 + 验证层最小版）
+> ⚠️ 真机门未过：本版只在桌面（Node 桩 + Java 桌面逻辑测试 + 打包签名校验）验证，未装真机、未连真实模型/MCP。真机全流程、停止压力、su 杀进程树、系统解析（getPackageArchiveInfo）等见交付清单，装机后需逐项实测，不要当真机已可用。
+
+- 第0步 基线：备份 v2.7.1 源码并建可复跑测试（tests_v272），基线 8/8、step1 新验收基线仅 5/21（复现卡死）。
+- 第1步 Agent 不卡死：畸形 tool_calls 逐个校验净化（无 function/缺 name/arguments 非法 JSON 或非对象等跳过不执行、ERROR 回模型；tool_calls 非数组回模型重发）；chain/loop/模型 HTTP/快照链抛错均 catch 收尾；stopAgent 无在途直接收尾、有在途等 Java 确认不假停止；MCP 拒绝/超时/工具表含 null 均有守卫回传。
+- 第2步 停止竞态闭环：cancelCall 锁内复查（CallGate，取消与启动同一把锁决胜、不复活、回调只发一次）；active 快照 owner/代次/票据令牌，迟到 begin 不覆盖新 active；进程树未确认终止登记存活 pid 并设闸门（下一任务排队/终端拒绝，确认全灭才解除，未确认明示不写已终止）；Agent 运行中手工回滚/清理拦截；并发解包同工作区串行锁、快速切换取消旧解包。
+- 第3步 接线最后一公里：Manifest warnings 全链路到达界面/Agent（文本「警告:」行 + JSON warnings 去重）；dex_search 命中带 [defined]/[referenced] 标注与计数；arsc/dex 未命中子串提示接线；splits 文件打开走 openWorkspaceSplits、报告渲染 splitsSource/manifestSplit、合并按钮可点、.merged 复核不假 OK（降 PARTIAL 并移除失效标记）；packVersion 独立 versionCode 输入（留空不改 code、不拼 code、倒退给可操作改法）；JS crashExtract 同步时间下限+包名精确 token；launch 未检出/旧 pid 降 PARTIAL；降级报告明示未分析；insertChat 暂停态顺序、保存代次防双存、解包失败恢复原工作区、captured.txt 损坏不误删快照。
+- 第4步 验证层最小版（新增 Verify.java，纳入构建与上传集）：manifestEdit/arscReplace/dexReplace/pack/install/launch/snapshotBegin 失败返回结构化四档 `{status: verified|unverified|partial|failed, statusLabel, message, checks[], warnings[]}`，档位不靠文本前缀，旧格式无 status 一律不报已验证，UI 与 Agent 同显档位+验证项；改 Manifest 落盘前复读比对目标值 + 临时 zip 交系统 getPackageArchiveInfo 比对（系统无结果降 unverified，不冒充）；arsc 落盘复读整串计数比对；dex 替换完整 validate、落盘复读再校验、原无效不假 OK；打包产物验 Manifest 复读/系统解析/ApkVerifier 签名与证书指纹/zip 对齐（STORED .so 4096、resources.arsc 4 字节），不一致报 failed 且不设可安装路径；安装后自动启动探活（新 pid 存活≥3 秒+无新崩溃段才 verified）；快照 begin 失败中止任务、不调模型、不冒充可回滚。
+- 明确不修（本版）：多 dex pending 内存占用、listDir 哈希成本、快照捕获成本、http 无重试/流式重定向处理、testAi 只看 2xx；dex 方法补丁/xref/字符串池重建排 v2.8（arsc/dex 仍仅等长替换）。
+- 测试：tests_v272/run_all.sh 全跑（JS + 进程树模拟 + javac 7 个 Java + Java 桌面逻辑），结果见交付说明；桌面测试不等于真机验证。
+
 ## 功能（v2.7.1：v2.7 复核小修）
 - 修快照阶段停止双 Agent、取消等 Java 确认、loadMore 双击写坏、特殊文件名回滚、splits 报告/.merged 假成功、图标删文件写坏 arsc、logcat 重连断流、多 dex 预检门控、证书指纹/arsc 总数接线、整串匹配明示、link 偏移、桥层类型校验、openProject 重新分析、用户删文件不恢复、packVersion 校验、上下文压缩 tool_calls；顺手 dex 标识符 force 入口（合法性仍校验）、versionCodeMajor 桥、hex 翻页/Agent hex、http 超时设置。
 - 限制：arsc/dex 仅等长替换；split 不合并 arsc/dex 且 Manifest split 属性未清时报 PARTIAL；图标 vector/anydpi-only 如实报未换。
