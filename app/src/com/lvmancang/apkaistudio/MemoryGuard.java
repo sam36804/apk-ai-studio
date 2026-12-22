@@ -44,6 +44,31 @@ public final class MemoryGuard {
                 + "\n…(输出共 " + s.length() + " 字，" + TRUNCATE_MARKER
                 + "，完整内容请分块读取)";
     }
+    /** 后台桥线程池硬上限：前端只读并行上限 3，核心 4 覆盖并行+
+     *  UI/终端预留，突发最多 8 线程，排队上限 64；满时 AbortPolicy
+     *  抛 RejectedExecutionException，调用方明示"任务排队已满"，
+     *  不再无限建线程（旧 newCachedThreadPool 无上限）。 */
+    public static final int POOL_CORE_THREADS = 4;
+    public static final int POOL_MAX_THREADS = 8;
+    public static final int POOL_QUEUE_CAPACITY = 64;
+    public static java.util.concurrent.ThreadPoolExecutor newBoundedPool() {
+        final java.util.concurrent.atomic.AtomicInteger seq =
+                new java.util.concurrent.atomic.AtomicInteger();
+        return new java.util.concurrent.ThreadPoolExecutor(
+                POOL_CORE_THREADS, POOL_MAX_THREADS,
+                60L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<Runnable>(
+                        POOL_QUEUE_CAPACITY),
+                new java.util.concurrent.ThreadFactory() {
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "apkstudio-bridge-"
+                                + seq.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new java.util.concurrent.ThreadPoolExecutor.AbortPolicy());
+    }
     public static long usedHeap() {
         Runtime r = Runtime.getRuntime();
         return r.totalMemory() - r.freeMemory();

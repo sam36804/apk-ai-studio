@@ -134,7 +134,7 @@ function sendAgent(text,s,resumeToken){
     if(!discard&&mySnap){
       var snapWsAtFinish=run.snapWs;
       var card=document.createElement('div');card.className='chat-ai';
-      card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+'（'+esc(snapWsAtFinish)+'） <button class="ghost">看变更/回滚</button>';
+      card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+'（'+esc(snapWsAtFinish)+'，作用范围=工作区内除排除区 out/_splits/.snapshots 等外，区外改动不在回滚范围） <button class="ghost">看变更/回滚</button>';
       card.querySelector('button').onclick=function(){
         if(wsPath!==snapWsAtFinish){
           toast('快照在工作区 '+snapWsAtFinish+'，先切回该工作区再回滚（防回滚错区）');return}
@@ -156,8 +156,12 @@ function sendAgent(text,s,resumeToken){
     el.textContent='⛔ '+msg;$('chatLog').appendChild(el);
     finishAgent('('+msg+')');
   }
-  snapPromise.then(function(snapId){
-    var snapParsed=parseResult(snapId);
+  snapPromise.then(function(snapRaw){
+    // snapshotBegin 返回首行 id、后续行快照范围报告（P2-1）
+    var snapLines=String(snapRaw||'').split('\n');
+    var snapId=snapLines[0]||'';
+    var snapScope=snapLines.slice(1).join('\n');
+    var snapParsed=parseResult(snapRaw);
     var snapOk=!!snapId&&snapParsed.status!=='failed'
       &&String(snapId).indexOf('ERROR')!==0;
     if(agentRun!==run||run.finished){
@@ -171,7 +175,7 @@ function sendAgent(text,s,resumeToken){
       if(snapOk)run.snapId=snapId; // finishAgent 按 (ws,id,owner) 清自己的 active
       finishAgent(run.unconfirmedStop?'(未确认停止，快照阶段已结束，进程树确认前不开始下一任务)':'(被用户停止，快照阶段已结束)');return}
     if(!snapWs){
-      msgs[0].content+='\n【快照】未选择工作区，本任务无工作区快照，修改不可回滚，须向用户明示。';
+      msgs[0].content+='\n【快照】未选择工作区，本任务无工作区快照，修改不可回滚（无 active 快照，当前改动不进入回滚范围），须向用户明示。工作区外路径写操作结果会标注不在回滚范围。';
       var warnEl=document.createElement('div');warnEl.className='queue-item';
       warnEl.textContent='⚠️ 未选择工作区：本任务无快照，修改不可回滚';
       $('chatLog').appendChild(warnEl);
@@ -182,7 +186,14 @@ function sendAgent(text,s,resumeToken){
     var pt2=pendingTask();
     if(pt2&&pt2.kind==='agent'&&pt2.text===text){pt2.snapId=snapId;pt2.wsPath=snapWs;
       persistPendingTask(pt2)}
-    msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。';
+    msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。'
+      +(snapScope?'\n'+snapScope:'')
+      +'\n工作区外/排除区路径的写操作结果会标注不在回滚范围，须向用户明示。';
+    if(snapScope){
+      var scopeEl=document.createElement('div');scopeEl.className='queue-item';
+      scopeEl.textContent='↩️ '+snapScope;
+      $('chatLog').appendChild(scopeEl);
+    }
     startLoop();
   }).catch(function(e){
     // 快照链抛错同 begin 失败：中止任务，不挂死也不照常改

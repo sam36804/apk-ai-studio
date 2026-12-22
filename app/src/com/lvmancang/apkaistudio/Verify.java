@@ -138,6 +138,37 @@ public class Verify {
         return result(FAILED, message, null, null);
     }
 
+    /**
+     * 给已构造的结构化结果 message 追加说明（如安装临时目录清理
+     * 失败残留路径）。downgradeToPartial=true 时 verified/unverified
+     * 降为 partial（清理失败不冒充完整成功）；failed/partial 档位
+     * 不变。非结构化结果（旧格式文本）直接换行追加。
+     */
+    public static String appendNote(String resultJson, String note,
+                                    boolean downgradeToPartial) {
+        if (note == null || note.isEmpty()) return resultJson;
+        if (resultJson == null) resultJson = "";
+        String marker = "\",\"checks\":";
+        int at = resultJson.indexOf(marker);
+        if (!resultJson.startsWith("{\"status\":") || at < 0)
+            return resultJson + "\n" + note;
+        String esc = quote("\n" + note);
+        String out = resultJson.substring(0, at)
+                + esc.substring(1, esc.length() - 1)
+                + resultJson.substring(at);
+        if (downgradeToPartial) {
+            out = out.replace("\"status\":\"verified\"",
+                    "\"status\":\"partial\"");
+            out = out.replace("\"status\":\"unverified\"",
+                    "\"status\":\"partial\"");
+            out = out.replace("\"statusLabel\":\"" + label(VERIFIED) + "\"",
+                    "\"statusLabel\":\"" + label(PARTIAL) + "\"");
+            out = out.replace("\"statusLabel\":\"" + label(UNVERIFIED) + "\"",
+                    "\"statusLabel\":\"" + label(PARTIAL) + "\"");
+        }
+        return out;
+    }
+
     public static String failed(String message, List<String> checks) {
         return result(FAILED, message, checks, null);
     }
@@ -636,6 +667,18 @@ public class Verify {
     public static List<String> signatureProblems(File apk,
             String expectedFingerprint, int minSdkVersion) {
         List<String> problems = new ArrayList<String>();
+        // 重复条目与索引/解包同口径明确拒绝（P2-3）：apksig 只验
+        // 中央目录签名覆盖，重复条目内容歧义它不报，须先拦。
+        try {
+            String dup = ZipGuard.findDuplicate(apk);
+            if (dup != null) {
+                problems.add(ZipGuard.duplicateError(dup));
+                return problems;
+            }
+        } catch (Exception e) {
+            problems.add("重复条目校验异常：" + e.getMessage());
+            return problems;
+        }
         try {
             com.android.apksig.ApkVerifier.Result r =
                     new com.android.apksig.ApkVerifier.Builder(apk)

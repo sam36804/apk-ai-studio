@@ -389,7 +389,7 @@ public final class ProjectOps {
         public final File file;
         public final long totalBytes;                 // 文件本身大小
         public final Map<String, EntryInfo> entries;  // 按名排序，不含目录条目
-        public final List<String> duplicateNames;     // zip 内同名重复条目（只保留首个）
+        public final List<String> duplicateNames;     // 恒空：重复条目索引阶段已拒绝（P2-3 同口径），保留字段兼容旧调用方
         public final List<EntryInfo> dexFiles;        // classes.dex / classesN.dex
         public final long dexTotalBytes;
         public final List<String> soAbis;             // lib/<abi>/ 去重排序
@@ -510,14 +510,8 @@ public final class ProjectOps {
             if (!signatureChanged.isEmpty()) {
                 sb.append("  签名内容变化: ").append(signatureChanged).append('\n');
             }
-            if (!a.duplicateNames.isEmpty()) {
-                sb.append("A 内同名重复条目(只比首个): ")
-                  .append(a.duplicateNames).append('\n');
-            }
-            if (!b.duplicateNames.isEmpty()) {
-                sb.append("B 内同名重复条目(只比首个): ")
-                  .append(b.duplicateNames).append('\n');
-            }
+            // duplicateNames 恒空（重复条目 inspectApk 已拒绝），
+            // 不再有"只比首个"的第二口径
             sb.append("Manifest/类/资源摘要:\n");
             for (String line : parsedSummaryLines) {
                 sb.append("  ").append(line.replace("\n", "\n  ")).append('\n');
@@ -641,13 +635,24 @@ public final class ProjectOps {
         try {
             Enumeration<? extends ZipEntry> en = zip.entries();
             byte[] buf = new byte[65536];
+            // 索引闸门：条目数/单条目/解压总量/压缩比（与解包同阈值），
+            // 超限明示已扫描条目数并中断，不无限枚举/哈希异常膨胀包。
+            ZipGuard.Budget budget = new ZipGuard.Budget();
+            java.util.Set<String> seen = new java.util.HashSet<String>();
             while (en.hasMoreElements()) {
                 ZipEntry ze = en.nextElement();
+                // 重复条目与解包/校验同口径明确拒绝（P2-3），
+                // 不再保留首条记 duplicates 让分析阶段看起来正常
+                ZipGuard.checkNoDuplicate(seen, ze.getName());
+                budget.checkDeclared(ze.getName(),
+                        ze.isDirectory() ? 0 : ze.getSize(),
+                        ze.getCompressedSize());
                 if (ze.isDirectory()) continue;
                 String name = ze.getName();
                 MessageDigest md = newSha256();
                 CRC32 crc = new CRC32();
                 long size = 0;
+                budget.beginActual(ze.getCompressedSize());
                 InputStream in = zip.getInputStream(ze);
                 if (in == null) {
                     throw new IOException("zip 条目不可读: " + name);
@@ -655,6 +660,7 @@ public final class ProjectOps {
                 try {
                     int n;
                     while ((n = in.read(buf)) > 0) {
+                        budget.addBytes(name, n);
                         md.update(buf, 0, n);
                         crc.update(buf, 0, n);
                         size += n;
@@ -665,11 +671,7 @@ public final class ProjectOps {
                 EntryInfo info = new EntryInfo(name, size,
                         ze.getCompressedSize(), crc.getValue(),
                         toHex(md.digest()));
-                if (entries.containsKey(name)) {
-                    if (!duplicates.contains(name)) duplicates.add(name);
-                } else {
-                    entries.put(name, info);
-                }
+                entries.put(name, info);
             }
         } finally {
             zip.close();

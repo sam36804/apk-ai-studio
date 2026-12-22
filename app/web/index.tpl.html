@@ -208,7 +208,7 @@
     <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
     <div class="small" id="editorHint"></div></div>
   <div class="card" id="snapCard"><div class="label">↩️ 快照与回滚</div>
-    <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。任务后可看变更、逐文件或整任务回滚。</div>
+    <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。作用范围：工作区内除排除区 out/、.snapshots/、.sandbox/、_splits/、.git/ 外；工作区外路径不在回滚范围，无 active 快照时当前改动不进入回滚范围。快照列表/变更页显示不可回滚文件数与总大小。任务后可看变更、逐文件或整任务回滚。</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="snapList()">快照列表</button>
     <button class="ghost" onclick="snapLastChanges()">最近快照变更/回滚</button>
     <button class="ghost" onclick="snapClean()">清理保留5个</button></div>

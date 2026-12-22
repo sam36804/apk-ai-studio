@@ -132,7 +132,10 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V4418JavaTest.java" \
     "$ROOT/tests_v272/V4419JavaTest.java" \
     "$ROOT/tests_v272/V4420JavaTest.java" \
-    "$ROOT/tests_v272/V4421JavaTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V4421JavaTest.java" \
+    "$ROOT/tests_v272/V4422JavaTest.java" \
+    "$ROOT/tests_v272/V4423JavaTest.java" \
+    "$ROOT/tests_v272/V4424JavaTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -269,6 +272,18 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.V4421JavaTest) \
     || note_fail "[java] V4421JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V4422JavaTest) \
+    || note_fail "[java] V4422JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V4423JavaTest) \
+    || note_fail "[java] V4423JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V4424JavaTest) \
+    || note_fail "[java] V4424JavaTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

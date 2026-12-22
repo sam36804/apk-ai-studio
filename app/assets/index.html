@@ -520,7 +520,7 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
     <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
     <div class="small" id="editorHint"></div></div>
   <div class="card" id="snapCard"><div class="label">↩️ 快照与回滚</div>
-    <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。任务后可看变更、逐文件或整任务回滚。</div>
+    <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。作用范围：工作区内除排除区 out/、.snapshots/、.sandbox/、_splits/、.git/ 外；工作区外路径不在回滚范围，无 active 快照时当前改动不进入回滚范围。快照列表/变更页显示不可回滚文件数与总大小。任务后可看变更、逐文件或整任务回滚。</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="snapList()">快照列表</button>
     <button class="ghost" onclick="snapLastChanges()">最近快照变更/回滚</button>
     <button class="ghost" onclick="snapClean()">清理保留5个</button></div>
@@ -785,7 +785,7 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='4.4.21'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='4.4.24'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -4909,7 +4909,7 @@ function newFile(){
   var dir=curDir;
   return guardOnce('newFile',function(){
     return bridgeCall('fileOp',[isDir?'mkdir':'create',dir+'/'+name,'']).then(function(r){
-      toast(r==='OK'?'已创建':String(r).slice(0,200));if(curDir===dir)renderFiles()});
+      toast(r==='OK'||String(r).indexOf('OK\n')===0?'已创建'+String(r).slice(2):String(r).slice(0,200));if(curDir===dir)renderFiles()});
   },'新建');
 }
 function fileMenu(path){
@@ -5018,7 +5018,7 @@ function exportChat(){
     var myWs=wsPath;
     return guardOnce('exportChat',function(){
       return bridgeCall('writeFile',[myWs+'/chat-export.md',t]).then(function(r){
-        toast(r==='OK'?'已导出到工作区 chat-export.md':'导出失败：'+String(r).slice(0,160))});
+        toast(r==='OK'||String(r).indexOf('OK\n')===0?'已导出到工作区 chat-export.md'+String(r).slice(2):'导出失败：'+String(r).slice(0,160))});
     },'导出对话');
   }
   if(navigator.clipboard)navigator.clipboard.writeText(t).then(function(){toast('已复制')});
@@ -5582,7 +5582,7 @@ function forceKillConfirm(){
 }
 var BRIDGE_READONLY={rootCheck:1,listApps:1,listProjects:1,listDir:1,readFile:1,readFileRange:1,
   readHex:1,searchWorkspace:1,searchWorkspaceEx:1,dexSearch:1,unifiedSearch:1,dexContext:1,manifestInfo:1,
-  arscStrings:1,smaliExport:1,smaliValidate:1,arscEntries:1,arscConsistency:1,analyzeApk:1,analyzeWorkspace:1,logcat:1,snapshotList:1,snapshotChanges:1,
+  arscStrings:1,smaliExport:1,smaliValidate:1,arscEntries:1,arscConsistency:1,analyzeApk:1,analyzeWorkspace:1,logcat:1,snapshotList:1,snapshotChanges:1,snapshotScope:1,
   killConfirmStatus:1,killConfirmForce:1};
 // downloadUpdate 不算修改操作（只下到 cache/updates，不动工作区）：
 // 最长 900 秒下载期间保存文件等手工操作不应被锁，见 v3.1.3
@@ -6433,8 +6433,8 @@ function saveFile(){
   function doWrite(){
     bridgeCall('writeFile',[path,snapshot]).then(function(r){
       doneSaving();
-      if(mySave!==saveSeq){toast(r==='OK'?'已保存到工作区（原文件）':String(r).slice(0,200));setEditMode(editMode);return}
-      if(r==='OK'){
+      if(mySave!==saveSeq){toast(r==='OK'||String(r).indexOf('OK\n')===0?'已保存到工作区（原文件）'+String(r).slice(2):String(r).slice(0,200));setEditMode(editMode);return}
+      if(r==='OK'||String(r).indexOf('OK\n')===0){
         if(editPath===path){
           editBase=snapshot;editStale=false;
           var now=$('editor').value;
@@ -6624,7 +6624,7 @@ function exportReport(){
   var myWs=wsPath,gen=wsGen;
   return guardOnce('exportReport',function(){
     return bridgeCall('writeFile',[myWs+'/report.md',md]).then(function(x){
-      toast(x==='OK'?(gen===wsGen&&wsPath===myWs?'已导出 report.md 到工作区':'已导出 report.md（原工作区）')
+      toast(x==='OK'||String(x).indexOf('OK\n')===0?(gen===wsGen&&wsPath===myWs?'已导出 report.md 到工作区':'已导出 report.md（原工作区）')+String(x).slice(2)
         :'导出失败：'+String(x).slice(0,160))});
   },'导出报告');
 }
@@ -7306,7 +7306,7 @@ function saveTermOut(){
   var myWs=wsPath,text=$('termOut').textContent;
   return guardOnce('saveTermOut',function(){
     return bridgeCall('writeFile',[myWs+'/terminal-output.txt',text])
-      .then(function(r){toast(r==='OK'?'已保存 terminal-output.txt':String(r).slice(0,160))});
+      .then(function(r){toast(r==='OK'||String(r).indexOf('OK\n')===0?'已保存 terminal-output.txt'+String(r).slice(2):String(r).slice(0,160))});
   },'保存终端输出');
 }
 // 快照 UI
@@ -7326,7 +7326,13 @@ function snapList(){
       var out=$('snapOut');
       if(String(r).indexOf('ERROR')===0){out.textContent=r;return}
       var lines=String(r||'').split('\n').filter(Boolean);
-      out.innerHTML='<b>快照列表（'+lines.length+' 个）</b><br>';
+      out.innerHTML='<b>快照列表（'+lines.length+' 个）</b><br>'
+        +'<div>作用范围：工作区内除排除区 out/、.snapshots/、.sandbox/、_splits/、.git/ 外；'
+        +'工作区外路径不在回滚范围。无 active 快照时当前改动不进入回滚范围。</div>';
+      bridgeCall('snapshotScope',[myWs,'']).then(function(sc){
+        if(gen!==snapGen||wsPath!==myWs)return;
+        var d=document.createElement('div');d.textContent=String(sc);
+        out.insertBefore(d,out.children[1]||null)}).catch(function(){});
       if(!lines.length){out.appendChild(document.createTextNode('暂无快照'));return}
       lines.forEach(function(line){
         var parts=line.split('\t'),id=parts[0];
@@ -7379,6 +7385,10 @@ function snapChanges(id,forWs){
       }
       items=items.filter(function(it){return isObj(it)});
       out.innerHTML='<b>变更（快照 '+esc(id)+'）</b><br>';
+      bridgeCall('snapshotScope',[myWs,id]).then(function(sc){
+        if(gen!==snapGen||wsPath!==myWs)return;
+        var d=document.createElement('div');d.textContent=String(sc);
+        out.insertBefore(d,out.children[1]||null)}).catch(function(){});
       if(!items.length||(items.length===1&&String(items[0].rel||'').indexOf('无变更')>=0)){
         out.appendChild(document.createTextNode('（无变更）'));
         var back0=document.createElement('button');back0.className='ghost';back0.textContent='返回快照列表';
@@ -7730,7 +7740,7 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串（子串搜索，结果含 total 总数与截断标记）',parameters:{type:'object',properties:{keyword:{type:'string'}}}}},
  {type:'function',function:{name:'arsc_replace_string',description:'arsc 字符串整串精确匹配（非子串）等长替换，落盘后复读确认：old 须与全局池整条完全一致',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
  {type:'function',function:{name:'read_hex',description:'读文件十六进制段（只读，offset 字节，length 默认1024上限2048，结果尾部给总字节与本段范围，可翻页）',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer'},length:{type:'integer'}},required:['path']}}},
- {type:'function',function:{name:'install_apk',description:'root 安装 APK，安装后自动启动探活（新进程存活+无新崩溃才 verified，探活未确认降 partial/unverified）。签名冲突可 uninstall_first 卸载重装，会清数据',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'}},required:['path']}}},
+ {type:'function',function:{name:'install_apk',description:'安装 APK（root pm 优先，输出/_splits 的 split 与 base 一起 install-multiple；root 不可用改非 root Session 兜底提交等系统确认、不冒充已装），安装后自动启动探活（窗口4-15秒，新进程存活+无新崩溃才 verified；second_probe=true 首次后约10秒二次探活单独标注）。签名冲突可 uninstall_first 卸载重装，会清数据',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'},second_probe:{type:'boolean',description:'二次探活：首次探活后约10秒再查 pid/崩溃段'}},required:['path']}}},
  {type:'function',function:{name:'launch_app',description:'启动应用并探活：新 pid 存活且无新崩溃才 verified，旧 pid/未检出降 partial',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'force_stop',description:'强制停止应用',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'merge_splits',description:'实验：合并 split 到工作区（dex 重编号并入、resources.arsc 真合并冲突记 PARTIAL、Manifest split 属性自动清除、lib/res/assets 并入；合并包须实测安装并向用户明示）',parameters:{type:'object',properties:{}}}},
@@ -8093,7 +8103,7 @@ function runToolAsyncInner(name,args,run){
             return 'ERROR: 已取消';}
         }
         return bridgeCall('writeFile',[args.path,args.content],run).then(function(r){
-          if(r==='OK'){
+          if(r==='OK'||String(r).indexOf('OK\n')===0){
             if(oldErr)chatSink.html='<details class="diff"><summary>📝 '+esc(args.path)+
               '（已写入；旧内容不可读，diff 不可比：'+esc(oldErr.slice(0,120))+'）</summary></details>';
             else diffOutcome(diffEl,args.path,'已写入','写入失败·未确认落盘',true);
@@ -8226,7 +8236,7 @@ function runToolAsyncInner(name,args,run){
             var fi=r.lastIndexOf('\n[共');
             return r.slice(0,5500)+'\n…(hex 段过长已截断显示，用 offset 翻页)'+(fi>=0?r.slice(fi):'')});
       }
-      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true],run).then(function(r){return formatResult(r)});
+      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true,args.second_probe===true],run).then(function(r){return formatResult(r)});
       else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg],run).then(function(r){return formatResult(r)});
       else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,''],run);
       else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath],run);
@@ -9007,7 +9017,7 @@ function sendAgent(text,s,resumeToken){
     if(!discard&&mySnap){
       var snapWsAtFinish=run.snapWs;
       var card=document.createElement('div');card.className='chat-ai';
-      card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+'（'+esc(snapWsAtFinish)+'） <button class="ghost">看变更/回滚</button>';
+      card.innerHTML='↩️ 本任务快照 '+esc(mySnap)+'（'+esc(snapWsAtFinish)+'，作用范围=工作区内除排除区 out/_splits/.snapshots 等外，区外改动不在回滚范围） <button class="ghost">看变更/回滚</button>';
       card.querySelector('button').onclick=function(){
         if(wsPath!==snapWsAtFinish){
           toast('快照在工作区 '+snapWsAtFinish+'，先切回该工作区再回滚（防回滚错区）');return}
@@ -9029,8 +9039,12 @@ function sendAgent(text,s,resumeToken){
     el.textContent='⛔ '+msg;$('chatLog').appendChild(el);
     finishAgent('('+msg+')');
   }
-  snapPromise.then(function(snapId){
-    var snapParsed=parseResult(snapId);
+  snapPromise.then(function(snapRaw){
+    // snapshotBegin 返回首行 id、后续行快照范围报告（P2-1）
+    var snapLines=String(snapRaw||'').split('\n');
+    var snapId=snapLines[0]||'';
+    var snapScope=snapLines.slice(1).join('\n');
+    var snapParsed=parseResult(snapRaw);
     var snapOk=!!snapId&&snapParsed.status!=='failed'
       &&String(snapId).indexOf('ERROR')!==0;
     if(agentRun!==run||run.finished){
@@ -9044,7 +9058,7 @@ function sendAgent(text,s,resumeToken){
       if(snapOk)run.snapId=snapId; // finishAgent 按 (ws,id,owner) 清自己的 active
       finishAgent(run.unconfirmedStop?'(未确认停止，快照阶段已结束，进程树确认前不开始下一任务)':'(被用户停止，快照阶段已结束)');return}
     if(!snapWs){
-      msgs[0].content+='\n【快照】未选择工作区，本任务无工作区快照，修改不可回滚，须向用户明示。';
+      msgs[0].content+='\n【快照】未选择工作区，本任务无工作区快照，修改不可回滚（无 active 快照，当前改动不进入回滚范围），须向用户明示。工作区外路径写操作结果会标注不在回滚范围。';
       var warnEl=document.createElement('div');warnEl.className='queue-item';
       warnEl.textContent='⚠️ 未选择工作区：本任务无快照，修改不可回滚';
       $('chatLog').appendChild(warnEl);
@@ -9055,7 +9069,14 @@ function sendAgent(text,s,resumeToken){
     var pt2=pendingTask();
     if(pt2&&pt2.kind==='agent'&&pt2.text===text){pt2.snapId=snapId;pt2.wsPath=snapWs;
       persistPendingTask(pt2)}
-    msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。';
+    msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。'
+      +(snapScope?'\n'+snapScope:'')
+      +'\n工作区外/排除区路径的写操作结果会标注不在回滚范围，须向用户明示。';
+    if(snapScope){
+      var scopeEl=document.createElement('div');scopeEl.className='queue-item';
+      scopeEl.textContent='↩️ '+snapScope;
+      $('chatLog').appendChild(scopeEl);
+    }
     startLoop();
   }).catch(function(e){
     // 快照链抛错同 begin 失败：中止任务，不挂死也不照常改

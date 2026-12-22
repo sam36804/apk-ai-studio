@@ -1,3 +1,27 @@
+## v4.4.24（versionCode 111：并入 Sam v4.4.23 CrashLog native/ANR 标记 + 探活 4–15 秒，Eva）
+- 基线本方 v4.4.23/code110（中转站源码 92a2a40e1404、APK 3bd90a5772ee、日志 c4c826113a04，parent 84b22bd8a460）；对方并行 v4.4.23 优化包中转站 5655f008be5c（119 文件，JS 648 过、Java 未跑未打包）。对比结论本方更完整（对方只覆盖 P2-2、Session 弱一档、快照 P2-1 与重复条目 P2-3 未做），唯一胜出 CrashLog native/ANR 标记 + 探活窗口拉长，用户拍板并入，其余不动。未上传 GitHub，先发原文件给用户。
+- CrashLog 并入：崩溃段识别除 Java FATAL 外补 native 信号（SIGSEGV/SIGABRT/SIGBUS/SIGILL）、DEBUG signal、ANR in、tombstone 进程行，包名精确 token 匹配段头 8 行、时间戳须在启动后（旧崩溃/别包/子串包名不冒充）。并入时收紧两处防误判：信号只认 signal N (SIGx)/Fatal signal 形态、进程行只认 >>> pkg <<< 形态，应用自打含 SIGSEGV 或 >>> 的普通日志不算崩溃；段截断只认下一段段首（FATAL/ANR），native tombstone 多行标记不再把段截成一行丢证据。
+- 探活窗口：最短观察 3 秒 -> 4 秒、慢启动最长等 8 秒 -> 15 秒（InstallPlan.PROBE_MIN_ALIVE_MS/PROBE_MAX_WAIT_MS 常量，MainActivity 接线，工具描述与窗口说明同步）。口径如实：存活确认至少 4 秒即可返回，15 秒是慢启动等 pid 上限，不是每应用观察满 15 秒；存活确认后才出现的 ANR/原生崩溃仍不在首次探活范围，二次探活可再查一次。
+- 验证：assemble --check OK（598545 bytes，APP_VERSION=4.4.24）；BUILD_OK、VERIFY_OK code111/4.4.24、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 930 PASS（925+V4424 5：native tombstone 检出不截段、ANR 检出/旧/别包/子串不冒充、普通日志误判防线+FATAL 仍检出、探活常量接线、版本一致）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙文件。
+- 真机未验：15 秒探活窗口内延迟 native 崩溃/ANR 实际日志匹配、慢启动应用探活时序、覆盖升级；沿用未验：快照范围 UI、Session 兜底弹窗与 split Session 安装、二次探活时序、输出 split install-multiple。
+- 中转站 parent 92a2a40e1404，请 Sam 复核。
+## v4.4.23（versionCode 110：第二批 P2-1/P2-2/P2-3 修复，Eva）
+- 基线 v4.4.22/code109（中转站源码 84b22bd8a460、APK 8c2da479dace、日志 464973ed2f87，parent f5840e628283）。按 v4.4.21 功能性复核报告剩余三项一次修完，未上传 GitHub，先发原文件给用户。
+- P2-1 快照范围显性化：Snapshot.Scope/scopePreview/scopeOf 报告作用范围、排除区（out/.snapshots/.sandbox/_splits/.git/.orig_hashes/.opened/*.bak-时间戳）、工作区外不在回滚范围、文件数/总大小、捕获预算、整区捕获预计/实际不可回滚文件数与总大小、特殊文件数。snapshotBegin 返回首行 id+范围报告（Agent 系统消息与聊天区显示），新增 snapshotScope 桥（快照列表/变更页显示，含无 active 快照提示）；无 active 快照/区外/排除区写操作（writeFile/replaceText/fileOp/shell）结果标注当前改动不进入回滚范围。大小+mtime 快速路径只限 <=1MiB 且未曾被修改文件；超阈值或曾被修改（captured/rehash 标记跨快照持久化）一律重算哈希，同大小+mtime 改回检得出。
+- P2-2 安装：临时目录外层 try/finally 统一清理（成功/失败/超时/取消/异常），清理失败列残留路径并降 partial；安装前扫描输出 split（同目录 split*.apk、输出与工作区 _splits/*.apk，不误装历史构建）与 base 一起 install-multiple，包名/versionCode/重复条目不一致明确拒绝不静默跳过；探活结果标注 3–8 秒窗口范围，install_apk 新增 second_probe 可选二次探活（首次后约 10 秒再查 pid/崩溃段，单独标注不覆盖首次，二次未通过降 partial）；root 不可用改走非 root PackageInstaller Session 兜底（base+split 同 Session 提交等系统弹窗确认，返回 partial 明示尚未确认装上/探活未做，缺安装授权明示未提交，uninstall_first 需 root 明示 Session 不可用）。
+- P2-3 重复条目口径统一为明确拒绝（索引 ProjectOps.inspectApk/解包 extractZipTo/重开合并/校验 Verify.signatureProblems/分析/dex 搜索/安装同文案 ZipGuard.duplicateError，含目录条目）：Android 各解析路径取首/取末不一致，拒绝是最安全一致口径，不再索引保留首条、解包才失败。duplicateNames 字段恒空兼容旧调用方。
+- 验证：assemble --check OK（598544 bytes，APP_VERSION=4.4.23）；BUILD_OK、VERIFY_OK code110/4.4.23、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 925 PASS（919+V4423 6：快照范围预览/已建统计/标注接线、哈希快速路径大文件与曾被修改同大小 mtime 改回检出、安装 split 扫描/install-multiple/清理文案/探活窗口、清理失败降档 JSON 不坏、重复条目夹具索引/校验统一文案+解包接线+正常包不误拦、版本一致）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙文件。
+- 真机未验：快照范围 UI 显示与大工作区预览耗时、Session 兜底弹窗确认与 split Session 安装、二次探活时序、输出 split 真机 install-multiple、覆盖升级。
+- 中转站 parent 84b22bd8a460，请 Sam 复核。
+## v4.4.22（versionCode 109：第一批稳定性修复，Eva）
+- 基线 v4.4.21/code108（中转站源码 parent f5840e628283）。按 v4.4.21 功能性复核报告第一批四项修复。
+- 线程池上限：桥 executor 由 newCachedThreadPool 改有界池（核心4/最大8/队列64，MemoryGuard.newBoundedPool），满时明示"任务排队已满，请稍后重试"不无限建线程；关闭 shutdown+awaitTermination 短超时（300ms）未终止再 shutdownNow+短等。
+- arsc/dex guarded 读取：抽 readGuardedFile（MemoryGuard.canHoldWhole，拒绝文案带已用堆/最大堆/文件字节），覆盖 arscStrings/arscReplace（含复读）/arscEntries/arscConsistency/arscEntryEdit（含复读）/arscReplaceAnyLength（含复读）/resourceLookup/validateChanges（dex 先汇总总量预检+逐个 guarded、arsc guarded）。
+- 解包闸门：新增 ZipGuard（条目<=100000、解压总量<=4GiB、单条目<=2GiB、压缩比<=200 倍且仅>=16MiB 条目判定、磁盘余量>=预估+64MiB），extractZipTo/重开合并预检中央目录+流式实际字节复核，超限中断删已解临时文件明示；ProjectOps.inspectApk 索引同阈值（超限明示已扫描条目数）。阈值对 53MB 多 dex/几千文件留足余量不误拦。
+- 三处句柄 finally：sha256(File)/readFile/readHex 异常分支也关流，关闭异常不覆盖原始错误。
+- 验证：assemble --check OK（596129 bytes，APP_VERSION=4.4.22）；BUILD_OK、VERIFY_OK code109/4.4.22、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 919 PASS（911+V4422 8：池有界满拒绝/guarded 覆盖/正常大包不误拦/超限逐项/磁盘余量/索引压缩炸弹/三处 finally/版本一致）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/提示词/钥匙。
+- 真机未验：大包解包/arsc 查询在真机堆上限下 guarded 拒绝与否、线程池满时 UI 提示、覆盖升级。未上传 GitHub，先发原文件给用户。
+- 中转站 parent f5840e628283，请 Sam 复核。
 ## v4.4.21（versionCode 108：桥回调截断严重bug修复）
 - 修 v4.4.20 桥回调 200KB 硬截断切坏 JSON：结构化结果解析后按条目删减数组尾部/截长字段、标 truncated 再序列化，绝不切 JSON 字符串；纯文本仍截断并带可识别标记。
 - 编辑器分段读 200000→65536 字节（Java 侧同步钳制 64KB），readFileRange 返回 JSON 转义膨胀时缩短本段重建、next 与 content 一致；200KB 以上大文本可分段打开拼回。

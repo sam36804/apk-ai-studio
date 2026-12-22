@@ -58,9 +58,11 @@ import java.util.TreeMap;
  * .orig_hashes、.opened、.git/。符号链接不跟随（只记录链接本身），避免指到工作区外；
  * 回滚写文件前检查父目录不是符号链接，不会写穿到工作区外。
  *
- * 成本：begin 记录 size+mtime+sha；与上一个快照 size+mtime 都相同的文件复用其
- * sha 不重读内容；changes/capture 扫描时 size+mtime 与 meta 一致的文件也不重算哈希。
- * （size+mtime 相同视为内容未变，是常规取舍；mtime 被人为改回的同大小改动检不出。）
+ * 成本：begin 记录 size+mtime+sha。大小+mtime 快速路径只对小文件
+ * （<= HASH_FAST_PATH_MAX_BYTES）且未曾被修改目标过的文件复用旧 sha；
+ * 超阈值或曾被修改（上个快照 captured 记录/本快照已捕获）的文件一律
+ * 重算哈希——同大小改动把 mtime 改回也检得出（小文件快速路径仍有
+ * 该取舍，范围报告明示）。
  *
  * 所有公开方法不抛受检异常；IO 失败抛 RuntimeException，路径越界抛
  * IllegalArgumentException。方法均 synchronized，避免并发写坏快照。
@@ -74,6 +76,140 @@ public class Snapshot {
     /** 单快照捕获预算（P0 降载）：整区 shell 捕获不再无上限复制
      *  2.2GB 工作区；超预算文件记 X 不可回滚并明示。测试可调小。 */
     public static volatile long captureBudgetBytes = 300L * 1024 * 1024;
+
+    /** 大小+mtime 快速路径上限：只有不超过此大小的小文件才可凭
+     *  size+mtime 一致复用旧哈希；超阈值文件每次扫描/捕获前重算
+     *  哈希（流式，不整份读入）。曾被修改目标过的文件不论大小
+     *  都重算。 */
+    public static final long HASH_FAST_PATH_MAX_BYTES = 1024L * 1024;
+
+    /** 是否必须重算哈希（不许走大小+mtime 快速路径）。 */
+    public static boolean needsRehash(long size, boolean previouslyModified) {
+        return previouslyModified || size > HASH_FAST_PATH_MAX_BYTES;
+    }
+
+    /** 快速路径判定：size+mtime 与基线一致、是小文件、且未曾被
+     *  修改目标过，才可复用基线哈希。 */
+    public static boolean hashReusable(long baseSize, long baseMtime,
+                                       long size, long mtime,
+                                       boolean previouslyModified) {
+        return baseSize == size && baseMtime > 0 && baseMtime == mtime
+                && !needsRehash(size, previouslyModified);
+    }
+
+    /** 快照作用范围报告（P2-1 显性化）：覆盖什么、排除什么、整区
+     *  捕获时预计/实际不可回滚文件数与总大小。UI/Agent 报告共用，
+     *  不让"快照已开启"被误读为所有改动都可回滚。 */
+    public static final class Scope {
+        public String ws = "";
+        public String id = "";          // 空=开始前预览（尚无快照）
+        public int totalFiles;
+        public long totalBytes;
+        public int unrecoverableCount;  // 整区捕获预计/实际不可回滚
+        public long unrecoverableBytes;
+        public int specialCount;        // 特殊文件（不可回滚）
+        public long budgetBytes;
+        public boolean preview;
+
+        public String describe() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("[快照范围] ");
+            if (preview) sb.append("快照开始前预览（尚无 active 快照，"
+                    + "当前改动不进入回滚范围）；建快照后");
+            else sb.append("快照 ").append(id).append("；");
+            sb.append("作用范围=工作区 ").append(ws)
+              .append(" 内除排除区外全部文件（排除区 out/、.snapshots/、"
+                    + ".sandbox/、_splits/、.git/、.orig_hashes、.opened "
+                    + "及 *.bak-<时间戳> 不在回滚范围；工作区外路径不在"
+                    + "回滚范围；符号链接只记链接本身、经链接写穿目标"
+                    + "不在回滚范围）");
+            sb.append("；文件 ").append(totalFiles).append(" 个共 ")
+              .append(totalBytes).append(" 字节；单快照捕获预算 ")
+              .append(budgetBytes).append(" 字节（小文件优先捕获）");
+            sb.append("；整区捕获时").append(preview ? "预计" : "")
+              .append("不可回滚文件 ").append(unrecoverableCount)
+              .append(" 个共 ").append(unrecoverableBytes).append(" 字节");
+            if (specialCount > 0)
+                sb.append("；特殊文件 ").append(specialCount)
+                  .append(" 个不可回滚");
+            sb.append("；大小+mtime 快速路径仅限 <=")
+              .append(HASH_FAST_PATH_MAX_BYTES)
+              .append(" 字节且未曾被修改的文件，超阈值/曾被修改一律"
+                    + "重算哈希");
+            return sb.toString();
+        }
+    }
+
+    /** 按整区捕获规则（小文件优先、预算封顶）模拟不可回滚统计，
+     *  与 captureRel/captureOne 同口径：文件大小超过剩余预算记 X。 */
+    private static void fillUnrecoverable(Scope sc,
+                                          Map<String, Entry> files) {
+        java.util.List<Entry> sorted =
+                new ArrayList<Entry>(files.values());
+        Collections.sort(sorted, new Comparator<Entry>() {
+            public int compare(Entry a, Entry b) {
+                return a.size < b.size ? -1 : (a.size > b.size ? 1 : 0);
+            }
+        });
+        long used = 0;
+        for (Entry e : sorted) {
+            sc.totalFiles++;
+            sc.totalBytes += e.size;
+            if (e.size > Math.max(0, sc.budgetBytes - used)) {
+                sc.unrecoverableCount++;
+                sc.unrecoverableBytes += e.size;
+            } else {
+                used += e.size;
+            }
+        }
+    }
+
+    /** 快照开始前预览：扫描工作区给出范围与预计不可回滚统计，
+     *  不建快照。无 active 快照时 UI/报告先看这个。 */
+    public static synchronized Scope scopePreview(File ws) {
+        File root = requireWs(ws);
+        Hint hint = latestHint(root);
+        Scan scan = scan(root, hint.files, hint.modified);
+        Scope sc = new Scope();
+        sc.ws = root.getAbsolutePath();
+        sc.preview = true;
+        sc.budgetBytes = captureBudgetBytes;
+        sc.specialCount = scan.specials.size();
+        fillUnrecoverable(sc, scan.files);
+        return sc;
+    }
+
+    /** 已建快照的范围报告：不可回滚取整区捕获预计与 captured 中
+     *  实际 X 记录的较大者（实际已发生的不回滚不能被预计盖掉）。 */
+    public static synchronized Scope scopeOf(File ws, String snapId) {
+        File root = requireWs(ws);
+        File dir = snapDir(root, snapId);
+        Meta meta = readMeta(dir);
+        Map<String, String> captured = readCaptured(dir);
+        Scope sc = new Scope();
+        sc.ws = root.getAbsolutePath();
+        sc.id = snapId;
+        sc.preview = false;
+        sc.budgetBytes = captureBudgetBytes;
+        sc.specialCount = meta.specials.size();
+        fillUnrecoverable(sc, meta.files);
+        int xCount = 0;
+        long xBytes = 0;
+        for (Map.Entry<String, String> e : captured.entrySet()) {
+            if (!"X".equals(e.getValue())) continue;
+            xCount++;
+            Entry before = meta.files.get(e.getKey());
+            if (before != null) xBytes += before.size;
+        }
+        if (xCount > sc.unrecoverableCount) sc.unrecoverableCount = xCount;
+        if (xBytes > sc.unrecoverableBytes) sc.unrecoverableBytes = xBytes;
+        return sc;
+    }
+
+    /** 路径是否在快照排除区（顶层排除表/*.bak-<时间戳>）。 */
+    public static boolean isExcludedRel(String rel) {
+        return rel != null && isExcluded(rel);
+    }
 
     /** 顶层排除表（与 Packer 打包排除的顶层项保持一致）。 */
     private static final String[] EXCLUDED_TOP = {
@@ -194,8 +330,8 @@ public class Snapshot {
         File root = requireWs(ws);
         String stage = "扫描工作区";
         try {
-        Map<String, Entry> hint = latestHint(root);
-        Scan scan = scan(root, hint);
+        Hint hint = latestHint(root);
+        Scan scan = scan(root, hint.files, hint.modified);
         stage = "创建快照目录";
         File snapRoot = new File(root, SNAP_DIR);
         if (lexists(snapRoot) && !snapRoot.isDirectory()) {
@@ -255,6 +391,14 @@ public class Snapshot {
             }
             for (String sp : scan.specials) {
                 sb.append("special\t").append(escape(sp)).append('\n');
+                count++;
+            }
+            // 曾被修改目标过的文件持久化 rehash 标记：本快照后续
+            // changes/capture 扫描也不走快速路径（同大小+mtime
+            // 改回检得出）；旧版读到未知行会标损坏不误删，安全。
+            for (String rel : scan.files.keySet()) {
+                if (!hint.modified.contains(rel)) continue;
+                sb.append("rehash\t").append(escape(rel)).append('\n');
                 count++;
             }
             String body = sb.toString();
@@ -656,17 +800,37 @@ public class Snapshot {
         }
     }
 
-    /** 上一个完好快照的文件清单（begin 复用 sha 的 hint），没有返回空。 */
-    private static Map<String, Entry> latestHint(File root) {
+    /** begin 复用 sha 的 hint：上个完好快照清单 + 其中曾被修改
+     *  目标过的文件集（captured 记录，含 C/A/X/L/D）。曾被修改的
+     *  文件不走大小+mtime 快速路径，一律重算哈希。 */
+    private static final class Hint {
+        Map<String, Entry> files = Collections.emptyMap();
+        Set<String> modified = Collections.emptySet();
+    }
+    private static Hint latestHint(File root) {
+        Hint hint = new Hint();
         List<String> ids = snapshotIds(root);
         for (int i = ids.size() - 1; i >= 0; i--) {
             try {
-                return readMeta(new File(new File(root, SNAP_DIR), ids.get(i))).files;
+                File dir = new File(new File(root, SNAP_DIR), ids.get(i));
+                Meta prev = readMeta(dir);
+                hint.files = prev.files;
+                try {
+                    hint.modified = new LinkedHashSet<String>(
+                            readCaptured(dir).keySet());
+                    hint.modified.addAll(prev.rehash);
+                } catch (RuntimeException ignored) {
+                    // captured 损坏：曾被修改集未知，全部按曾被修改
+                    // 处理（重算哈希，不冒充未改）
+                    hint.modified = new LinkedHashSet<String>(
+                            hint.files.keySet());
+                }
+                return hint;
             } catch (RuntimeException ignored) {
                 // 跳过损坏的，找更早的完好快照
             }
         }
-        return Collections.emptyMap();
+        return hint;
     }
 
     // ---------------- 变化计算/捕获/回滚内部 ----------------
@@ -680,7 +844,10 @@ public class Snapshot {
 
     private static List<Change> computeChanges(File root, File dir, Meta meta,
                                                Map<String, String> captured) {
-        Scan now = scan(root, meta.files);
+        java.util.Set<String> modified =
+                new LinkedHashSet<String>(captured.keySet());
+        modified.addAll(meta.rehash);
+        Scan now = scan(root, meta.files, modified);
         Map<String, Change> byKey = new TreeMap<String, Change>();
         // 文件
         Set<String> fileKeys = new LinkedHashSet<String>(meta.files.keySet());
@@ -768,7 +935,10 @@ public class Snapshot {
     private static void captureRel(File root, File dir, String prefix) {
         Meta meta = readMeta(dir);
         Map<String, String> captured = readCaptured(dir);
-        Scan now = scan(root, meta.files);
+        java.util.Set<String> modified =
+                new LinkedHashSet<String>(captured.keySet());
+        modified.addAll(meta.rehash);
+        Scan now = scan(root, meta.files, modified);
         Set<String> keys = new LinkedHashSet<String>(meta.files.keySet());
         keys.addAll(now.files.keySet());
         java.util.List<String> sorted = new java.util.ArrayList<String>(keys);
@@ -810,8 +980,13 @@ public class Snapshot {
         } else if (!cur.isFile() || isSymlink(cur)) {
             captured.put(rel, "X"); // 已被删/换成链接或目录，来不及捕获
         } else if (cur.length() != before.size
-                || !(before.mtime > 0 && cur.lastModified() == before.mtime)
+                || !hashReusable(before.size, before.mtime,
+                        cur.length(), cur.lastModified(),
+                        captured.containsKey(rel)
+                                || meta.rehash.contains(rel))
                         && !sha256(cur).equals(before.sha256)) {
+            // 大小+mtime 快速路径仅小文件且未曾被修改；超阈值/
+            // 曾被修改重算哈希比对，同大小+mtime 改回也检出
             captured.put(rel, "X"); // 已被改，当前内容不是旧内容，不能冒充
         } else {
             File dest = new File(new File(dir, FILES), rel);
@@ -1000,6 +1175,9 @@ public class Snapshot {
         Map<String, String> links = new TreeMap<String, String>();
         Map<String, Integer> dirModes = new TreeMap<String, Integer>();
         Set<String> specials = new LinkedHashSet<String>();
+        /** 曾被修改目标过的文件：本快照内扫描/捕获一律重算哈希，
+         *  不走大小+mtime 快速路径（meta rehash 行持久化）。 */
+        Set<String> rehash = new LinkedHashSet<String>();
     }
 
     private static class Scan {
@@ -1058,15 +1236,20 @@ public class Snapshot {
         }
     }
 
-    /** 扫描 ws（排除顶层表内项；符号链接只记录不跟随）。hint 中 size+mtime 一致的文件复用 sha。 */
-    private static Scan scan(File root, Map<String, Entry> hint) {
+    /** 扫描 ws（排除顶层表内项；符号链接只记录不跟随）。hint 中
+     *  小文件 size+mtime 一致且不在 modified 集才复用 sha，其余
+     *  重算哈希。 */
+    private static Scan scan(File root, Map<String, Entry> hint,
+                             Set<String> modified) {
         Scan scan = new Scan();
-        scanInto(root, "", scan, hint);
+        scanInto(root, "", scan, hint,
+                modified == null ? Collections.<String>emptySet() : modified);
         return scan;
     }
 
     private static void scanInto(File dir, String prefix, Scan scan,
-                                 Map<String, Entry> hint) {
+                                 Map<String, Entry> hint,
+                                 Set<String> modified) {
         File[] kids = dir.listFiles();
         if (kids == null) {
             throw new RuntimeException("扫描目录失败（无法列出）: " + dir);
@@ -1082,15 +1265,16 @@ public class Snapshot {
                 scan.dirs.add(rel);
                 int dm = posixMode(f);
                 if (dm >= 0) scan.dirModes.put(rel, Integer.valueOf(dm));
-                scanInto(f, rel, scan, hint);
+                scanInto(f, rel, scan, hint, modified);
             } else if (f.isFile()) {
                 Entry e = new Entry();
                 e.size = f.length();
                 e.mtime = f.lastModified();
                 e.mode = posixMode(f);
                 Entry h = hint == null ? null : hint.get(rel);
-                if (h != null && h.size == e.size && h.mtime > 0
-                        && h.mtime == e.mtime && h.sha256 != null) {
+                if (h != null && h.sha256 != null
+                        && hashReusable(h.size, h.mtime, e.size, e.mtime,
+                                modified.contains(rel))) {
                     e.sha256 = h.sha256;
                 } else {
                     e.sha256 = sha256(f);
@@ -1225,6 +1409,11 @@ public class Snapshot {
                         fe.mode = mode;
                     }
                 }
+            } else if (line.startsWith("rehash\t")) {
+                String rel = cleanRel(unescape(line.substring(7)));
+                if (rel == null) throw corrupt(dir, line);
+                entryCount++;
+                if (!isExcluded(rel)) m.rehash.add(rel);
             } else if (line.startsWith("special\t")) {
                 String rel = cleanRel(unescape(line.substring(8)));
                 if (rel == null) throw corrupt(dir, line);

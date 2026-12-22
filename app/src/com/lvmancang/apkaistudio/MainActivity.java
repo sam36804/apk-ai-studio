@@ -257,9 +257,15 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        String forPkg = intent.getStringExtra("apkai_pkg");
+        boolean generic = forPkg != null && !forPkg.isEmpty()
+                && !forPkg.equals(getPackageName());
         String r;
         if (status == android.content.pm.PackageInstaller.STATUS_SUCCESS)
-            r = "OK 安装成功，重启工坊即是新版";
+            r = generic
+                    ? "OK Session 安装成功 " + forPkg
+                            + "（启动探活未做，请手动启动验证）"
+                    : "OK 安装成功，重启工坊即是新版";
         else if (status == android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED)
             r = "ERROR: 安装已取消，更新包还在，可再次安装";
         else if (status == android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT
@@ -272,6 +278,8 @@ public class MainActivity extends Activity {
             r = "ERROR: 安装未完成（status=" + status + "）"
                 + (msg == null ? "" : "：" + msg);
         queueJs("window.__updateInstallResult && window.__updateInstallResult("
+                + JSONObject.quote(r) + ");"
+                + "window.__installResult && window.__installResult("
                 + JSONObject.quote(r) + ")");
     }
 
@@ -1341,7 +1349,8 @@ public class MainActivity extends Activity {
         // 停止 Agent 只取消 agent 类（cancelAgentCalls），不误伤界面调用；
         // 终端停止用 cancelCall(终端自己的 id)。旧三参 callAsync 按 ui 处理，
         // JS 侧 Agent 工具需改走四参 callAsync(id,method,args,"agent")。
-        private final ExecutorService executor = Executors.newCachedThreadPool();
+        // 有界线程池（核心4/最大8/队列64，满时拒绝明示排队已满）
+        private final ExecutorService executor = MemoryGuard.newBoundedPool();
         /** dex 索引单条目哈希缓存：同内容 dex 不重复读入/重建（v3.9.3）。 */
         private final DexIndexCache<DexIndex> dexIndexCache =
                 new DexIndexCache<DexIndex>();
@@ -1511,6 +1520,31 @@ public class MainActivity extends Activity {
             try { captureChecked(path); }
             catch (Exception e) { throw new RuntimeException(e.getMessage()); }
         }
+        /**
+         * 写操作回滚范围标注（P2-1）：在 active 快照工作区内且不在
+         * 排除区返回空串（改动进入回滚范围）；否则返回明示标注，
+         * 调用方拼到成功结果后，不让无快照/区外改动冒充可回滚。
+         */
+        private String rollbackScopeNote(String path) {
+            if (path == null) return "";
+            Snapshot.Active a = activeSnap.current();
+            if (a.isEmpty())
+                return "\n[快照] 无 active 快照，当前改动不进入回滚范围"
+                        + "（不可回滚）: " + path;
+            if (!insideActiveWs(a, path))
+                return "\n[快照] 路径在工作区外，不在本次回滚范围"
+                        + "（不可回滚）: " + path;
+            try {
+                String ws = new File(a.ws).getCanonicalPath();
+                String rel = new File(path).getCanonicalPath()
+                        .substring(ws.length() + 1)
+                        .replace(File.separatorChar, '/');
+                if (Snapshot.isExcludedRel(rel))
+                    return "\n[快照] 路径在快照排除区，不在本次回滚范围"
+                            + "（不可回滚）: " + path;
+            } catch (Exception ignored) {}
+            return "";
+        }
         // shell 命令可能改工作区任意文件：执行前整区捕获一次。
         // 同一快照只需捕获一次——任务前文件已存旧内容，之后新增文件
         // 回滚时按 added 删除。捕获失败抛错，命令不执行。
@@ -1544,8 +1578,22 @@ public class MainActivity extends Activity {
         }
         private String captureWorkspaceForShellOnce(Snapshot.Active a)
                 throws Exception {
-            if (a.isEmpty()) return null;
-            if (activeSnap.isShellCaptured(a.gen)) return null;
+            if (a.isEmpty())
+                return "[快照] 无 active 快照，当前改动不进入回滚范围"
+                        + "（shell 改动不可回滚）";
+            if (activeSnap.isShellCaptured(a.gen)) {
+                // 已捕获过也显性标注范围+不可回滚统计，不只首条提示
+                try {
+                    return "[快照] 本快照已整区捕获，shell 改动可回滚"
+                            + "（排除区/区外/经链接写穿不可回滚）；"
+                            + Snapshot.scopeOf(new File(a.ws), a.id)
+                                    .describe();
+                } catch (Exception e) {
+                    return "[快照] 本快照已整区捕获，shell 改动可回滚"
+                            + "（排除区 out/、.sandbox/、_splits/、.git/ "
+                            + "与工作区外路径不可回滚）";
+                }
+            }
             File ws = new File(a.ws);
             try {
                 Snapshot.captureBefore(ws, a.id, ws);
@@ -1566,6 +1614,10 @@ public class MainActivity extends Activity {
                     }
                 }
             } catch (Exception ignored) {}
+            String scopeNote = "";
+            try {
+                scopeNote = "；" + Snapshot.scopeOf(ws, a.id).describe();
+            } catch (Exception ignored) {}
             return "[快照] 执行前已捕获工作区，shell 改动可回滚"
                     + "（排除区 out/、.sandbox/、_splits/、.git/、.orig_hashes、.opened "
                     + "不在快照内，shell 改这些不可回滚；特殊文件同样不可回滚）"
@@ -1575,7 +1627,8 @@ public class MainActivity extends Activity {
                     + (links > 0
                         ? "（工作区含 " + links + " 个符号链接：只记录链接本身，"
                           + "shell 经链接写穿到目标的内容不在快照内、不可回滚）"
-                        : "");
+                        : "")
+                    + scopeNote;
         }
 
         /**
@@ -1608,8 +1661,24 @@ public class MainActivity extends Activity {
         private boolean isSymlink(File f) {
             return java.nio.file.Files.isSymbolicLink(f.toPath());
         }
-        /** zip 条目落盘：临时文件+改名，目标是链接时替换链接不写穿，取消不留半截。 */
-        private void extractEntry(InputStream in, File out) throws Exception {
+        /** 整份读入守卫：先按文件字节过 MemoryGuard.canHoldWhole
+         *  （单份<=堆一半、读入后留 15% 余量），拒绝文案带已用堆/
+         *  最大堆/文件字节；arsc/dex 整份路径统一走这里防 OOM。 */
+        private byte[] readGuardedFile(File f, String purpose)
+                throws Exception {
+            long len = f.length();
+            if (!MemoryGuard.canHoldWhole(MemoryGuard.usedHeap(),
+                    MemoryGuard.maxHeap(), len))
+                throw new java.io.IOException(MemoryGuard.refuseMessage(
+                        purpose + " " + f.getName(), len));
+            return java.nio.file.Files.readAllBytes(f.toPath());
+        }
+
+        /** zip 条目落盘：临时文件+改名，目标是链接时替换链接不写穿，取消不留半截。
+         *  budget 按实际字节复核单条目/总量/压缩比，超限抛错删临时。 */
+        private void extractEntry(InputStream in, File out,
+                                  ZipGuard.Budget budget, String entryName)
+                throws Exception {
             if (out.getParentFile() != null) out.getParentFile().mkdirs();
             File tmp = new File(out.getParentFile(),
                     out.getName() + ".tmp-" + System.nanoTime());
@@ -1618,6 +1687,7 @@ public class MainActivity extends Activity {
                 try {
                     byte[] buf = new byte[65536]; int n; long done = 0;
                     while ((n = in.read(buf)) > 0) {
+                        if (budget != null) budget.addBytes(entryName, n);
                         fos.write(buf, 0, n); done += n;
                         if (done % (8L * 1024 * 1024) < 65536)
                             checkInterrupted();
@@ -1629,6 +1699,11 @@ public class MainActivity extends Activity {
                 tmp.delete();
                 throw e;
             }
+        }
+        private void extractEntry(InputStream in, File out) throws Exception {
+            ZipGuard.Budget budget = new ZipGuard.Budget();
+            budget.beginActual(-1);
+            extractEntry(in, out, budget, out.getName());
         }
 
         /**
@@ -1831,6 +1906,11 @@ public class MainActivity extends Activity {
             }
             try {
                 executor.execute(ft);
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                finishCall(id, "ERROR: 任务排队已满，请稍后重试"
+                        + "（后台线程池上限 " + MemoryGuard.POOL_MAX_THREADS
+                        + " 线程/排队 " + MemoryGuard.POOL_QUEUE_CAPACITY
+                        + "，本次未执行）");
             } catch (Throwable e) {
                 finishCall(id, "ERROR: 任务提交失败: "
                         + e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -1882,7 +1962,18 @@ public class MainActivity extends Activity {
             }
             httpConns.clear();
             httpGate.clear();
-            executor.shutdownNow();
+            // 关闭：先礼貌停收新任务，短超时等收尾；未终止再强制中断
+            // 并短等确认，不无限阻塞销毁流程、也不假装已释放。
+            executor.shutdown();
+            try {
+                if (!executor.awaitTermination(300, TimeUnit.MILLISECONDS)) {
+                    executor.shutdownNow();
+                    executor.awaitTermination(300, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException e) {
+                executor.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
         }
 
         private String dispatch(String m, JSONArray a, String workMode,
@@ -1949,12 +2040,13 @@ public class MainActivity extends Activity {
             if ("dexReplaceForce".equals(m)) return dexReplace(a.optString(0), a.optString(1), a.optString(2), true);
             if ("dexContext".equals(m)) return dexContext(a.optString(0), a.optString(1));
             if ("replaceIcon".equals(m)) return replaceIcon(a.optString(0), a.optString(1));
-            if ("installApk".equals(m)) return installApk(a.optString(0), a.optString(1), a.optBoolean(2));
+            if ("installApk".equals(m)) return installApk(a.optString(0), a.optString(1), a.optBoolean(2), a.optBoolean(3));
             if ("launchApp".equals(m)) return launchApp(a.optString(0));
             if ("snapshotBegin".equals(m)) return snapshotBegin(a.optString(0), a.optString(1), a.optString(2));
             if ("snapshotChanges".equals(m)) return snapshotChanges(a.optString(0), a.optString(1));
             if ("snapshotRollback".equals(m)) return snapshotRollback(a.optString(0), a.optString(1), a.optString(2));
             if ("snapshotList".equals(m)) return snapshotList(a.optString(0));
+            if ("snapshotScope".equals(m)) return snapshotScope(a.optString(0), a.optString(1));
             if ("snapshotClean".equals(m)) return snapshotClean(a.optString(0), a.optInt(1, 5));
             if ("snapshotCleanLimits".equals(m)) return snapshotCleanLimits(a.optString(0), a.optInt(1, 10), a.optLong(2), a.optLong(3));
             if ("mergeSplits".equals(m)) return mergeSplits(a.optString(0));
@@ -2248,6 +2340,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String analyzeApk(String path) {
             try {
+                // 重复条目同口径明确报错，不让分析看起来正常（P2-3）
+                File apkF = new File(path == null ? "" : path);
+                if (apkF.isFile()) {
+                    String dup = ZipGuard.findDuplicate(apkF);
+                    if (dup != null) {
+                        JSONObject err = new JSONObject();
+                        err.put("error", ZipGuard.duplicateError(dup));
+                        return err.toString();
+                    }
+                }
                 PackageManager pm = getPackageManager();
                 int flags = PackageManager.GET_PERMISSIONS
                         | PackageManager.GET_ACTIVITIES
@@ -3085,24 +3187,47 @@ public class MainActivity extends Activity {
             String canon = staging.getCanonicalPath();
             ZipFile zip = new ZipFile(apkPath);
             try {
+                // 预检一遍中央目录：条目数/单条目/解压总量/压缩比
+                // 闸门 + 磁盘余量，超限在写任何文件前拒绝明示。
+                java.util.List<ZipEntry> entries =
+                        new ArrayList<ZipEntry>();
+                ZipGuard.Budget budget = new ZipGuard.Budget();
                 Enumeration<? extends ZipEntry> en = zip.entries();
                 while (en.hasMoreElements()) {
                     checkInterrupted();
                     ZipEntry e = en.nextElement();
-                    String name = e.getName();
-                    File out = new File(staging, name);
-                    String outCanon = out.getCanonicalPath();
-                    if (!outCanon.equals(canon)
-                            && !outCanon.startsWith(canon + File.separator))
-                        throw new java.io.IOException(
-                                "APK 含越界条目，已拒绝解包: " + name);
-                    if (e.isDirectory()) { out.mkdirs(); continue; }
-                    if (!seen.add(name))
-                        throw new java.io.IOException(
-                                "APK 含重复条目，已拒绝解包: " + name);
-                    InputStream in = zip.getInputStream(e);
-                    try { extractEntry(in, out); } finally { in.close(); }
-                    extracted.add(name);
+                    // 重复条目预检阶段拒绝（写任何文件前），与索引/
+                    // 校验同口径统一文案（P2-3）
+                    ZipGuard.checkNoDuplicate(seen, e.getName());
+                    budget.checkDeclared(e.getName(),
+                            e.isDirectory() ? 0 : e.getSize(),
+                            e.getCompressedSize());
+                    entries.add(e);
+                }
+                ZipGuard.checkDisk(staging, budget.declaredTotal());
+                try {
+                    for (ZipEntry e : entries) {
+                        checkInterrupted();
+                        String name = e.getName();
+                        File out = new File(staging, name);
+                        String outCanon = out.getCanonicalPath();
+                        if (!outCanon.equals(canon)
+                                && !outCanon.startsWith(canon + File.separator))
+                            throw new java.io.IOException(
+                                    "APK 含越界条目，已拒绝解包: " + name);
+                        if (e.isDirectory()) { out.mkdirs(); continue; }
+                        budget.beginActual(e.getCompressedSize());
+                        InputStream in = zip.getInputStream(e);
+                        try {
+                            extractEntry(in, out, budget, name);
+                        } finally { in.close(); }
+                        extracted.add(name);
+                    }
+                } catch (Exception e) {
+                    // 超限/失败中断：删本次已解出的临时文件，不留半包
+                    for (String rel : extracted)
+                        new File(staging, rel).delete();
+                    throw e;
                 }
             } finally { zip.close(); }
             return extracted;
@@ -3169,9 +3294,12 @@ public class MainActivity extends Activity {
         private String sha256(File f) throws Exception {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             FileInputStream in = new FileInputStream(f);
-            byte[] buf = new byte[65536]; int n;
-            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
-            in.close();
+            try {
+                byte[] buf = new byte[65536]; int n;
+                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            } finally {
+                try { in.close(); } catch (Exception ignored) {}
+            }
             StringBuilder hex = new StringBuilder();
             for (byte b : md.digest()) hex.append(String.format("%02x", b));
             return hex.toString();
@@ -3355,17 +3483,35 @@ public class MainActivity extends Activity {
                 tmp.mkdirs();
                 ZipFile zip = new ZipFile(apkPath);
                 try {
+                    // 与 extractZipTo 同闸门：预检条目/总量/压缩比+磁盘
+                    java.util.List<ZipEntry> entries =
+                            new ArrayList<ZipEntry>();
+                    ZipGuard.Budget budget = new ZipGuard.Budget();
                     Enumeration<? extends ZipEntry> en = zip.entries();
-                    byte[] buf = new byte[65536];
-                    String canon = tmp.getCanonicalPath();
+                    java.util.Set<String> seenNames =
+                            new java.util.HashSet<String>();
                     while (en.hasMoreElements()) {
                         checkInterrupted();
                         ZipEntry e = en.nextElement();
+                        // 重复条目同口径拒绝，不静默后覆盖前（P2-3）
+                        ZipGuard.checkNoDuplicate(seenNames, e.getName());
+                        budget.checkDeclared(e.getName(),
+                                e.isDirectory() ? 0 : e.getSize(),
+                                e.getCompressedSize());
+                        entries.add(e);
+                    }
+                    ZipGuard.checkDisk(tmp, budget.declaredTotal());
+                    String canon = tmp.getCanonicalPath();
+                    for (ZipEntry e : entries) {
+                        checkInterrupted();
                         File out = new File(tmp, e.getName());
                         if (!out.getCanonicalPath().startsWith(canon + File.separator)) continue;
                         if (e.isDirectory()) { out.mkdirs(); continue; }
+                        budget.beginActual(e.getCompressedSize());
                         InputStream in = zip.getInputStream(e);
-                        try { extractEntry(in, out); } finally { in.close(); }
+                        try {
+                            extractEntry(in, out, budget, e.getName());
+                        } finally { in.close(); }
                     }
                 } finally { zip.close(); }
                 // 新版基线哈希取自新 APK 解包结果，绝不能对合并后的工作区
@@ -3630,9 +3776,12 @@ public class MainActivity extends Activity {
                     return "ERROR: 文件太大（" + f.length() + " 字节），用分段读取";
                 FileInputStream in = new FileInputStream(f);
                 byte[] data = new byte[(int) f.length()];
-                int off = 0, n;
-                while ((n = in.read(data, off, data.length - off)) > 0) off += n;
-                in.close();
+                try {
+                    int off = 0, n;
+                    while ((n = in.read(data, off, data.length - off)) > 0) off += n;
+                } finally {
+                    try { in.close(); } catch (Exception ignored) {}
+                }
                 for (byte b : data) if (b == 0) return "ERROR: 二进制文件，不能文本编辑";
                 return new String(data, "UTF-8");
             } catch (Exception e) {
@@ -3661,7 +3810,7 @@ public class MainActivity extends Activity {
                 captureChecked(path);
                 writeBytesAtomic(target,
                         (content == null ? "" : content).getBytes("UTF-8"));
-                return "OK";
+                return "OK" + rollbackScopeNote(path);
             } catch (InterruptedException e) {
                 return "ERROR: 已取消（未落盘，原文件未动）";
             }
@@ -3727,7 +3876,8 @@ public class MainActivity extends Activity {
                 }
                 out.append(before, pos, before.length());
                 String result = writeFileLocked(path, out.toString());
-                if (!"OK".equals(result)) return result;
+                if (!result.startsWith("OK")) return result;
+                String scopeNote = result.substring(2);
                 // 回读逐字比对才报 verified，不凭写入调用成功假报
                 String after = new String(
                         java.nio.file.Files.readAllBytes(target.toPath()),
@@ -3737,7 +3887,8 @@ public class MainActivity extends Activity {
                             + "不一致，请重新读取文件确认；匹配 " + count + " 处";
                 return "[状态: verified] 精确补丁已原子写入并回读确认；匹配 " + count
                         + " 处；原文件 " + before.length() + " 字符，新文件 "
-                        + out.length() + " 字符；SHA-256 " + sha256(target);
+                        + out.length() + " 字符；SHA-256 " + sha256(target)
+                        + scopeNote;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return "ERROR: 已取消，文件未修改";
@@ -4285,6 +4436,8 @@ public class MainActivity extends Activity {
                 }else if(src.isFile()&&src.getName().toLowerCase().endsWith(".dex")){
                     dexNames.add(src.getName());
                 }else if(src.isFile()){
+                    String dup=ZipGuard.findDuplicate(src);
+                    if(dup!=null)return "ERROR: "+ZipGuard.duplicateError(dup);
                     zip=new ZipFile(src);
                     Enumeration<? extends ZipEntry> en=zip.entries();
                     while(en.hasMoreElements()){
@@ -4431,16 +4584,16 @@ public class MainActivity extends Activity {
                     if(lexists(f))return "ERROR: 已存在: "+path;
                     captureChecked(path);
                     if(f.getParentFile()!=null)f.getParentFile().mkdirs();
-                    return f.createNewFile()?"OK":"ERROR: 创建失败";}
+                    return f.createNewFile()?"OK"+rollbackScopeNote(path):"ERROR: 创建失败";}
                 if("mkdir".equals(op)){
                     if(lexists(f))return "ERROR: 已存在: "+path;
                     captureChecked(path);
-                    return f.mkdirs()&&f.isDirectory()?"OK":"ERROR: 创建失败";}
+                    return f.mkdirs()&&f.isDirectory()?"OK"+rollbackScopeNote(path):"ERROR: 创建失败";}
                 if("delete".equals(op)){
                     if(!lexists(f))return "ERROR: 不存在: "+path;
                     captureChecked(path);
                     mutating=true;
-                    return deleteRecChecked(f)?"OK"
+                    return deleteRecChecked(f)?"OK"+rollbackScopeNote(path)
                             :"PARTIAL 删除未完成（部分文件可能已删）: "+path;}
                 if("copy".equals(op)||"move".equals(op)){
                     if(arg==null||arg.trim().isEmpty())return "ERROR: 目标路径为空";
@@ -4464,7 +4617,9 @@ public class MainActivity extends Activity {
                     if("move".equals(op)) Packer.moveReplace(f,dst);
                     else Packer.copyReplace(f,dst);
                     if(!lexists(dst))return "ERROR: 操作后目标不存在: "+dst.getAbsolutePath();
-                    return "OK 已"+("move".equals(op)?"移动":"复制")+"到 "+dst.getAbsolutePath();}
+                    return "OK 已"+("move".equals(op)?"移动":"复制")+"到 "+dst.getAbsolutePath()
+                            +rollbackScopeNote(arg)
+                            +("move".equals(op)?rollbackScopeNote(path):"");}
                 if("rename".equals(op)){
                     if(arg==null||arg.contains("/")||arg.contains("\\")
                             ||arg.equals(".")||arg.equals("..")
@@ -4480,7 +4635,7 @@ public class MainActivity extends Activity {
                     // 不先删目标：临时名复制成功再备份换入，失败可恢复；
                     // 仅改大小写走两段式，事后校验目标存在才报 OK
                     Packer.moveReplace(f,dst);
-                    return lexists(dst)?"OK":"ERROR: 改名后目标不存在: "+dst.getAbsolutePath();}
+                    return lexists(dst)?"OK"+rollbackScopeNote(dst.getAbsolutePath()):"ERROR: 改名后目标不存在: "+dst.getAbsolutePath();}
                 return "ERROR: 未知操作";
             }catch(InterruptedException e){
                 return mutating
@@ -5418,10 +5573,13 @@ public class MainActivity extends Activity {
                 int len = Math.max(256, Math.min(65536, length));
                 long off = Math.max(0, Math.min(offset, f.length()));
                 java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r");
-                raf.seek(off);
                 byte[] data = new byte[(int) Math.min(len, f.length() - off)];
-                raf.readFully(data);
-                raf.close();
+                try {
+                    raf.seek(off);
+                    raf.readFully(data);
+                } finally {
+                    try { raf.close(); } catch (Exception ignored) {}
+                }
                 StringBuilder sb = new StringBuilder();
                 StringBuilder strs = new StringBuilder();
                 for (int i = 0; i < data.length; i += 16) {
@@ -5791,7 +5949,7 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 File f = new File(ws, "resources.arsc");
                 if (!f.exists()) return "ERROR: 工作区无 resources.arsc";
-                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] data = readGuardedFile(f, "resources.arsc 字符串查询");
                 int lim = Math.max(1, Math.min(1000, limit));
                 java.util.List<Arsc.Entry> hits = Arsc.listStrings(data, keyword, lim);
                 int total = Arsc.countStrings(data, keyword);
@@ -5831,7 +5989,7 @@ public class MainActivity extends Activity {
                             "old 与 new 相同，无实际变更，未写入", null);
                 File f = new File(ws, "resources.arsc");
                 if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
-                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] data = readGuardedFile(f, "resources.arsc 替换");
                 // 落盘复读基线：替换前整串精确计数（countStrings 是子串
                 // 计数，不能用），复读后 old 应减 entries、new 应增 entries。
                 int beforeOld = 0, beforeNew = 0;
@@ -5855,7 +6013,7 @@ public class MainActivity extends Activity {
                 writeBytesAtomic(f, data);
                 // 第4步：落盘后复读磁盘 resources.arsc，字节一致 +
                 // 旧串消失/新串计数与替换条目数一致才报 verified
-                byte[] reread = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] reread = readGuardedFile(f, "resources.arsc 落盘复读");
                 if (!java.util.Arrays.equals(reread, data))
                     return Verify.failed("arsc 已落盘但复读字节不一致，"
                             + "请用快照回滚");
@@ -6469,11 +6627,71 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String installApk(String path, String pkg, boolean uninstallFirst) {
+            return installApk(path, pkg, uninstallFirst, false);
+        }
+
+        /**
+         * 安装（P2-2）：root pm install/install-multiple 优先；
+         * 输出 split（同目录 split*.apk、输出/_splits 目录 *.apk）
+         * 与 base 一起 install-multiple；无输出 split 时沿用已装
+         * split 重签暂存。临时目录 try/finally 清理，清理失败列
+         * 残留路径并降档。root 不可用（暂存失败）时改走非 root
+         * PackageInstaller Session 兜底提交（异步等系统弹窗确认，
+         * 不冒充已装上；uninstall_first 需 root 卸载，Session
+         * 兜底不可用明示）。secondProbe=true 时首次探活后约
+         * 10 秒二次探活，单独标注不覆盖首次结论。
+         */
+        public String installApk(String path, String pkg,
+                                 boolean uninstallFirst,
+                                 boolean secondProbe) {
+            // 外层统一 try/finally 清理临时目录：内层任何 return
+            // 路径都先过这里，清理失败标注拼进结果并降档
+            String[] tmpHolder = new String[1];
+            String result = Verify.failed("安装未完成");
+            try {
+                result = installApkInner(path, pkg, uninstallFirst,
+                        secondProbe, tmpHolder);
+            } catch (Exception e) {
+                result = Verify.failed("" + e.getMessage());
+            } finally {
+                if (tmpHolder[0] != null) {
+                    String cleanupFail = null;
+                    try {
+                        CmdResult cl = runSu("rm -rf " + tmpHolder[0],
+                                30000);
+                        if (cl.exit != 0 || cl.timeout || cl.cancelled)
+                            cleanupFail = (cl.out + " " + cl.err).trim()
+                                    + (cl.timeout ? "（清理超时）" : "")
+                                    + (cl.cancelled ? "（清理被取消）" : "");
+                    } catch (Exception e) {
+                        cleanupFail = e.getMessage();
+                    }
+                    if (cleanupFail != null)
+                        result = Verify.appendNote(result,
+                                InstallPlan.cleanupFailureNote(
+                                        tmpHolder[0], cleanupFail), true);
+                }
+            }
+            return result;
+        }
+
+        private String installApkInner(String path, String pkg,
+                                 boolean uninstallFirst,
+                                 boolean secondProbe,
+                                 String[] tmpHolder) {
+            String tmp = null;
             try {
                 checkInterrupted();
-                if (path == null || path.contains("\n")) return Verify.failed("路径不合法");
+                if (path == null || path.contains("\n"))
+                    return Verify.failed("路径不合法");
                 File apkFile = new File(path);
-                if (!apkFile.isFile()) return Verify.failed("APK 不存在: " + path);
+                if (!apkFile.isFile())
+                    return Verify.failed("APK 不存在: " + path);
+                // 重复条目同口径拒绝安装（P2-3），不装歧义包
+                String dup = ZipGuard.findDuplicate(apkFile);
+                if (dup != null)
+                    return Verify.failed(ZipGuard.duplicateError(dup)
+                            + "，未卸载、未安装");
                 // 先核对 APK 本身包名，防 pkg 传错把别的应用卸载掉
                 PackageInfo pi = getPackageManager()
                         .getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
@@ -6484,7 +6702,6 @@ public class MainActivity extends Activity {
                     return Verify.failed("包名不一致：传入 " + pkg + "，APK 实际是 " + apkPkg
                             + "。已拒绝，未卸载任何应用。");
                 StringBuilder notes = new StringBuilder();
-                // 安装前状态：pm 超时后靠它判断是否真的装上了
                 int beforeCode = -1;
                 long beforeUpdate = -1;
                 try {
@@ -6493,36 +6710,102 @@ public class MainActivity extends Activity {
                     beforeCode = before.versionCode;
                     beforeUpdate = before.lastUpdateTime;
                 } catch (Exception ignored) {}
-                // 先暂存到 /data/local/tmp（卸载前收集已装应用的 split）
-                String[] splits = null;
-                try { splits = getPackageManager().getApplicationInfo(apkPkg, 0).splitSourceDirs; }
-                catch (Exception ignored) {}
-                String tmp = "/data/local/tmp/apkai_" + System.currentTimeMillis();
-                StringBuilder stage = new StringBuilder("mkdir -p " + tmp + " && cp "
-                        + shellQuote(apkFile.getAbsolutePath()) + " " + tmp + "/base.apk");
-                String files = tmp + "/base.apk";
-                if (splits != null && splits.length > 0) {
-                    if (beforeCode != pi.versionCode)
-                        return Verify.failed("Split 应用不能改 versionCode（与已装 split 不一致），未卸载、未安装");
-                    for (int i = 0; i < splits.length; i++) {
-                        File signed = new File(getExternalCacheDir(), "split" + i + ".apk");
-                        Packer.signWithResult(MainActivity.this, new File(splits[i]), signed);
-                        stage.append(" && cp ").append(shellQuote(signed.getAbsolutePath()))
-                                .append(" ").append(tmp).append("/split").append(i).append(".apk");
-                        files += " " + tmp + "/split" + i + ".apk";
-                    }
-                    // base 须与 split 同签名，统一用内置密钥重签
-                    File base = new File(getExternalCacheDir(), "base_signed.apk");
-                    Packer.signWithResult(MainActivity.this, apkFile, base);
-                    stage.append(" && cp ").append(shellQuote(base.getAbsolutePath()))
-                            .append(" ").append(tmp).append("/base.apk");
-                    notes.append("Split 应用：base 与 split 已用内置密钥重签。\n");
+                // 输出 split 扫描（InstallPlan 口径）+ 一致性核对：
+                // 包名/versionCode 不一致明确拒绝，不静默跳过漏装
+                java.util.List<File> outputSplits =
+                        InstallPlan.scanOutputSplits(apkFile);
+                for (File sp : outputSplits) {
+                    String spDup = ZipGuard.findDuplicate(sp);
+                    if (spDup != null)
+                        return Verify.failed("split " + sp.getName()
+                                + "：" + ZipGuard.duplicateError(spDup)
+                                + "，未卸载、未安装");
+                    PackageInfo spi = getPackageManager()
+                            .getPackageArchiveInfo(sp.getAbsolutePath(), 0);
+                    if (spi == null || !apkPkg.equals(spi.packageName))
+                        return Verify.failed("输出 split 包名不一致："
+                                + sp.getAbsolutePath() + " 实际 "
+                                + (spi == null ? "读不到包名" : spi.packageName)
+                                + "，base 为 " + apkPkg
+                                + "。已拒绝，未卸载、未安装（不静默跳过该 split）");
+                    if (spi.versionCode != pi.versionCode)
+                        return Verify.failed("输出 split versionCode 不一致："
+                                + sp.getAbsolutePath() + " 为 "
+                                + spi.versionCode + "，base 为 "
+                                + pi.versionCode
+                                + "。已拒绝，未卸载、未安装");
                 }
+                // 本地待装文件清单（base 第一位）：Session 兜底也用它
+                java.util.List<File> localFiles =
+                        new ArrayList<File>();
+                java.util.List<String> stagedNames =
+                        new ArrayList<String>();
+                if (!outputSplits.isEmpty()) {
+                    localFiles.add(apkFile);
+                    stagedNames.add("base.apk");
+                    for (int i = 0; i < outputSplits.size(); i++) {
+                        localFiles.add(outputSplits.get(i));
+                        stagedNames.add("split" + i + ".apk");
+                    }
+                    notes.append("输出 split ").append(outputSplits.size())
+                         .append(" 个与 base 一起 install-multiple：");
+                    for (File sp : outputSplits)
+                        notes.append("\n  ").append(sp.getAbsolutePath());
+                    notes.append("\n");
+                } else {
+                    String[] splits = null;
+                    try { splits = getPackageManager().getApplicationInfo(apkPkg, 0).splitSourceDirs; }
+                    catch (Exception ignored) {}
+                    if (splits != null && splits.length > 0) {
+                        if (beforeCode != pi.versionCode)
+                            return Verify.failed("Split 应用不能改 versionCode（与已装 split 不一致），未卸载、未安装");
+                        File base = new File(getExternalCacheDir(), "base_signed.apk");
+                        Packer.signWithResult(MainActivity.this, apkFile, base);
+                        localFiles.add(base);
+                        stagedNames.add("base.apk");
+                        for (int i = 0; i < splits.length; i++) {
+                            File signed = new File(getExternalCacheDir(), "split" + i + ".apk");
+                            Packer.signWithResult(MainActivity.this, new File(splits[i]), signed);
+                            localFiles.add(signed);
+                            stagedNames.add("split" + i + ".apk");
+                        }
+                        notes.append("Split 应用：base 与已装 split 已用内置密钥重签。\n");
+                    } else {
+                        localFiles.add(apkFile);
+                        stagedNames.add("base.apk");
+                    }
+                }
+                tmp = "/data/local/tmp/apkai_" + System.currentTimeMillis();
+                tmpHolder[0] = tmp;
+                StringBuilder stage = new StringBuilder("mkdir -p " + tmp);
+                java.util.List<String> stagedPaths =
+                        new ArrayList<String>();
+                for (int i = 0; i < localFiles.size(); i++) {
+                    stage.append(" && cp ")
+                         .append(shellQuote(localFiles.get(i).getAbsolutePath()))
+                         .append(" ").append(tmp).append("/")
+                         .append(stagedNames.get(i));
+                    stagedPaths.add(tmp + "/" + stagedNames.get(i));
+                }
+                String stageFail = null;
                 try {
                     CmdResult st = runSu(stage.toString(), 120000);
-                    if (st.exit != 0) return Verify.failed("暂存 APK 失败，未卸载: " + st.err);
+                    if (st.exit != 0)
+                        stageFail = "暂存 APK 失败，未卸载: "
+                                + (st.err == null ? "" : st.err.trim());
                 } catch (Exception e) {
-                    return Verify.failed("暂存 APK 失败（无 root？）: " + e.getMessage());
+                    stageFail = "暂存 APK 失败（无 root？）: " + e.getMessage();
+                }
+                if (stageFail != null) {
+                    // root 不可用：非 root Session 兜底（uninstall_first
+                    // 需 root 卸载清数据，Session 做不到，明示不可用）
+                    if (uninstallFirst)
+                        return Verify.failed(stageFail
+                                + "\n非 root Session 兜底不可用："
+                                + "uninstall_first 需 root 卸载清数据，"
+                                + "Session 只能覆盖安装不清数据，未提交");
+                    return installViaSession(apkPkg, localFiles,
+                            stageFail, notes.toString());
                 }
                 if (uninstallFirst) {
                     CmdResult un;
@@ -6549,9 +6832,8 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 CmdResult r;
                 try {
-                    r = runSu((files.indexOf(' ') < 0 ? "pm install -r -d " : "pm install-multiple -r -d ")
-                            + files, 300000);
-                    if (r.exit == 0) runSu("rm -rf " + tmp, 30000);
+                    r = runSu(InstallPlan.pmInstallCommand(stagedPaths),
+                            300000);
                 } catch (Exception e) {
                     return Verify.failed("安装失败（无 root？）: " + e.getMessage());
                 }
@@ -6559,10 +6841,11 @@ public class MainActivity extends Activity {
                 boolean success = false;
                 for (String line : out.split("\n"))
                     if (line.trim().equals("Success")) success = true;
-                if (success) return installSuccessResult(apkPkg,
-                        "安装成功 " + apkPkg + "\n" + notes + out);
+                if (success)
+                    return installSuccessResult(apkPkg,
+                            "安装成功 " + apkPkg + "\n" + notes + out,
+                            secondProbe);
                 if (r.timeout || r.cancelled) {
-                    // pm 超时/被取消不等于安装失败：复查已装状态再下结论
                     try {
                         PackageInfo after = getPackageManager()
                                 .getPackageInfo(apkPkg, 0);
@@ -6573,7 +6856,8 @@ public class MainActivity extends Activity {
                                     "安装成功 " + apkPkg
                                     + "（pm 命令" + (r.timeout ? "超时" : "被取消")
                                     + "，复查已安装 versionCode="
-                                    + after.versionCode + "）\n" + notes + out);
+                                    + after.versionCode + "）\n" + notes + out,
+                                    secondProbe);
                         return Verify.partial("pm 命令" + (r.timeout ? "超时" : "被取消")
                                 + "，复查已安装 versionCode=" + after.versionCode
                                 + "（APK 为 " + pi.versionCode
@@ -6586,11 +6870,111 @@ public class MainActivity extends Activity {
                     }
                 }
                 String explain = installErrorExplain(out);
-                // 安装失败不附崩溃日志（那是运行期问题，会误导排查）
                 return Verify.failed("安装失败 " + apkPkg + "\n" + notes + out
-                        + (explain.isEmpty() ? "" : "\n" + explain));
-            } catch (InterruptedException e) { return Verify.failed("已取消"); }
-            catch (Exception e) { return Verify.failed("" + e.getMessage()); }
+                        + (explain.isEmpty() ? "" : "\n" + explain)
+                        + "\n非 root Session 兜底未执行：root pm 已执行"
+                        + "并明确失败（见上），Session 覆盖安装大概率"
+                        + "同样失败，不重复提交冒充兜底");
+            } catch (InterruptedException e) {
+                return Verify.failed("已取消");
+            } catch (Exception e) {
+                return Verify.failed("" + e.getMessage());
+            }
+        }
+
+        /**
+         * 非 root PackageInstaller Session 兜底：base+split 一起
+         * 写入同一 Session 提交，系统弹窗确认后才真正安装。
+         * 本方法只确认"已提交"，返回 partial 明示尚未确认装上、
+         * 探活未做；最终结果经 INSTALL_STATUS 回调页面。
+         */
+        private String installViaSession(String apkPkg,
+                java.util.List<File> localFiles, String rootFail,
+                String notes) {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 26
+                        && !getPackageManager().canRequestPackageInstalls()) {
+                    Intent i = new Intent(
+                            android.provider.Settings
+                                    .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                    return Verify.partial(rootFail
+                            + "\n非 root Session 兜底未提交：工坊未获"
+                            + "「安装未知应用」授权，已打开授权页，允许后"
+                            + "回来再点一次安装。尚未安装、探活未做。\n"
+                            + notes,
+                            Verify.list("root 安装不可用",
+                                    "Session 兜底未提交（缺安装授权）"));
+                }
+                android.content.pm.PackageInstaller installer =
+                        getPackageManager().getPackageInstaller();
+                android.content.pm.PackageInstaller.SessionParams params =
+                        new android.content.pm.PackageInstaller.SessionParams(
+                            android.content.pm.PackageInstaller.SessionParams
+                                .MODE_FULL_INSTALL);
+                params.setAppPackageName(apkPkg);
+                int sid = installer.createSession(params);
+                android.content.pm.PackageInstaller.Session session = null;
+                boolean committed = false;
+                try {
+                    session = installer.openSession(sid);
+                    for (int i = 0; i < localFiles.size(); i++) {
+                        File f = localFiles.get(i);
+                        OutputStream out = session.openWrite(
+                                i == 0 ? "base.apk" : "split" + i + ".apk",
+                                0, f.length());
+                        FileInputStream in = new FileInputStream(f);
+                        try {
+                            byte[] buf = new byte[65536]; int n;
+                            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                            session.fsync(out);
+                        } finally {
+                            try { in.close(); } catch (Exception ignored) {}
+                            try { out.close(); } catch (Exception ignored) {}
+                        }
+                    }
+                    Intent status = new Intent(
+                            "com.lvmancang.apkaistudio.INSTALL_STATUS");
+                    status.setClass(MainActivity.this, MainActivity.class);
+                    status.putExtra("apkai_pkg", apkPkg);
+                    int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                            | (android.os.Build.VERSION.SDK_INT >= 31
+                                ? android.app.PendingIntent.FLAG_MUTABLE : 0);
+                    android.app.PendingIntent pending =
+                            android.app.PendingIntent.getActivity(
+                                MainActivity.this, sid, status, piFlags);
+                    session.commit(pending.getIntentSender());
+                    committed = true;
+                } finally {
+                    if (session != null) {
+                        if (!committed) {
+                            try { session.abandon(); }
+                            catch (Exception ignored) {}
+                        }
+                        try { session.close(); } catch (Exception ignored) {}
+                    } else if (!committed) {
+                        try { installer.abandonSession(sid); }
+                        catch (Exception ignored) {}
+                    }
+                }
+                return Verify.partial(rootFail
+                        + "\n已改走非 root PackageInstaller Session 兜底："
+                        + localFiles.size() + " 个 APK（base"
+                        + (localFiles.size() > 1
+                                ? "+split " + (localFiles.size() - 1) + " 个" : "")
+                        + "）已提交，等待系统弹窗确认；尚未确认装上，"
+                        + "启动探活未做（确认安装后请手动启动验证）。\n"
+                        + notes,
+                        Verify.list("root 安装不可用（见上）",
+                                "Session 已提交，未确认安装结果",
+                                "启动探活未做"));
+            } catch (Exception e) {
+                return Verify.failed(rootFail
+                        + "\n非 root Session 兜底提交失败: "
+                        + e.getMessage() + "。尚未安装。\n" + notes);
+            }
         }
 
 
@@ -6600,65 +6984,137 @@ public class MainActivity extends Activity {
          * 且启动后无新崩溃段=verified；旧 pid/未检出/存活但有崩溃段=
          * partial；崩溃且无新进程=failed；无启动入口=unverified
          * （安装探活时不冒充已验证，单独 launch 时由调用方转 failed）。
+         * check 标注探活窗口范围（InstallPlan.PROBE_WINDOW_NOTE）。
          */
         private String[] launchProbe(String pkg) throws Exception {
             Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
             if (i == null)
                 return new String[]{Verify.UNVERIFIED,
                         "无启动入口（未安装或无 LAUNCHER），无法探活",
-                        "启动探活未做：无启动入口"};
+                        "启动探活未做：无启动入口；"
+                                + InstallPlan.PROBE_WINDOW_NOTE};
             String pidBefore = pidOf(pkg); // 旧 pid 不算本次启动存活
             long startMs = System.currentTimeMillis();
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
-            // 轮询存活：至少等 3 秒（防刚起就崩误判存活），最长 8 秒；
+            // 轮询存活：至少等 4 秒（防刚起就崩误判存活），慢启动
+            // 最长等 15 秒（v4.4.24 并入 Sam v4.4.23 探活窗口）；
             // 只认与启动前不同的新 pid
             String pid = "";
-            long deadline = startMs + 8000;
+            long deadline = startMs + InstallPlan.PROBE_MAX_WAIT_MS;
             while (System.currentTimeMillis() < deadline) {
                 checkInterrupted();
                 Thread.sleep(700);
                 pid = pidOf(pkg);
                 if (!pid.isEmpty() && !pid.equals(pidBefore)
-                        && System.currentTimeMillis() - startMs >= 3000) break;
+                        && System.currentTimeMillis() - startMs
+                                >= InstallPlan.PROBE_MIN_ALIVE_MS) break;
             }
             String crash = crashSegment(pkg, startMs);
             String status = Verify.launchStatus(pidBefore, pid, crash, true);
             String verdict = launchVerdict(pkg, pidBefore, pid, crash);
             // verdict 是人读文案（带旧前缀），档位以 status 字段为准
             String msg = verdict.replaceFirst("^(OK|PARTIAL|ERROR:)\\s*", "");
-            String check = Verify.VERIFIED.equals(status)
+            String check = (Verify.VERIFIED.equals(status)
                     ? "启动探活：新进程存活 pid=" + pid + "，启动后无新崩溃段"
                     : "启动探活未确认存活（pidBefore=" + pidBefore
                             + "，pidAfter=" + pid + "，崩溃段"
                             + (crash == null ? "未知（logcat 取不到/不可靠）"
                                 : crash.isEmpty() ? "无" : "有")
-                            + "）";
-            return new String[]{status, msg, check};
+                            + "）")
+                    + "；" + InstallPlan.PROBE_WINDOW_NOTE;
+            return new String[]{status, msg, check, pid,
+                    String.valueOf(startMs)};
+        }
+
+        /**
+         * 二次探活：首次探活后约 10 秒再查 pid 存活+崩溃段。
+         * 返回 {ok, note}；单独标注，不覆盖首次结论。pid 为空
+         * （首次未确认存活）时只查崩溃段并明示。
+         */
+        private String[] secondProbe(String pkg, String pid,
+                                     long startMs) throws Exception {
+            long waitUntil = System.currentTimeMillis()
+                    + InstallPlan.SECOND_PROBE_DELAY_MS;
+            while (System.currentTimeMillis() < waitUntil) {
+                checkInterrupted();
+                Thread.sleep(500);
+            }
+            String pidNow = pidOf(pkg);
+            String crash = crashSegment(pkg, startMs);
+            boolean alive = !pidNow.isEmpty()
+                    && (pid == null || pid.isEmpty() || pidNow.equals(pid));
+            boolean ok = alive && crash != null && crash.isEmpty();
+            String note = "二次探活（首次探活后约 "
+                    + (InstallPlan.SECOND_PROBE_DELAY_MS / 1000)
+                    + " 秒）：pid=" + (pidNow.isEmpty() ? "未检出" : pidNow)
+                    + (pid != null && !pid.isEmpty()
+                            ? (pidNow.equals(pid) ? "（与首次同一进程）"
+                                    : "（与首次 pid=" + pid + " 不同）")
+                            : "")
+                    + "，崩溃段" + (crash == null
+                            ? "未知（logcat 取不到/不可靠）"
+                            : crash.isEmpty() ? "无" : "有")
+                    + (ok ? "，二次探活通过" : "，二次探活未通过/未确认")
+                    + "；二次结果单独标注，不覆盖首次探活结论，更晚的"
+                    + " ANR/原生崩溃仍不在探活范围";
+            return new String[]{ok ? "ok" : "bad", note};
         }
 
         /**
          * 安装成功后自动启动探活，结果进档位：探活 verified 才报
          * verified；探活 partial/failed 降 partial（装上但启动未确认/
          * 崩溃）；无入口探不了报 unverified。探活被取消不推翻安装成功。
+         * secondProbe 时追加二次探活，二次未通过降 partial。
          */
-        private String installSuccessResult(String apkPkg, String msg) {
+        private String installSuccessResult(String apkPkg, String msg,
+                                            boolean secondProbe) {
             String[] probe;
             try {
                 probe = launchProbe(apkPkg);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return Verify.partial(msg + "\n启动探活被取消，启动未验证",
+                return Verify.partial(msg + "\n启动探活被取消，启动未验证；"
+                        + InstallPlan.PROBE_WINDOW_NOTE,
                         Verify.list("安装成功已确认", "启动探活被取消"));
             } catch (Exception e) {
                 return Verify.unverified(msg + "\n启动探活异常："
-                        + e.getMessage(),
+                        + e.getMessage() + "；"
+                        + InstallPlan.PROBE_WINDOW_NOTE,
                         Verify.list("安装成功已确认", "启动探活异常，未验证启动"));
             }
             java.util.List<String> checks = Verify.list(
                     "安装成功已确认（pm Success/复查已装版本）", probe[2]);
-            return Verify.result(Verify.installStatus(probe[0]),
-                    msg + "\n启动探活：" + probe[1], checks, null);
+            String status = Verify.installStatus(probe[0]);
+            String fullMsg = msg + "\n启动探活：" + probe[1];
+            if (secondProbe) {
+                try {
+                    String[] second = secondProbe(apkPkg, probe[3],
+                            Long.parseLong(probe[4]));
+                    checks.add(second[1]);
+                    fullMsg += "\n" + second[1];
+                    if (!"ok".equals(second[0])
+                            && Verify.VERIFIED.equals(status))
+                        status = Verify.PARTIAL;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    checks.add("二次探活被取消，未做二次确认");
+                    fullMsg += "\n二次探活被取消，未做二次确认"
+                            + "（首次探活结论不变）";
+                    if (Verify.VERIFIED.equals(status))
+                        status = Verify.PARTIAL;
+                } catch (Exception e) {
+                    checks.add("二次探活异常：" + e.getMessage());
+                    fullMsg += "\n二次探活异常：" + e.getMessage()
+                            + "（首次探活结论不变）";
+                    if (Verify.VERIFIED.equals(status))
+                        status = Verify.PARTIAL;
+                }
+            } else {
+                checks.add("二次探活未开启（install_apk second_probe=true"
+                        + " 可在首次探活后约 10 秒再查一次）");
+            }
+            return Verify.result(status, fullMsg, checks, null);
         }
 
         @JavascriptInterface
@@ -6759,7 +7215,19 @@ public class MainActivity extends Activity {
                             300L * 1024 * 1024, 30L * 24 * 3600 * 1000,
                             protect, 1);
                 } catch (Exception ignored) {}
-                return id;
+                // 首行 id（JS 按首行解析），后续行快照范围报告：
+                // 作用范围/排除区/不可回滚文件数与总大小显性化
+                String scopeNote = "";
+                try {
+                    scopeNote = "\n" + Snapshot.scopeOf(new File(ws), id)
+                            .describe();
+                } catch (Exception e) {
+                    scopeNote = "\n[快照范围] 范围报告生成失败（"
+                            + e.getMessage() + "）；作用范围=工作区内除"
+                            + "排除区 out/、_splits/、.snapshots/ 等外，"
+                            + "工作区外路径不在回滚范围";
+                }
+                return id + scopeNote;
             } catch (Exception e) {
                 // begin 失败不能保留旧 active，否则后续改动捕获进旧快照冒充本任务；
                 // 但不误清更新任务的 active
@@ -6818,6 +7286,35 @@ public class MainActivity extends Activity {
         public String snapshotList(String ws) {
             try { return Snapshot.list(new File(ws)); }
             catch (Exception e) { return "ERROR: " + e.getMessage(); }
+        }
+
+        /**
+         * 快照范围报告（P2-1）：id 非空报该快照范围+不可回滚统计；
+         * id 空报开始前预览并明示无 active 快照时当前改动不进入
+         * 回滚范围。active 状态以 Java 登记为准，不信前端传参。
+         */
+        @JavascriptInterface
+        public String snapshotScope(String ws, String id) {
+            try {
+                if (ws == null || ws.isEmpty())
+                    return "[快照范围] 未选择工作区，无 active 快照，"
+                            + "当前改动不进入回滚范围（不可回滚）";
+                Snapshot.Active a = activeSnap.current();
+                StringBuilder sb = new StringBuilder();
+                if (a.isEmpty())
+                    sb.append("[快照] 无 active 快照，当前改动不进入"
+                            + "回滚范围（不可回滚）\n");
+                else
+                    sb.append("[快照] active 快照 ").append(a.id)
+                      .append("（工作区 ").append(a.ws).append("）\n");
+                if (id != null && !id.isEmpty())
+                    sb.append(Snapshot.scopeOf(new File(ws), id).describe());
+                else
+                    sb.append(Snapshot.scopePreview(new File(ws)).describe());
+                return sb.toString();
+            } catch (Exception e) {
+                return "ERROR: 快照范围报告失败: " + e.getMessage();
+            }
         }
 
         @JavascriptInterface
@@ -7420,7 +7917,7 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 File f = new File(ws, "resources.arsc");
                 if (!f.isFile()) return "ERROR: 工作区无 resources.arsc";
-                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] data = readGuardedFile(f, "resources.arsc 条目分页");
                 checkInterrupted();
                 int total = Arsc.countStringEntries(data);
                 int lim = Math.max(1, Math.min(1000, limit));
@@ -7454,7 +7951,7 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 File f = new File(ws, "resources.arsc");
                 if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
-                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] data = readGuardedFile(f, "resources.arsc 一致性检查");
                 checkInterrupted();
                 Arsc.ConsistencyReport r = Arsc.checkConsistency(data);
                 checkInterrupted();
@@ -7488,7 +7985,7 @@ public class MainActivity extends Activity {
                 }
                 File f = new File(ws, "resources.arsc");
                 if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
-                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] data = readGuardedFile(f, "resources.arsc 条目改值");
                 String value = newValue == null ? "" : newValue;
                 Arsc.EditResult r = Arsc.setStringEntryValue(data, resId,
                         value);
@@ -7503,8 +8000,8 @@ public class MainActivity extends Activity {
                 written = true;
                 writeBytesAtomic(f, r.data);
                 // 落盘复读：字节一致 + 一致性 + 每个目标 config 值一致
-                byte[] reread = java.nio.file.Files.readAllBytes(
-                        f.toPath());
+                byte[] reread = readGuardedFile(f,
+                        "resources.arsc 条目改值落盘复读");
                 if (!java.util.Arrays.equals(reread, r.data))
                     return Verify.failed("arsc 条目改值已落盘但复读字节"
                             + "不一致，请用快照回滚");
@@ -7558,7 +8055,7 @@ public class MainActivity extends Activity {
                             "old 与 new 相同，无实际变更，未写入", null);
                 File f = new File(ws, "resources.arsc");
                 if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
-                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                byte[] data = readGuardedFile(f, "resources.arsc 任意长度替换");
                 // 落盘复读基线：替换前整串精确计数
                 int beforeOld = 0, beforeNew = 0;
                 for (Arsc.Entry e : Arsc.listStrings(data, "",
@@ -7578,8 +8075,8 @@ public class MainActivity extends Activity {
                 captureChecked(f.getAbsolutePath());
                 written = true;
                 writeBytesAtomic(f, r.data);
-                byte[] reread = java.nio.file.Files.readAllBytes(
-                        f.toPath());
+                byte[] reread = readGuardedFile(f,
+                        "resources.arsc 任意长度替换落盘复读");
                 if (!java.util.Arrays.equals(reread, r.data))
                     return Verify.failed("arsc 任意长度替换已落盘但复读"
                             + "字节不一致，请用快照回滚");
@@ -7735,11 +8232,7 @@ public class MainActivity extends Activity {
                 StringBuilder sb = new StringBuilder();
                 File arsc = new File(ws, "resources.arsc");
                 if (arsc.exists()) {
-                    if (!MemoryGuard.canHoldWhole(MemoryGuard.usedHeap(),
-                            MemoryGuard.maxHeap(), arsc.length()))
-                        return "ERROR: " + MemoryGuard.refuseMessage(
-                                "resources.arsc", arsc.length());
-                    byte[] data = java.nio.file.Files.readAllBytes(arsc.toPath());
+                    byte[] data = readGuardedFile(arsc, "resources.arsc 资源查找");
                     java.util.List<Arsc.Entry> hits = Arsc.listStrings(data, q, 100);
                     sb.append("arsc 字符串命中 ").append(hits.size())
                       .append("（总数 ").append(Arsc.countStrings(data, q)).append("）\n");
@@ -7767,8 +8260,17 @@ public class MainActivity extends Activity {
                 allOk &= mfOk;
                 java.util.List<File> dexes = wsDexFiles(ws);
                 if (dexes.isEmpty()) { sb.append("✗ 无 dex\n"); allOk = false; }
-                for (File d : dexes) {
-                    byte[] data = java.nio.file.Files.readAllBytes(d.toPath());
+                // dex 先汇总总量过内存守卫，再逐个整份读入校验
+                long dexTotal = 0;
+                for (File d : dexes) dexTotal += d.length();
+                if (!dexes.isEmpty() && !MemoryGuard.canHoldWhole(
+                        MemoryGuard.usedHeap(), MemoryGuard.maxHeap(),
+                        dexTotal)) {
+                    sb.append("✗ ").append(MemoryGuard.refuseMessage(
+                            "全部 dex 校验", dexTotal)).append('\n');
+                    allOk = false;
+                } else for (File d : dexes) {
+                    byte[] data = readGuardedFile(d, "dex 校验");
                     boolean ok = DexTools.validate(data);
                     String v = ok ? "" : DexTools.validateError(data);
                     sb.append(ok ? "✓ " : "✗ ").append(d.getName())
@@ -7777,7 +8279,7 @@ public class MainActivity extends Activity {
                 }
                 File arsc = new File(ws, "resources.arsc");
                 if (arsc.exists()) {
-                    byte[] data = java.nio.file.Files.readAllBytes(arsc.toPath());
+                    byte[] data = readGuardedFile(arsc, "resources.arsc 校验");
                     Arsc.Info info = Arsc.info(data);
                     boolean ok = info != null;
                     sb.append(ok ? "✓ resources.arsc 可复读\n" : "✗ resources.arsc 复读失败\n");
