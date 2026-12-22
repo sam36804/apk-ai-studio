@@ -2,7 +2,7 @@
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='4.3.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='4.4.18'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -217,7 +217,9 @@ function renderWorkMode(){
     :'问 Agent，或下达改包任务…';
 }
 /* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked]
- * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。 */
+ * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。
+ * run_command(v4.4.4): 默认 sandbox=true 走桥 runShellSandboxed 隔离副本+commit，
+ * sandbox=false 显式直跑 runShellTimeout；规格行本身不变（仍 shell/写/确认）。 */
 var TOOL_SPECS={};
 [["todo_write", "agent", 0, 60, 0, 0],
 ["project_memory_read", "agent", 1, 60, 0, 0],
@@ -226,6 +228,7 @@ var TOOL_SPECS={};
 ["read_file", "apk", 1, 60, 0, 0],
 ["search_workspace", "apk", 1, 120, 0, 0],
 ["dex_search", "apk", 1, 120, 0, 0],
+["unified_search", "apk", 1, 300, 0, 0],
 ["write_file", "apk", 0, 60, 1, 1],
 ["replace_text", "apk", 0, 60, 1, 1],
 ["run_command", "shell", 0, 60, 1, 0],
@@ -276,7 +279,7 @@ function toolSpec(name){return TOOL_SPECS[name]||null}
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-3'; // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-4'; // cap-4: run_command 默认真沙箱(sandbox/commit) // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -945,10 +948,10 @@ function filterToolsForMode(tools,mode){
 function workModeSystemPrompt(mode){
   if(isInjectMode(mode))return '当前任务工作模式：插件注入模式（不改包，本任务内锁定，运行中切换只影响下一个任务）。'+
   '目标 APK 不修改、不重打包、不重装。工坊本身是 LSPosed 模块：用户在 LSPosed 启用工坊并勾选目标应用作用域后，插件配置注入目标进程工作。'+
-  '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe、方法日志 method_log 填 cls+method，或屏幕提示 toast 填 text 提示文字默认注入成功；target 填目标包名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
+  '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe、方法日志 method_log 填 cls+method，或屏幕提示 toast 填 text 提示文字默认注入成功，或运行时探针 ui_probe（控件树+性能快照写日志）；target 填目标包名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
   '改包类工具（write_file/replace_text/pack_apk/install_apk/manifest_edit/dex_replace_string 等）、MCP 工具已被系统拦截，run_command 只允许只读命令（写文件重定向、rm/mv/cp 写工作区、pm install、sed -i、解包打包等会被拦截并明示原因）；拦截在前端与 Java 桥层双重执行（任务模式随桥调用传给 Java），但 shell 判定是启发式而非沙箱，不要尝试绕过，也不要建议改包；用户要改包时请他切回改包模式发新任务。'+
-  '插件能力边界如实说明：插件类型有探针、方法日志、method_hook 与 toast；method_hook 可记录参数并按 return_value 规格（boolean/int/long/float/double/string/null/void）改返回值，类型不符不替换并打 HOOK_FAIL；不能任意改逻辑，超出能力时明示做不到，不要假装已实现。'+
-  '作用域勾选只能用户在 LSPosed 界面手动完成，你不能代替；未确认作用域时先引导用户勾选。'+
+  '插件能力边界如实说明：插件类型有探针、方法日志、method_hook、toast 与 ui_probe（只读控件树/性能快照，无悬浮无截图）；method_hook 可记录参数并按 return_value 规格（boolean/int/long/float/double/string/null/void）改返回值，类型不符不替换并打 HOOK_FAIL；不能任意改逻辑，超出能力时明示做不到，不要假装已实现。'+
+  '选定应用后工坊会检测作用域并在未勾选时右上角弹窗一键勾选（框架确认框需用户确认）；未弹窗时引导用户重选应用触发检测或在 LSPosed 手动勾。'+
   '双向同步：你新建/启停/删除的插件会同步显示在插件中心（按目标包分组，用户可用开关打开/关闭、整组开关、搜索）；用户在插件中心改的开关你用 lsposed_plugin_list 能读到最新状态（分组报已打开/已关闭数）。保存结果若报同步失败/partial/file_only，不得宣称已生效，先点插件中心「重试同步」并确认 LSPosed 模块总开关已启用。';
   return '当前任务工作模式：改包模式（本任务内锁定）。修改工作区 APK 内容后打包签名并重新安装，走改→pack_apk→install_apk 闭环。'+
   '插件中心与 lsposed_plugin_* 工具也可用于查看/管理已有插件；如用户不想改包、想靠 LSPosed 插件注入，请他切到插件注入模式发新任务，不要在改包模式里生成插件配置冒充注入。';
@@ -964,6 +967,56 @@ function updateTargetBar(){
   $('targetClear').style.display=has?'':'none';
   loadProjectMemoryUi();renderProjectPlan();
 }
+/* 选定应用后检测 LSPosed 作用域勾选：未勾右上角弹一键勾选；
+ * service 未连接明示先启用模块，不假报未勾选。 */
+var lspScopePkg='',lspScopePendingPkg='';
+function hideLspScopePop(){var el=$('lspScopePop');if(el)el.style.display='none';lspScopePkg=''}
+function checkLspScope(){
+  var pkg=knownPkg();
+  if(!pkg||!B||!B.lsposedScopeStatus){hideLspScopePop();return}
+  var st;try{st=JSON.parse(String(B.lsposedScopeStatus(pkg)))}catch(e){hideLspScopePop();return}
+  if(knownPkg()!==pkg){hideLspScopePop();return}
+  var el=$('lspScopePop'),tx=$('lspScopeText'),btn=$('lspScopeBtn');
+  if(!el||!tx||!btn)return;
+  var state=st.state||(st.checked?'checked':(st.connected?'unchecked':'disconnected'));
+  if(state==='checked'){lspScopePendingPkg='';hideLspScopePop();return}
+  lspScopePkg=pkg;btn.disabled=false;
+  if(state==='unknown'){
+    tx.textContent='LSPosed 作用域状态未知：'+(st.error||'检测失败')+'。可重试检测，或在 LSPosed 手动确认 '+pkg+'。';
+    btn.textContent='重试检测';btn.onclick=checkLspScope;
+  }else if(state==='disconnected'||!st.connected){
+    tx.textContent='LSPosed 尚未连接（可能模块未启用或框架未就绪）：先在 LSPosed 启用「APK AI 工坊」模块，连接后会自动检测 '+pkg+'。';
+    btn.textContent='知道了';btn.onclick=hideLspScopePop;
+  }else if(lspScopePendingPkg===pkg){
+    tx.textContent='已请求勾选「'+(current&&current.name||pkg)+'」('+pkg+')，等待框架确认…';
+    btn.textContent='等待框架确认…';btn.disabled=true;btn.onclick=null;
+  }else{
+    tx.textContent='「'+(current&&current.name||pkg)+'」('+pkg+') 还没勾选 LSPosed 作用域，插件注入不会生效。';
+    btn.textContent='一键勾选';btn.onclick=lspScopeRequest;
+  }
+  el.style.display='block';
+}
+function lspScopeRequest(){
+  if(!lspScopePkg||lspScopePkg!==knownPkg()){hideLspScopePop();checkLspScope();return}
+  if(lspScopePendingPkg===lspScopePkg)return;
+  if(!B||!B.lsposedScopeRequest)return;
+  var pkg=lspScopePkg,r;
+  try{r=String(B.lsposedScopeRequest(pkg))}catch(e){toast('请求勾选失败：'+((e&&e.message)||e));checkLspScope();return}
+  toast(r.replace(/^(OK|ERROR):\s*/,''));
+  if(r.indexOf('OK 已勾选')===0){lspScopePendingPkg='';hideLspScopePop()}
+  else if(r.indexOf('OK ')===0){lspScopePendingPkg=pkg;checkLspScope();
+    setTimeout(function(){if(lspScopePendingPkg===pkg){lspScopePendingPkg='';checkLspScope()}},60000)}
+  else checkLspScope();
+}
+window.__lspScopeEvent=function(ok,pkg,msg){
+  if(lspScopePendingPkg===pkg)lspScopePendingPkg='';
+  if(pkg!==knownPkg()){toast((ok?'作用域已勾选：':'勾选未完成：')+pkg+(ok?'':' '+(msg||'已取消')));return}
+  if(ok){checkLspScope();
+    var el=$('lspScopePop');
+    if(!el||el.style.display==='none')toast('作用域已勾选：'+pkg+'，重启目标后看 BRIDGE_OK 日志确认注入');
+    else toast('框架已批准但复查未确认勾选：'+pkg+'，请看弹窗状态')}
+  else{toast('勾选未完成：'+(msg||'已取消')+'（可重试一键勾选，或在 LSPosed 手动勾选 '+pkg+'）');checkLspScope()}
+};
 function clearTarget(){
 var gate=manualGateReason('清除目标');if(gate){toast(gate);return false}
 if(typeof stopLogTailUi==='function')stopLogTailUi();
@@ -977,7 +1030,7 @@ if(typeof stopLogTailUi==='function')stopLogTailUi();
   var rp=$('report');if(rp)rp.textContent='暂无报告，先打开工作区';
   var ec=$('editorCard');if(ec)ec.style.display='none';
   if(typeof lastSnapId!=='undefined'){lastSnapId='';if(typeof lastSnapWs!=='undefined')lastSnapWs=''}
-updateTargetBar();toast('已清除分析目标');return true}
+hideLspScopePop();updateTargetBar();toast('已清除分析目标');return true}
 function sanitizeApps(v){if(!Array.isArray(v))return[];
 return v.filter(function(a){return isObj(a)&&typeof a.name==='string'&&typeof a.pkg==='string'&&a.pkg})
 .map(function(a){return {name:a.name,pkg:a.pkg,path:strOr(a.path),

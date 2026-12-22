@@ -54,7 +54,7 @@ import java.util.TreeMap;
  * 重复记录/未知类型/排除路径一律判损坏）。begin 时清理上次崩溃残留的 .begin-* 临时目录；
  * clean/cleanLimits 不删损坏快照与 .begin-*，可传 protectId 保护当前 active 快照。
  *
- * 排除范围（begin/changes/capture 一致，顶层）：out/、.snapshots/、_splits/、
+ * 排除范围（begin/changes/capture 一致，顶层）：out/、.snapshots/、.sandbox/、_splits/、
  * .orig_hashes、.opened、.git/。符号链接不跟随（只记录链接本身），避免指到工作区外；
  * 回滚写文件前检查父目录不是符号链接，不会写穿到工作区外。
  *
@@ -74,7 +74,7 @@ public class Snapshot {
 
     /** 顶层排除表（与 Packer 打包排除的顶层项保持一致）。 */
     private static final String[] EXCLUDED_TOP = {
-            "out", SNAP_DIR, "_splits", ".orig_hashes", ".opened", ".git"
+            "out", SNAP_DIR, ".sandbox", "_splits", ".orig_hashes", ".opened", ".git"
     };
 
     // ---------------- active 快照注册表（owner/代次令牌） ----------------

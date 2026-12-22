@@ -519,7 +519,7 @@ public class V421InjectSmaliTest {
         main.methods.add(new Member(MAIN + "->poly()V", 0x1, new CodeGen() {
             public Code gen(Idx idx) {
                 return new Code(2, 1, 1, new int[]{
-                        u(0xfa, 0x01), idx.method(UTIL + "->log(" + STRING + ")V"),
+                        u(0xfa, 0x10), idx.method(UTIL + "->log(" + STRING + ")V"),
                         0x0000, 0x0000, 0x0e});
             }
         }));
@@ -545,7 +545,7 @@ public class V421InjectSmaliTest {
             public Code gen(Idx idx) {
                 // invoke-static count=6（畸形 35c）; return-void
                 return new Code(1, 0, 6, new int[]{
-                        u(0x71, 0x06), idx.method(UTIL + "->noop()V"),
+                        u(0x71, 0x60), idx.method(UTIL + "->noop()V"),
                         0x0000, 0x0e});
             }
         }));
@@ -680,7 +680,7 @@ public class V421InjectSmaliTest {
 
         test("5) array-length 12x 导出与往返", () -> {
             String smali = SmaliEngine.exportMethod(dex, MAIN, "len", "([I)I");
-            assertContains(smali, "array-length v0, v2", "12x 双寄存器");
+            assertContains(smali, "array-length v0, p1", "12x 双寄存器（参数区 v2 渲染 p1）");
             assertValid(smali);
             SmaliEngine.PatchResult r =
                     SmaliEngine.patchMethod(dex, MAIN, "len", "([I)I", smali);
@@ -716,13 +716,13 @@ public class V421InjectSmaliTest {
             assertContains(r2.error, "defined 2 times", "重复原因");
         });
 
-        test("7) .catch/.catchall 拒绝不静默丢弃", () -> {
-            assertInvalid(".method public run()V\n    .registers 2\n"
+        test("7) .catch/.catchall 解析不静默丢弃（未定义标签拒绝）", () -> {
+            assertValid(".method public run()V\n    .registers 2\n"
                     + "    :try_start\n    return-void\n    :try_end\n"
                     + "    .catch Ljava/lang/Exception; "
                     + "{:try_start .. :try_end} :handler\n"
-                    + "    :handler\n    return-void\n.end method\n",
-                    ".catch");
+                    + "    :handler\n    move-exception v0\n"
+                    + "    return-void\n.end method\n");
             assertInvalid(".method public run()V\n    .registers 2\n"
                     + "    return-void\n"
                     + "    .catchall {:try_start .. :try_end} :handler\n"
@@ -731,7 +731,7 @@ public class V421InjectSmaliTest {
                     dex, MAIN, "calc", "(I)I",
                     ".registers 3\n    const/4 v0, 1\n    return v0\n"
                     + "    .catch Ljava/lang/Exception; {:a .. :b} :h\n");
-            assertTrue(!r.ok, "补丁含 .catch 应拒绝");
+            assertTrue(!r.ok, "补丁 .catch 未定义标签应拒绝");
             assertContains(r.error, ".catch", "补丁 .catch 原因");
         });
 

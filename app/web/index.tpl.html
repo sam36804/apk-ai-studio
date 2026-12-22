@@ -219,6 +219,19 @@
 <section class="page" id="page-analysis">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>分析 / Dex 搜索</b></div>
   <div class="card"><div class="label">🔍 分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
+  <div class="card" id="uniCard"><div class="label">🔎 统一搜索</div>
+    <div class="small">一个入口跨全部 dex（类 / 方法 / 字段 / 字符串）+ resources.arsc 条目级（resId / type/key / 值） + 工作区文本与 assets（逐行流式，大文件不整份进内存）。点方法导出 smali 可编辑回贴，点文件跳到命中行编辑。</div>
+    <div class="row"><input type="search" id="uniKw" placeholder="关键词，如 admob / onCreate / http" style="margin:0">
+    <button onclick="unifiedSearchUi()">搜索</button></div>
+    <div id="uniOut" class="small" style="display:none;margin-top:8px"></div>
+    <div id="smaliEditWrap" style="display:none;margin-top:10px">
+      <div class="label">✏️ Smali 编辑 <span class="small" id="smaliTarget"></span></div>
+      <textarea id="smaliText" rows="12" style="width:100%;font-family:monospace"></textarea>
+      <div class="row"><button onclick="smaliPatchUi()">回贴补丁</button>
+      <button class="ghost" onclick="smaliValidateUi()">校验</button></div>
+      <div class="small" id="smaliResult"></div>
+    </div>
+  </div>
   <div class="card" id="dexCard"><div class="label">🧩 Dex 搜索</div>
     <div class="small">在当前 APK 的 dex 里搜字符串 / 类名 / 方法名（静态搜索，加固包可能无结果）。classes 列已定义类与仅被引用的外部类（type_ids），结果注明 defined/referenced。字符串替换为整串精确匹配（非子串）且仅等长：原字符串须与 dex 字符串池中整条完全一致，不合并 split 的 dex。</div>
     <input type="search" id="dexKw" placeholder="关键词，如 admob / onCreate / http">
@@ -304,25 +317,25 @@
 <section class="page" id="page-plugin">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🪝 插件中心</b></div>
   <div class="card"><div class="label">插件中心 · 写在工坊里的插件都在这里管</div>
-    <div class="small">按目标包分组，右边开关打开/关闭单个插件，也可整组全部打开/关闭（搜索时整组开关仍作用于全组）。开关即时保存到插件配置，<b>重启目标应用后生效</b>；状态以带时间的日志 BRIDGE_OK 为准。AI 用 lsposed_plugin_save 改的插件也会同步显示在这里，你改的开关 AI 用 lsposed_plugin_list 能读到。</div>
+    <div class="small">按 App 分组：先看有插件的 App 图标网格，点一个 App 只显示它的全部插件，右边开关打开/关闭单个插件，也可整组全部打开/关闭（搜索时整组开关仍作用于全组）。开关即时保存到插件配置，<b>重启目标应用后生效</b>；状态以带时间的日志 BRIDGE_OK 为准。AI 用 lsposed_plugin_save 改的插件也会同步显示在这里，你改的开关 AI 用 lsposed_plugin_list 能读到。</div>
     <div class="small" id="lpStats" style="margin-top:8px">点刷新加载插件</div>
-    <div class="sticky-search"><input type="search" id="lpSearch" placeholder="搜插件名 / 目标包 / 类名 / 方法名" oninput="lsposedRender()"></div>
+    <div class="sticky-search"><input type="search" id="lpSearch" placeholder="搜 App 名 / 包名 / 插件名，点图标看该 App 插件" oninput="lsposedRender()"></div>
     <div id="lsposedList" class="small" style="margin-top:4px">点刷新加载</div>
     <pre id="lsposedLog" style="display:none"></pre></div>
   <div class="card"><div class="label">🪝 工坊本身就是 LSPosed 模块（合一）</div>
-    <div class="small">不用再装 LSPilot。用法：① 打开 LSPosed → 模块 → 启用「APK AI 工坊」；② 点进工坊的作用域，勾选目标应用（如 tech.pingx.watchface，已预推荐）；③ 回到这里启用探针插件；④ 强停并重启目标应用；⑤ 在终端/logcat 里搜 BRIDGE_OK，看到 plugin loaded 与 Activity onCreate 且 PID 是目标进程，即注入成功。改插件后要重启目标应用才生效。真机注入效果以日志为准。</div>
+    <div class="small">不用再装 LSPilot。用法：① 打开 LSPosed → 模块 → 启用「APK AI 工坊」；② 选定应用后未勾选会右上角弹窗一键勾选，或点进工坊的作用域手动勾选目标应用；③ 回到这里启用探针插件；④ 强停并重启目标应用；⑤ 在终端/logcat 里搜 BRIDGE_OK，看到 plugin loaded 与 Activity onCreate 且 PID 是目标进程，即注入成功。改插件后要重启目标应用才生效。真机注入效果以日志为准。</div>
     <div class="row" style="margin-top:8px"><button onclick="lsposedList()">刷新插件列表</button>
     <button class="ghost" onclick="lsposedSyncRetry()">重试同步</button>
     <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button>
     <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
-    <div class="small" style="margin-top:6px">作用域只能在 LSPosed 界面手动勾（模块→APK AI 工坊→作用域→勾目标应用），工坊内改不了。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
+    <div class="small" style="margin-top:6px">选定应用后工坊会自动检测作用域，未勾选时右上角弹窗一键勾选（框架确认框需你确认）；也可手动勾（模块→APK AI 工坊→作用域→勾目标应用）。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
   <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
     <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志；方法 Hook：可记录参数并按规格修改返回值（类型不符不替换、打 HOOK_FAIL）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
     <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
     <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
-    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook（参数/返回值）</option></select></div>
+    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook（参数/返回值）</option><option value="ui_probe">运行时探针（控件树+性能）</option></select></div>
     <input type="text" id="lpText" placeholder="提示文字（屏幕提示用，留空=注入成功）">
-    <input type="text" id="lpCls" placeholder="类名（方法插件用）"><input type="text" id="lpMethod" placeholder="方法名（方法插件用）"><input type="text" id="lpReturn" placeholder="返回值（method_hook，如 boolean:true / int:0 / string:text / null，留空不替换）"><label class="small"><input type="checkbox" id="lpLogArgs"> 记录方法参数与原返回值</label>
+    <input type="text" id="lpCls" placeholder="类名（方法插件用）"><input type="text" id="lpMethod" placeholder="方法名（方法插件用）"><input type="text" id="lpSignature" placeholder="签名过滤（可选，如 (Ljava/lang/String;I)Z，留空=全部重载）"><input type="text" id="lpReturn" placeholder="返回值（method_hook，如 boolean:true / int:0 / string:text / null，留空不替换）"><label class="small"><input type="checkbox" id="lpLogArgs"> 记录方法参数与原返回值</label>
     <input type="hidden" id="lpEditId">
     <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
     <button class="ghost" id="lpCancelEdit" onclick="lsposedCancelEdit()" style="display:none">取消编辑</button></div>
@@ -450,6 +463,12 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<div id="lspScopePop" style="display:none;position:fixed;top:12px;right:12px;z-index:60;max-width:82vw;background:var(--card,#fff);color:var(--fg,#111);border:1px solid var(--line,#ddd);border-radius:14px;padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.28)">
+<div id="lspScopeText" style="font-size:13.5px;line-height:1.5"></div>
+<div class="row" style="margin-top:10px;gap:8px">
+<button class="grow" id="lspScopeBtn" onclick="lspScopeRequest()">一键勾选</button>
+<button class="ghost" onclick="hideLspScopePop()">稍后</button>
+</div></div>
 <script>/*@core.js*//*@task.js*//*@chat.js*//*@agent.js*//*@loop.js*/</script>
 </body>
 </html>

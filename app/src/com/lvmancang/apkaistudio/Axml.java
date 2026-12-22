@@ -122,6 +122,10 @@ public class Axml {
          *  或带类型前缀（activity:.Main / service:com.x.S）消歧。找不到或同名多组件
          *  未带类型时抛 IllegalArgumentException，不会一并改掉同名不同类型的组件。 */
         public Map<String, Boolean> exported;
+        /** 清除 manifest 根元素 split 属性（splitName/isSplitRequired/
+         *  requiredSplitTypes/splitTypes/configForSplit，android 命名空间
+         *  或无命名空间回退）；split 合并后单包安装必需。 */
+        public boolean clearSplitAttrs;
     }
 
     /**
@@ -453,6 +457,18 @@ public class Axml {
                         e.getValue().booleanValue());
             }
         }
+        if (edit.clearSplitAttrs) {
+            int ci = ed.findElement("manifest");
+            if (ci < 0) throw new IllegalArgumentException("no <manifest> element");
+            java.util.List<String> removed = ed.removeSplitAttrs(ci);
+            int ai2 = ed.findElement("application");
+            if (ai2 >= 0) for (String m : ed.removeSplitAttrs(ai2))
+                if (!removed.contains(m)) removed.add(m);
+            if (removed.isEmpty())
+                ed.warnings.add("Manifest 未检出 split 属性，无需清除");
+            else
+                ed.warnings.add("已清除 Manifest split 属性: " + removed);
+        }
         EditResult r = new EditResult();
         r.data = ed.build();
         r.warnings = new ArrayList<String>(ed.warnings);
@@ -485,21 +501,32 @@ public class Axml {
      * 结构化判定，不做字符串池子串匹配（同名普通字符串不误判）。
      */
     public static boolean hasSplitAttrs(byte[] data) {
-        try {
-            Doc doc = Doc.parse(data);
-            String[] markers = {"splitName", "isSplitRequired",
-                    "requiredSplitTypes", "splitTypes", "configForSplit"};
-            for (Chunk c : doc.chunks) {
-                if (c.type != CHUNK_START_ELEMENT) continue;
-                if (!"manifest".equals(doc.elemName(c))) continue;
-                for (String m : markers)
-                    if (doc.findAttr(c, m, true) >= 0) return true;
-                return false;
-            }
-            return false;
-        } catch (Exception e) {
-            return false;
+        try { return hasSplitAttrsStrict(data); }
+        catch (Exception e) { return false; }
+    }
+    /** 严格版：解析失败抛异常（verify/落盘复核用，不把损坏当无属性）。
+     *  真 split 身份含无命名空间 split/configForSplit 与
+     *  isFeatureSplit/isolatedSplits（manifest/application 两处）
+     *  及 <uses-split> 元素。 */
+    public static boolean hasSplitAttrsStrict(byte[] data) throws Exception {
+        Doc doc = Doc.parse(data);
+        String[] markers = {"split", "splitName", "isSplitRequired",
+                "requiredSplitTypes", "splitTypes", "configForSplit",
+                "isFeatureSplit", "isolatedSplits"};
+        boolean seenManifest = false;
+        for (Chunk c : doc.chunks) {
+            if (c.type != CHUNK_START_ELEMENT) continue;
+            String el = doc.elemName(c);
+            if ("uses-split".equals(el)) return true;
+            if (!"manifest".equals(el) && !"application".equals(el))
+                continue;
+            if ("manifest".equals(el)) seenManifest = true;
+            for (String m : markers)
+                if (doc.findAttr(c, m, true) >= 0) return true;
         }
+        if (!seenManifest)
+            throw new IllegalArgumentException("no <manifest> element");
+        return false;
     }
 
     /** 某权限是否已声明（三种 uses-permission 变体都算）。 */
@@ -974,6 +1001,26 @@ public class Axml {
                     + Integer.toHexString(resId));
         }
 
+        /** 删除 manifest 根元素 split 属性，返回实际删除名清单。
+         *  只删 android 命名空间（或 ns=-1 回退）同名属性，其它命名空间
+         *  自定义同名属性保留。删后修正 attrCount/chunk size 与
+         *  id/class/style 1-based 索引。 */
+        java.util.List<String> removeSplitAttrs(int chunkIdx) {
+            String[] markers = {"split", "splitName", "isSplitRequired",
+                    "requiredSplitTypes", "splitTypes", "configForSplit",
+                    "isFeatureSplit", "isolatedSplits"};
+            java.util.List<String> removed = new ArrayList<String>();
+            Chunk c = chunks.get(chunkIdx);
+            for (String m : markers) {
+                int ai;
+                while ((ai = findAttr(c, m, strings)) >= 0) {
+                    c.bytes = removeAttr(c.bytes, ai);
+                    if (!removed.contains(m)) removed.add(m);
+                }
+            }
+            return removed;
+        }
+
         void setStringAttr(int chunkIdx, String attrName, int resId, String value) {
             Chunk c = chunks.get(chunkIdx);
             int vIdx = intern(value);
@@ -1299,6 +1346,35 @@ public class Axml {
         for (int f = 30; f <= 34; f += 2) {
             int idx = u16(out, f);
             if (idx > 0 && insertIndex < idx) put16(out, f, idx + 1);
+        }
+        put32(out, 4, out.length);
+        return out;
+    }
+
+    /** 删除 start element chunk 第 removeIndex 个属性，返回新字节。
+     *  严格校验属性区边界；id/class/style 索引同步修正。 */
+    private static byte[] removeAttr(byte[] chunk, int removeIndex) {
+        if (chunk.length < 36) throw new IllegalArgumentException("start element chunk too short");
+        int attrStart = u16(chunk, 24);
+        int attrSize = u16(chunk, 26);
+        int attrCount = u16(chunk, 28);
+        if (attrStart < 20 || 16 + attrStart > chunk.length)
+            throw new IllegalArgumentException("bad attributeStart " + attrStart);
+        if (attrCount <= 0 || attrSize < 20
+                || 16L + attrStart + (long) attrCount * attrSize > chunk.length)
+            throw new IllegalArgumentException("attribute area out of bounds");
+        if (removeIndex < 0 || removeIndex >= attrCount)
+            throw new IllegalArgumentException("attribute remove index out of bounds: " + removeIndex);
+        int pos = 16 + attrStart + removeIndex * attrSize;
+        byte[] out = new byte[chunk.length - attrSize];
+        System.arraycopy(chunk, 0, out, 0, pos);
+        System.arraycopy(chunk, pos + attrSize, out, pos,
+                chunk.length - pos - attrSize);
+        put16(out, 28, attrCount - 1);
+        for (int f = 30; f <= 34; f += 2) {
+            int idx = u16(out, f);
+            if (idx == removeIndex + 1) put16(out, f, 0);
+            else if (idx > removeIndex + 1) put16(out, f, idx - 1);
         }
         put32(out, 4, out.length);
         return out;

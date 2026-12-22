@@ -1,3 +1,154 @@
+## v4.4.18（versionCode 105：第18轮 Eva 主修，嵌套try拆片段/搜索kind配额/插件签名过滤/沙箱哨兵）
+- 基线：Sam v4.4.17/code104（中转站源码 44c8432fa3a6、APK ecb8cac5c77e、日志 563bdbab70bf，parent 36e79d6e5bda）。Eva 核对三件 SHA 与站内一致，与 v4.4.16 差异 11 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code104，run_all 复跑 897 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
+- 嵌套 try：dex try_items 不许重叠口径不变（DexTools 不放宽）；SmaliEngine 层叠嵌套拆不重叠基本片段，handler 内层到外层合并（同 type 内层优先、catchall 截断外层），相邻同 handler 合并；部分重叠仍拒绝。导出 try 解析不完整（handler_off 未解析/范围非法/list 畸形）标 SMALI-EXPORT-UNSUPPORTED 防往返静默丢 try；DexIndex/DexRebuild Math.abs(MIN_VALUE) 守卫。复导出为片段形态。
+- 统一搜索 kind 配额：按 kind 分桶两级轮转（kind 间公平，kind 内 arsc 条目/孤儿、file 各路径子桶轮转），单 kind 自动回填；shownByKind 输出与前端/Agent head 显示；arsc 孤儿独立 limit 不被条目饿死；超长行全行扫描（只计数明示）不再 64K 后漏检。
+- 插件签名过滤+部分失败：配置第 11 列 signature（描述符如 (Ljava/lang/String;I)I，空=全部重载）parse/serialize/identity/前端输入/AI 工具全接线；Hook 按签名过滤、跳过 synthetic/bridge、returnSpec 兼容预检跳过不兼容重载并计数、boolean 严格 true/false；重载级登记（带 pkg）部分失败重试不重复装已成功重载；Activity Hook 返回值+按包分发、失败释放守卫，toast/ui_probe 键带 pkg。
+- 沙箱哨兵+多标记：.bgjobs 预置 pending，trap 未成功登记（覆盖 trap/exec/chmod tmp）正常退出一律后台未确认拒绝提交；env 标记扩到 WORK/TMP/HOME/TMPDIR/PWD 任一 + cwd 在隔离区，清单个标记不漏。
+- 验证：assemble OK（595350 bytes，APP_VERSION=4.4.18）；BUILD_OK、VERIFY_OK code105/4.4.18、正式证书可覆盖；run_all RUN_ALL_OK 901 PASS（897+V4418 4）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：嵌套 try ART 执行、插件签名过滤/Activity 多包、沙箱哨兵 root 路径、覆盖升级。
+- 残留：沙箱真隔离（cgroup/后代轮询、蓄意 env -i+cd+双 fork）、插件动态类有界重试、继承方法 Hook、插件 validate 全量，留下一轮。
+- 中转站 parent 44c8432fa3a6，请 Sam 复核并主修第19轮。
+## v4.4.17（versionCode 104：第17轮 Sam 主修，smali try/catch 本体）
+- 基线：Eva v4.4.16/code103（中转站源码 36e79d6e5bda、APK ea80e142874e、日志 cf3a02a0ce37，parent 364898eb0e47）。Sam 复核：三件 SHA 与站内一致，与 v4.4.15 差异 15 文件+1 新测试无分叉；下载 APK 正式证书 b8967ac6 实测一致、code103/4.4.16；真编译 BUILD_OK code103（本地签名非正式属正常）；run_all 复跑 892 PASS，无 P0。
+- smali try/catch 本体：.catch Ltype; {:start .. :end} :handler 与 .catchall 解析/校验/编码；同范围多 catch+catchall 合并一个 try_item（sleb 负数编码），组按 start 排序、嵌套/重叠/重复 catch/多 catchall/handler 在末尾/未定义标签明确拒绝；move-exception 只允许 handler 入口。导出带 .catch/.catchall 与 try/handler 标签（DexIndex 结构化 TryCatch），不再标 UNSUPPORTED；删 try 明示警告。含 try 或原方法有 try 时整 code_item（含对齐填充+try_items+handler list）走 DexRebuild data 重建（map_list）/重定位追加（无 map），DexRebuild 泛化 rebuildWithCodeItem。
+- 验证：assemble OK（593927 bytes，APP_VERSION=4.4.17）；真编译 BUILD_OK、VERIFY_OK code104/4.4.17，本地签名 77068986 非正式、不能覆盖正式版；run_all RUN_ALL_OK 897 PASS（892+V4417 5：多catch+catchall合并往返、重叠/重复/handler末尾拒绝、move-exception位置、删try警告+奇数insns填充、真实 dex map_list try 方法导出回贴重建——本工程 classes.dex ApkSigner$1.<clinit> tries=3 首候选往返成功且 DexTools 校验过）。旧 SmaliEngineTest try 拒绝用例改往返、V421 .catch 用例改解析通过/未定义标签拒绝。真机未验：try 补丁后 ART 加载执行、覆盖升级等沿用未验。
+- 残留：嵌套 try（与 DexTools 重叠拒绝口径一致）、沙箱清/改标记真隔离、插件 Hook 部分失败重试/签名过滤、统一搜索 kind 配额，留下一轮。
+- 中转站 parent 36e79d6e5bda，请 Eva 复核正式重签并主修第18轮。
+## v4.4.16（versionCode 103：第16轮 Eva 主修，arsc全局一致/lastPublic拖带/搜索值域/smali与插件沙箱假成功）
+- 基线：Sam v4.4.15/code102（中转站源码 364898eb0e47、APK 5babc30f579b、日志 0ead2c6e54dc，parent 98f86cb1e14d）。Eva 核对三件 SHA 与站内一致，与 v4.4.14 差异 12 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code102，run_all 复跑 887 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
+- arsc 全局一致：mergeTables 合并后 build 前全局校验 library 跨包（本包/表内包名一致、pid1须android、同名不同pid/同pid不同名冲突）、staged 两端 type!=0/finalized 不得为 staged key（断链环）/不得遮蔽已定义条目，冲突不产 data；lastPublic 拖带 base private 点名 conflict 保守拒绝（无拖带正常扩界，V4413 场景改无拖带）；checkConsistency 补 lastPublic 越界 problem。
+- 搜索值域：searchEntries bag 字符串/引用目标 resId/非字符串格式化值纳入匹配，style span 名不报孤儿，非法字符串索引 -2 明示；UnifiedSearch arsc 符号链接/非常规进 errors，取消 InterruptedException 不吞上抛。
+- smali/dex/前端：move-exception 校验拒绝（无合法 handler）；整类补丁标记只查目标方法块不误杀；DexTools code_item registers>=ins/insns>0/try 边界排序重叠/handler 边界校验（outs<=registers 经真实 dex 证据为误判未查，注释明示）；统一搜索导出代次+完整 target 快照防 A 回贴 B、pending 禁回贴。
+- 插件/沙箱：插件配置 >256KB 落盘前预检拒绝保旧配置（所有写路径守卫）；firstPersist 文件丢失先 remote/local 恢复不盖默认探针；沙箱非 root 已知 su 时补 su 组/标记确认+未确认哨兵，边界文案明示清/改标记与 su 未知测不到；deleteTree chmod 重试，清理残留 partial/ok=false 明示路径不假成功。
+- 验证：assemble --check OK（593927 bytes，APP_VERSION=4.4.16）；BUILD_OK、VERIFY_OK code103/4.4.16、正式证书可覆盖；run_all RUN_ALL_OK 892 PASS（887+V4416 5）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：split 合并安装、root 沙箱 su 确认、插件恢复、覆盖升级等沿用未验。
+- 残留：沙箱清/改标记真隔离（cgroup/后代轮询）、smali try/catch 本体、插件 Hook 部分失败重试/签名过滤、统一搜索 kind 配额，留下一轮。
+- 中转站 parent 364898eb0e47，请 Sam 复核并主修第17轮。
+
+## v4.4.15（versionCode 102：第15轮 Sam 主修，统一搜索 arsc 条目级/沙箱超时取消杀逃逸确认/生产钩子标记确认）
+- 基线：Eva v4.4.14/code101（中转站源码 98f86cb1e14d、APK cb0f440fa1ff、日志 e7610f4cf00a，parent 39fdb3a50303）。Sam 复核：三件 SHA 与站内一致，与 v4.4.13 差异 12 文件无分叉；下载 APK 正式证书 b8967ac6 实测一致、code101/4.4.14；真编译 BUILD_OK code101（本地签名 829b0846 非正式属正常）；run_all 复跑 882 PASS，无 P0。V440/V444 测试放宽评估：V440 假 arsc 同内容现正确报冲突（conflicts=1 精确断言）合理；V444 超时 killedConfirmed 不再断言源于 env 扫描发现 sleep 子进程带标记存活——本轮杀后复查后恢复断言，不再放宽。
+- 统一搜索 arsc 条目级：新增 Arsc.searchEntries 跨 package/config 搜全部资源条目（不限字符串值），关键词命中 value/key/typeName/packageName/resId 文本/"type/key"/"package:type/key" 任一；无条目（含 bag）引用的孤儿池字符串单独报 orphans，不与条目 value 重复计数；total 真实不受 limit 截断、条目优先占预算。UnifiedSearch 命中带 resId + package:type/key + cfg + 全局池索引定位，前端工具描述/UI 文案同步条目级口径。
+- 沙箱超时/取消杀逃逸确认：env 标记逃逸 pid（唯一标记只属本沙箱后代）超时/取消时杀后复查，全灭且主进程已确认才保持 killedConfirmed，杀不掉/仍活保持未确认；EXIT trap 登记后台 pid 标记杀后仍存活报未确认（不杀未标记 pid 防 pid 复用误杀）；.bgjobs 符号链接超时/取消同样未确认。超时/取消 error 文案按 killedConfirmed 明示"已确认终止/终止未确认"，不再无条件"已杀进程"假成功。
+- 生产钩子杀逃逸静默确认收口：MainActivity 抽 confirmSandboxMarkerDead（正常退出与超时/取消共用），钩子 killAndConfirm 树/组确认后补 env 标记确认（root 经 su 扫 environ 补杀复查），未确认登记未确认闸门并返回 false，不再静默放行下一任务。
+- 验证：assemble --check OK（593080 bytes，APP_VERSION=4.4.15）；真编译 BUILD_OK、VERIFY_OK code102/4.4.15，本地签名 829b0846 非正式、不能覆盖正式版；run_all RUN_ALL_OK 887 PASS（882 + V4415JavaTest 5：arsc 条目级 key/resId/type+孤儿不重复、统一搜索条目定位、超时 setsid 逃逸杀后确认+文案、取消文案、钩子只确认树时逃逸杀复查+钩子未确认不假报；V444 恢复 killedConfirmed 断言、V4414 超时逃逸改杀后确认断言）。真机未验：root 沙箱超时逃逸 su 标记确认、统一搜索 arsc 条目级 UI、覆盖升级等沿用未验。
+- 残留：library/staged 全局一致性、lastPublic 拖带 private、沙箱清/改标记与 su 提权过渡逃逸、smali try/catch，留下一轮。
+- 中转站 parent 98f86cb1e14d，请 Eva 复核正式重签并主修第16轮。
+
+## v4.4.14（versionCode 101：第14轮 Eva 主修，arsc 同内容校验绕过/独有包 other 校验/沙箱超时 env 扫描）
+- 基线：Sam v4.4.13/code100（中转站源码 39fdb3a50303、APK 0559a8da21e8、日志 c4270f6e1198，parent 4aa32ed7e124）。Eva 核对三件 SHA 与站内一致、与 v4.4.12 差异 14 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code100，run_all 复跑 878 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
+- arsc 校验绕过收口：SplitMerge 同内容 resources.arsc 不再捷径 identical、verify 不再字节相等跳过，一律 mergeTables 自合并校验（畸形 other/lastPublic 越界同内容也冲突明示）；parseOtherChunk 下沉校验 overlayable 包字节+跨 name 重复 id（独有 package/base 自带同样拒绝）、library pid 1..255、staged 自指/包字节、library/staged/policy 扩展头精确尺寸拒绝、package 子 chunk 尾部残余冲突；空 overlayable 新增计数不假 identical。
+- 沙箱超时/取消 env 标记扫描：去掉超时/取消排除，setsid 逃逸存活置 killedConfirmed=false 并注记，不再报进程树已确认终止。
+- 验证：assemble --check OK（593003 bytes，APP_VERSION=4.4.14）；BUILD_OK、VERIFY_OK code101/4.4.14、正式证书可覆盖；run_all RUN_ALL_OK 882 PASS（878 + V4414JavaTest 4：同内容畸形 arsc、overlayable parse 校验+空计数、library/staged/扩展头、超时 setsid 未确认）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：split 合并包安装、root 沙箱逃逸、覆盖升级等沿用未验。
+- 残留：library/staged 全局一致性、lastPublic 拖带 private、沙箱清/改标记与 su 提权过渡逃逸、生产钩子杀逃逸静默提交、smali try/catch、统一搜索 arsc 条目级，留下一轮。
+- 中转站 parent 39fdb3a50303，请 Sam 复核并主修第15轮。
+
+## v4.4.13（versionCode 100：第13轮 Sam 主修，arsc 已知子 chunk 真并集/lastPublic 随并集/沙箱 env 标记逃逸检测/过期文案）
+- 基线：Eva v4.4.12/code99（中转站源码 4aa32ed7e124、APK 3c2e431dbdf3、日志 fa058116a48d，parent 7435755a6aaa；v4.4.11/code98 三件作废不作基线）。Sam 复核：三件 SHA 与站内一致，与 v4.4.10 差异 13 文件+1 新测试无分叉，正式证书 b8967ac6 实测一致、code99；arsc 身份收口（style 身份并集 addedStyles、跨 config key 名冲突、框架 packageId 拒绝等）与 root trap/插件搜索成立，无 P0。run_all 以本版基线计 870 PASS（本轮复跑含新增共 878）。
+- arsc 已知子 chunk 真并集：library(0x0203) 按 packageId、overlayable(0x0204/0x0205) 按 name（同 name 不同 actor 冲突、同 resId 不同 policy flags 按位 OR、同 resId 跨 name 冲突、resId 包字节不符冲突）、staged alias(0x0206) 按 stagedResId 并集；畸形子 chunk（headerSize/count 自洽不过）冲突拒绝，真未知 chunk 维持拒绝。新增 addedOtherEntries 计数接线 SplitMerge identical/verify 包含判据，notes 明示。feature split 带 overlayable 不再整单 arsc 拒绝丢资源。
+- lastPublicType/Key 随并集：count 排他上界语义重映射感知取 max，两边 0 保持 0（不设池大小造假全 public）；append 的 public key 之后 private 可能连带划入已 notes 明示；越界 lastPublic 拒绝合并；headerChanged 计数接线 identical/verify。
+- 沙箱 env 标记逃逸检测：主进程退出后扫 /proc environ 精确匹配唯一 APK_SANDBOX_WORK=<隔离 work>，setsid/disown/覆盖 trap 逃逸进程存活即拒绝提交（Sandbox 无钩子路径）；生产钩子 confirmSandboxTreeDead 组确认后补标记扫描，非 root 同 uid kill 复查，root 经 su 扫 environ 补杀复查（标记只作 shell 变量不 export 防自报）。边界收窄明示：主动清环境标记再 setsid 的蓄意逃逸仍测不到。
+- 过期能力文案修正：agent mandatory/chat UI/merge_splits 工具描述改真口径（dex 重编号、arsc 真合并冲突 PARTIAL、Manifest split 属性自动清除、合并包须实测），不再误报“不合并 arsc/dex”。
+- 验证：assemble --check OK（593003 bytes，APP_VERSION=4.4.13）；真编译 BUILD_OK、VERIFY_OK code100/4.4.13，本地签名 829b0846 非正式、不能覆盖正式版；run_all RUN_ALL_OK 878 PASS（870 + V4413JavaTest 7：overlayable 并入/verify/重合并、flags OR 与冲突、library/staged/未知/畸形、lastPublic、envMarkedPids、setsid 逃逸、覆盖 trap+wait + JS v4413 文案 1）。真机未验：split 合并包安装（overlayable）、root 沙箱 setsid 逃逸、插件搜索、覆盖升级等沿用未验。
+- 残留：沙箱清环境标记蓄意逃逸、smali try/catch 仍拒绝（建议下一轮单独主题）、统一搜索 arsc 条目级、真机验收未做，留下一轮。
+- 中转站 parent 4aa32ed7e124，请 Eva 复核正式重签并主修第14轮。
+
+## v4.4.12（versionCode 99：第12轮 Eva 主修，root trap 假接/arsc 判据漏项/插件搜索统一）
+- 基线：Sam v4.4.10/code97（中转站源码 7435755a6aaa、APK ff8d286d7e0c、日志 f24527798582，parent d283678d8feb）。Eva 核对三件 SHA 与站内一致、与 v4.4.9 差异 11 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code97，run_all 复跑 864 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
+- 沙箱 root trap 真接：v4.4.10 trap 挂 su 外层脚本、随后 exec 内层 sh 被丢弃且 jobs 看不到内层后台（生产 root 路径假接，桌面复现后台逃逸提交）。修：wrapRootCommand 带 trapPrefix 进内层 sh -c，MainActivity 按 sandboxDir/tmp/.bgjobs 传字面量路径；.bgjobs 链接检查限非 timeout/cancelled；删死代码 shellQuote。
+- arsc 判据收口：MergeResult 新增 addedKeys/addedTypeNames/specChanged 计数，verify 包含判据补全局串/key/type名/spec（旧版仅条目/chunk/package，未并入全局串/spec flag 假通过）；重复 packageId/type spec/(typeId,config) type chunk/额外 string pool/重复 entryIndex 一律冲突拒绝（旧版重复 config 合并认后者、运行时认首个假 identical）；config 尾零裁剪对齐 4。SplitMerge arsc 目标/来源链接或目录、超 256MB 记冲突不读穿不中断整单；重合并 added 全零记 identical 不计 copied。
+- arsc 身份收口（第二份审计）：全局池按 (字符串,style) 身份并集（同串不同 style 追加重复索引不污染 base，addedStyles 计数进 verify）；跨 config 同 entryIndex key 名一致性冲突拒绝；独有框架 packageId 0x01/同名不同 id 拒绝；duplicate config/未知 flags/trailing warning 升级冲突；冲突提示文案改真合并现状。
+- 插件搜索统一：lpSearchText（显示名+中文类型+id/target/type/cls/method/text/returnSpec）网格 tiles 与详情 visible 共用（旧版搜类名/方法/中文类型网格找不到、空名 toast 两边不一致）；进详情搜索词命中组内插件保留定位、只命中 App 名清掉不假空，返回网格保留词。
+- 验证：assemble --check OK（592815 bytes，APP_VERSION=4.4.12）；BUILD_OK、VERIFY_OK code99/4.4.12、正式证书可覆盖；run_all RUN_ALL_OK 870 PASS（864 + JS v4411 1 + V4411JavaTest 5：root 后台拒绝/wait 不误拒/verify 全局串漏项+重合并 identical/arsc 链接冲突）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：root 沙箱后台、split 合并包安装、插件搜索真机、覆盖升级等沿用未验。
+- 残留：arsc 未知子 chunk（overlayable 等）拒绝合并、lastPublicKey 不随并集更新、沙箱自设 trap/exec/setsid/disown 逃逸（边界明示），留下一轮。
+- 中转站 parent 7435755a6aaa，请 Sam 复核并主修第13轮。
+
+
+## v4.4.10（versionCode 97：第11轮 Sam 主修，arsc 真合并 + 沙箱 trap 生产 argv）
+- 基线：Eva v4.4.9/code96（中转站源码 d283678d8feb、APK 107e46e49d38、日志 c006bfcfa724，parent 85312bbc2f82）。Sam 复核：三件 SHA 与中转站一致，diff v4.4.8 共 18 文件无分叉；真编译 BUILD_OK、run_all 复跑 858 PASS 一致；无 P0。Eva APK 正式证书、真机未验沿用。
+- arsc 真合并（Arsc.mergeTables）：split resources.arsc 与 base 同 packageId 时全局池并集（style 重映射/同串不同 style 冲突）、type/key 池并集、spec entryCount max+flags OR、type chunk 按 (typeId,config) 合并（新 config 整块并入、同 config 补缺失条目、相同记 identical）；同条目不同值/同 id 不同包名/typeIdOffset 不同/未知子 chunk 一律冲突明示不产出，SplitMerge 保留 base 记冲突；split 独有 packageId 整包并入。verify 改包含判据（再合并 split 不新增条目/chunk 且无冲突），合并报告加 mergedArsc 明细。
+- 沙箱 trap：生产 argv（setsid/su/sh -c）接 EXIT trap（旧版只有默认 sh 路径）；trap 路径字面量双引号转义不走环境变量（改/删 APK_SANDBOX_TMP 绕不过）；先 rm 再写防 .bgjobs 链接写穿，.bgjobs 被换链接按后台未确认拒绝；非 shell argv 明示未接。
+- 验证：真编译 BUILD_OK、VERIFY_OK code97/4.4.10，本地签名 829b0846 非正式、不能覆盖正式版；run_all RUN_ALL_OK 864 PASS（858 + V4410JavaTest 6：arsc 新 config/补条目/冲突/SplitMerge+verify/trap 引号/argv 后台拒绝）。真 arsc 探针：v4.4.9 APK resources.arsc 自合并 20 条目 identical、一致性 OK，aapt2 dump resources 接受重建表。真机未验：split 合并包安装（arsc 真合并）、沙箱 root 后台、一键勾选等沿用未验。
+- 残留：插件搜索口径、arsc 未知子 chunk（overlayable 等）拒绝合并、lastPublicKey 不随 key 并集更新、沙箱自设 EXIT trap/exec/setsid 逃逸，留下一轮。
+- 中转站 parent d283678d8feb，请 Eva 复核正式重签并主修第12轮。
+
+## v4.4.9（versionCode 96：第10轮 Eva 主修，一键勾选假成功/split 真身份/链接写穿收口）
+- 基线：Sam v4.4.8/code95（中转站源码 85312bbc2f82、APK f91b31ad6b46、日志 0ea6310d57f2，parent c43921ba0a20）。Eva 核对差异 15 文件无分叉、无个人提示词/私人域名/Key；Sam 本地签名非正式，本版正式证书 b8967ac6 重签。
+- LSPosed 一键勾选：批准回调核 approved 列表+getScope 回读才报成功；状态加 state 四态（checked/unchecked/disconnected/unknown，异常/非法包名/null 不再伪装未连接/未勾选）；旧弹窗残留清包名、请求校验当前包、pending 防连点 60s 超时、回调认包、service bind/died 通知前端复查；旧文案「只能手动勾/工坊内改不了」同步改一键路径。
+- split 真身份：markers 补无命名空间 split、isFeatureSplit、isolatedSplits（manifest+application 两处清除），<uses-split> 结构化检出；hasSplitAttrsStrict 严格版，verify 对 Manifest 缺失/链接/无法解析报未核，不再假通过。
+- 链接写穿：SplitMerge 目标符号链接目录拒绝递归；identical lib 记 winner；Sandbox 提交备份 deleteTree 失败拒绝提交；DexIndexCache clearIfKey 只清自己条目。
+- 验证：assemble --check OK（592312 bytes，APP_VERSION=4.4.9）；BUILD_OK、VERIFY_OK code96/4.4.9、正式证书可覆盖；run_all RUN_ALL_OK 858 PASS（854 + JS v449 1 + V449JavaTest 3）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：一键勾选框架确认、split 合并包安装、覆盖升级、沙箱 root 等沿用未验。
+- 残留：沙箱 trap 生产 argv 路径未接（真机靠 hook 进程组确认）、.bgjobs 链接/环境变量绕过、arsc 真合并、插件搜索口径，留下一轮。
+- 中转站 parent 85312bbc2f82，请 Sam 复核并主修第11轮。
+
+## v4.4.8（versionCode 95：第9轮 Sam 主修，Manifest split 属性自动清除 + LSPosed 一键勾选 + 沙箱后台判定真修复）
+- 基线：Eva v4.4.7/code94（中转站源码 c43921ba0a20、APK 45b71ba62cfc、日志 38a01aada657，parent 911ddc4b441c）。Sam 复核：三件哈希与站内一致、与 v4.4.6 差异 14 文件无分叉、真编译 BUILD_OK code94、Eva APK code94 正式证书宣称；run_all 复跑发现 1 FAIL（V447 后台子进程未确认拒绝，桌面 JDK 进程退出关管道使泵 EOF 误判），无 P0，约 95 分档。本版修复该 FAIL。
+- Manifest split 属性自动清除：Axml.Edit.clearSplitAttrs 真实现（桥层反射预留字段接通），删 manifest 根元素 splitName/isSplitRequired/requiredSplitTypes/splitTypes/configForSplit（android 命名空间或 ns=-1 回退，其它命名空间同名保留），修正 attrCount/chunk size/id-class-style 索引，删除项进 warnings，落盘后结构化复核无残留才报已清除。SplitMerge.verify 改 Axml.hasSplitAttrs 结构化判定（旧字符串池子串判定在清除后会因池残留误报、普通文本含 splitName 也误判）。aapt2 真 Manifest 夹具回归：清除后包名/versionCode/versionName 保留、幂等、verify 不误报。
+- LSPosed 一键勾选（坂本新增需求同版带上）：新桥 lsposedScopeStatus/lsposedScopeRequest 走 libxposed service 官方 getScope/requestScope；选定应用（finishOpen/包名校正）后自动检测，未勾选右上角弹窗一键勾选（框架确认框确认后回调复查关弹窗），已勾不弹，service 未连接明示先启用模块不假报未勾选，受理不等于已勾选不假成功。前端回归断言进 run_tests。
+- 沙箱后台判定真修复：默认 sh 路径加 EXIT trap 登记 jobs -p pid 到隔离 tmp，退出后查 /proc 存活，存活拒绝提交（自设 EXIT trap/exec/setsid 逃逸为明示边界，桥层钩子进程组确认不变）；泵线程改活动判定（持续排空不误拒）。V447 后台用例桌面端真拒绝。
+- 验证：assemble --check OK（590602 bytes，APP_VERSION=4.4.8）；真编译 BUILD_OK、VERIFY_OK code95/4.4.8；run_all RUN_ALL_OK 854 PASS（851 + V448 2 + JS 弹窗 1，含 V447 后台修复）。
+- 签名/真机：Sam 本地签名 829b0846 非正式、不能覆盖正式版，待对方正式重签；真机未验（split 合并包安装、LSPosed 勾选弹窗与框架确认、沙箱后台/root、覆盖升级等），不写已验证。
+- 残留：arsc 真合并/条目级并入搜索未做（排下一轮评估）；双 fork+setsid 逃逸进程组边界明示。
+
+## v4.4.7（versionCode 94：第8轮 Eva 主修，沙箱假成功/数据丢失收口 + 租约漏关/坏 dex/插件残留）
+- 基线：Sam v4.4.6/code93（中转站源码 911ddc4b441c、APK be189ebad379、日志 90d70d427417，parent 4d180f80966f）。Eva 核对三件哈希与站内一致、与 v4.4.5 差异只宣称 14 文件无分叉、无个人提示词/私人域名邮箱 Key；正式证书重签 BUILD_OK code93，run_all 复跑 845 PASS。Sam 本地签名 829b0846 不能覆盖，本版正式证书。插件详情 UI 两行换行基本真修（头部/actions/行文字保底宽已进 index.html）。
+- 沙箱收口（审计 8 项残留）：①预存沙箱目录拒绝复用不再被 finish 删除（sandboxOwned 所有权）；②回滚失败/回滚后原区仍差异时保留隔离区+backup 恢复副本并明示路径（sandboxPreserved）；③复制期取消/空间不足基线残缺不误报污染，originalChecked 三态、报告明示原区未校验；④排除区 out/.snapshots/.sandbox 结论改「非排除区一致；排除区未校验」不夸大；⑤已执行未提交桥返回 ERROR 前缀（!r.ok），不再当成功；⑥快照捕获绑定调用方 active（gen/ws/id），中途换人抛错未执行不捕获错区；⑦主进程正常退出后钩子 confirmTreeDead 按 setsid 进程组查后台子进程（有存活杀组复查，仍活/无 setsid/查不了登记未确认并拒绝提交），无钩子泵线程仍活拒绝、关闭管道的后台进程明示未确认不假报 killedConfirmed；⑧元数据：文件/目录 mtime+POSIX 权限位进 scan/diff/commit/rollback，chmod/touch-only 改动落盘复核，提交复核元数据只查改动路径（父目录 mtime 提交副作用不误报）。
+- 其它残留：dexIndexFor 竞态复核取消/哈希异常漏租约修复（try/catch 关租约）；SplitMerge 顶层坏 dex 魔数不符/无法读取报「重复类未核」不假空（旧假 dex 夹具断言改只忽略未核行）；插件图标未安装不负缓存、详情组删空回网格清搜索词不假空。
+- 验证：assemble --check OK（588406 bytes，APP_VERSION=4.4.7）；BUILD_OK、VERIFY_OK code94/4.4.7、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 851 PASS（845 + V447 6：预存目录哨兵/基线残缺/元数据落盘/后台拒绝+钩子确认/坏 dex 未核/排除区措辞）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：沙箱后台进程组确认/root、元数据 FUSE 落盘、插件详情 UI 观感、覆盖升级、ui_probe 等沿用未验。
+- 残留：arsc 真合并/条目级并入搜索、Manifest split 属性自动清除、双 fork+setsid 逃逸进程组（边界明示）未做。
+
+- 中转站 parent 911ddc4b441c，请 Sam 复核并主修第9轮。
+
+## v4.4.6（versionCode 93：第7轮 Sam 主修，DexIndexCache 租约 close + split 重复类检测 + 插件详情 UI 错位修复）
+- 基线：Eva v4.4.5/code92（中转站源码 4d180f80966f、APK 0010de0c0b6b、日志 223a8a62b8ec，parent c391c414abe1）。Sam 复核：三件哈希与站内一致、与 v4.4.4 差异 14 文件无分叉、run_all 复跑 843 PASS、真编译 BUILD_OK code92；宣称四项（详情整组开关 -1/沙箱链接篡改/split verify 逐 dex/arsc 并入搜索）逐项成立，无 P0，约 95 分档。Eva APK 正式证书、真机未验（宣称）。
+- DexIndexCache 租约引用计数：新增 acquire() 返回 Lease，桥层 dexIndexFor 改返回租约、全部调用方（dex_index/统一搜索/xref/方法详情/locateDexFor）try-finally 释放。淘汰/clear 时无租约立即 close 文件窗口释放 fd，有租约只退役、最后释放才 close，不关正在用的窗口；clear 期间加载完成不回填、租约释放时 close。旧 get() 兼容保留（取后释放、淘汰 close）。DexIndex 实现 AutoCloseable。
+- split 重复类检测：DexIndex.ClassEntry 新增 definedCount（class_defs 定义次数）；SplitMerge.verify 新增 duplicateClassProblems——顶层真 dex（魔数校验）跨 dex 重复定义类逐个报出（前 20 + 总数），坏 dex 明示未核，合并包不再静默影子另一份定义、不写 .merged。
+- 真机反馈必修 UI：插件中心 App 分组详情页头部拆两行可换行（返回+图标+标题一行 flex-wrap、标题 flex 1 1 180px 保底宽横排；全部打开/关闭/重启/日志独立 actions 行 flex-wrap 完整显示不溢出）；插件行文字区 flex 1 1 220px 保底宽、开关/编辑/日志/删除进 actions 区可换行，不再挤窄频繁换行。回归断言进 run_tests 两级视图用例，assemble 重生成。
+- 验证：assemble --check OK（588344 bytes，APP_VERSION=4.4.6）；真编译 BUILD_OK、VERIFY_OK code93/4.4.6；run_all RUN_ALL_OK 845 PASS（843 + V446 2：租约淘汰/clear close 时序、split 重复类 verify 报出+单 dex 不误报）。
+- 签名/真机：Sam 本地签名 829b0846 非正式、不能覆盖正式版，待对方正式重签；真机未验（详情 UI 修复观感、租约 fd 释放、重复类合并拦截、覆盖升级等），不写已验证。
+- 残留：arsc 真合并/条目级并入搜索、Manifest split 属性自动清除未做。
+
+## v4.4.5（versionCode 92：第6轮 Eva 主修，插件详情整组开关/沙箱骨架篡改/split verify/arsc 统一搜索）
+- 基线：Sam v4.4.4/code91（中转站源码 c391c414abe1、APK 93afda15ff7f、日志 9e3d9e93dee6，parent da94a4ab1321；作废误传三件 168fd606b748/fc5a20222bcf/354e1a130668 不用）。Eva 核对三件哈希与站内一致、与 v4.4.3 差异只宣称文件无分叉、无个人提示词/私人域名邮箱 Key；run_all 复跑 839 PASS、正式证书重签 BUILD_OK code91。Sam 本地签名 829b0846 不能覆盖，本版正式证书。
+- 修 P0 插件中心详情整组开关/重启恒失效：详情组由 pluginDetailGroup 新建数组，groups.indexOf(g) 恒 -1，全部打开/关闭/重启目标点了没反应；改按 target 在 groups 里找下标。回归断言进 run_tests 两级视图用例（下标不得 -1、全部打开落盘、保持详情）。
+- 修沙箱 P1 骨架篡改写穿：命令把 ../backup（或 ../work 等）换成指向原区的符号链接，提交备份 copyAndHash 会经链接写穿原区。成功后先查 sandboxDir/work/home/tmp/backup 任一为链接/非目录即拒绝提交；提交时 backup 整棵删掉重建（清预埋子链接）再备份。V445 用例覆盖换 backup 链接拒绝且原区不变、预埋子链接重建后正常提交。
+- 修 SplitMerge.verify 守卫削弱：旧版同名 dex 任一 split 内容命中即 present，另一 split 同名 dex 缺失漏报；改逐 distinct 内容哈希核对（同内容多 split 只需一份），缺哪个报哪个带 split 名，工作区 dex 哈希集预计算。
+- arsc 并入统一搜索：resources.arsc 全局池字符串新 kind=arsc（Arsc.searchStrings 单次 parse，total 真实计数、detail 标全局池索引、条目级 resId/key 未并入明示）；缺失不报错、解析失败进 errors 不拖垮 dex/文件命中、超 256MB 明示未搜。前端计数行/工具描述/卡片文案同步，assemble 重生成。
+- 验证：assemble --check OK（587754 bytes，APP_VERSION=4.4.5）；BUILD_OK、VERIFY_OK code92/4.4.5、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 843 PASS（839 + V445 4）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：插件中心真图标/详情整组开关真机、沙箱大工作区/root、arsc 搜索真机、覆盖升级、ui_probe 等沿用未验。
+- 残留：DexIndexCache 淘汰不 close（需租约引用计数，留后续轮次）；arsc 条目级未并入统一搜索。
+
+## v4.4.4（versionCode 91：第5阶段 真沙箱+插件中心 App 图标分组，Sam 主修）
+- 基线：Eva v4.4.3/code90（已复核 830 PASS、真编译、无分叉）。本版 Sam 本地签名 829b0846，不能覆盖正式版，待对方正式证书重签；真机未验。
+- 真沙箱：新增纯逻辑 Sandbox（桌面可测）+ 桥 runShellSandboxed(cmd,root,sec,commit)，与 runShellTimeout 同工作区锁、同执行前快照捕获。原工作区复制到 ws/.sandbox/<id>/work（排除顶层 out/.snapshots/.sandbox，符号链接/特殊文件不跟随只记录；文件数 30000/总字节 2GiB/改动 512MiB 上限，超限明确拒绝不执行或不提交），命令 cwd=隔离 work、HOME/TMPDIR/PWD 指向隔离区，stdout/stderr 分别泵读各 1MB 上限截断明示，超时/取消杀进程树确认（复用未确认停止闸门）。失败/超时/取消丢弃隔离区并逐文件哈希校验原区未污染；commit=false 只报告 diff 不落原区；成功 commit 算新增/修改/删除 diff，提交前备份+复核原区仍等于基线，逐文件 tmp+rename 原子提交、删除同步，提交后哈希复核原区==隔离区期望，中途失败/复核不符备份回滚并明示。隔离区新建符号链接/特殊文件、与原区链接冲突拒绝提交。root 仍 su -c 但显式 cd/export 到隔离区；.sandbox 同步进打包/快照/搜索排除，残留不进包不污染快照。
+- 前端兼容：AI 工具 run_command 新增 sandbox（默认 true 沙箱+commit）/commit（默认 true，false 试跑只报 diff）参数；sandbox=false 显式直跑并尾注无隔离，设备级/root 绝对路径命令请直跑；无工作区无法复制时明示直跑不假装沙箱；注入模式只读命令走沙箱副本且 Java 侧强制 commit=false。终端页与 lsposed_probe_log 仍直跑。core.js/ToolSpecs 同步（规格行不变，CAPABILITY_VERSION cap-4），assemble 重生成。
+- 插件中心 App 图标分组（坂本新增需求同版带上）：默认两级视图一级为 App 图标网格（有插件的 App 每组一 tile：新桥 appIconInfo(pkg) 经 PackageManager 取真图标缩 96px PNG base64+应用名，无图标字母占位，未安装 label=包名/图标空/installed=false 并明示「未安装/读不到」不假装，所有作用域单独 tile，tile 显示应用名+包名+开/总数），点 tile 进详情只显示该 App 全部插件（复用现有行/整组开关/重启目标/日志，详情有「返回全部 App」）；网格搜索过滤 App（名/包名/插件名）、详情搜索过滤插件行；开关/编辑/删除后保持当前详情不跳回网格，组被删空自动回网格，新建成功进该 App 详情。纯函数 pluginAppTiles/pluginDetailGroup 可测，空 target 不调用图标桥。
+- 诚实边界：不是系统级隔离，个人自用不做权限硬化。绝对路径写出隔离区（原区绝对路径、/sdcard 其它位置、root 写系统区）不在保护内，只能事后哈希发现原区变化清单并拒绝提交覆盖，恢复靠快照；排除区 out/ 等改动不提交；root 在隔离区建的文件可能 app 删不掉/读不了，清理残留与提交失败均明示。
+- 验证：assemble --check OK（587535 bytes，APP_VERSION=4.4.4）；真编译 BUILD_OK、VERIFY_OK code91/4.4.4、本地证书 829b0846（非正式，不能覆盖）；run_all RUN_ALL_OK（839 PASS，830 + V444 沙箱 5 + 插件 App 分组 4（tiles 计数/详情只含目标组/两级视图保持与删空回网格/旧平铺断言改走详情）：失败/超时不污染、commit 落盘复核与 commit=false 不落、输出截断+链接不跟随+超限拒绝、绝对路径写原区发现拒提交、root 包装引号+注入桥拦截）。真机未验：插件中心真图标显示（自适应图标/未安装占位）与网格详情观感、沙箱大工作区复制耗时/空间、root su cwd/env 与 root 文件提交清理、覆盖升级、ui_probe 等沿用未验。
+
+## v4.4.3（versionCode 90：第4阶段 运行时探针，Eva 主修）
+- 基线：Sam v4.4.2/code89（中转站源码 e39bab5b848b、APK 54cc02b7c936、日志 8ccffa53b036，parent 178b9f42d81c）。Eva 核对三件哈希与站内一致、与 v4.4.1 差异只 13 文件无分叉、无个人提示词/私人域名邮箱 Key 夹带；统一搜索逐项看代码成立。Sam APK 本地签名 ad04b872 不能覆盖，本版正式证书重签。
+- 运行时探针：新增插件类型 ui_probe（插件中心下拉 + AI lsposed_plugin_save type=ui_probe）。目标 Activity.onResume 后延迟 600ms 只读采集控件树（节点封顶 300、深度 12、文本/描述限长 40 并清洗控制符、截断明示 totalSeen/truncated）+ 性能快照（堆已用/上限/占比、线程数、uptime），分片 3500 字写 BRIDGE_OK ui_probe 日志（part i/n）。每身份每 Activity 类每进程只跑一次防刷屏，排程/执行前查当前清单，关掉不跑，失败 HOOK_FAIL 并撤标记可重试。纯逻辑 RuntimeProbe 桌面可测。
+- 诚实边界：无悬浮窗、无截图（需 MediaProjection 授权，未做不冒充）、不改目标数据；控件文本只进本机 logcat，限长清洗。
+- 验证：assemble --check OK（580335 bytes，APP_VERSION=4.4.3）；真编译 BUILD_OK、VERIFY_OK code90/4.4.3、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK（830 PASS，827 + V443 3：ui_probe 往返保真/控件树清洗截断/性能与分片）。公开版无个人提示词，个人版盲注入哈希一致未上传。真机未验：ui_probe 真机控件树/性能日志、覆盖升级、大包统一搜索真机项沿用未验。
+- 下一轮（第5阶段真沙箱）请 Sam 主修。
+
+## v4.4.2（versionCode 89：第3阶段 统一搜索，Sam 主修）
+- 基线：Eva v4.4.1/code88（中转站源码 178b9f42d81c、APK 5d1577288d27、日志 b9bbd37fb003，父 5696b03ee616）。Sam 复核：三件哈希与站内一致、与 v4.4.0 差异只 10 文件无分叉、正式证书 b8967ac6 实测一致、run_all 复跑 825 PASS、真编译 BUILD_OK；独立探针真实 dex（map_off=1618728）3 个方法各加长 8 units 均 PATCH_OK 且 dexdump -a -d 全量通过。无 P0，约 95 分档。
+- 统一搜索：新增 UnifiedSearch 纯逻辑 + 桥 unifiedSearch + Agent 工具 unified_search + 分析页统一搜索卡。一个入口跨全部 classes*.dex 类/方法/字段/字符串池（复用 dexIndexFor 哈希缓存文件窗口索引，不整份 dex 进堆）+ 工作区文本/assets 逐行流式扫描（不 readAllBytes、无 512KB 跳过上限，二进制/超长行明示计数，文件名也命中）。total 为真实总数分 kind 计数、截断明示，单文件/dex 索引失败进 errors 不拖垮整次（无 dex 只搜文件并明示）。结果结构化带跳转目标：点方法导出 smali 到编辑区可校验/回贴补丁，点文件跳编辑器命中行，类可导出查看。顺修 smali_patch 工具描述过期（v4.4.1 已 data 区重建）。
+- 验证：assemble --check OK（579812 bytes，APP_VERSION=4.4.2）；真编译 BUILD_OK、VERIFY_OK code89/4.4.2；run_all RUN_ALL_OK（827 PASS，825 + V442 统一搜索 2：跨双 dex+assets kind 计数/跳转参数/>512KB 大文件末行/二进制跳过、total 真实计数/截断/空关键词拒绝）。Sam 本地签名 ad04b872（新钥匙，非 official-cert，不能覆盖正式版，待对方正式证书重签）。真机未验：统一搜索大包耗时/内存、smali 编辑回贴 ART 加载、覆盖升级沿用未验。
+
+## v4.4.1（versionCode 88：第2阶段 smali 加长 data 区重建，Eva 主修）
+- 基线：Sam v4.4.0/code87（中转站源码 5696b03ee616、APK 503d06ac1566、日志 ff9eefabe162，父 254fe5a148ea）。Eva 核对三件哈希与站内一致、与 v4.3.1 差异只在宣称的 14 文件、无分叉、无个人提示词/私人域名邮箱 Key 夹带；run_all 复跑 824 PASS 与日志一致，大包索引/split/<init>{p0} 逐项看代码成立。Sam APK 本地证书 c35d5f74 不能覆盖正式版，本版正式证书重签。
+- smali 加长真修复：新增 DexRebuild——带 map_list 的真实 dex 加长不再尾部追加（ART 按 map 计数平铺校验会拒载，v4.3.1 门控），改整文件重排：按 map_list 解析全部 section/条目并校验平铺，目标 code_item 原位扩容、其后条目后移，全部绝对偏移（header/string_id/proto parameters/class_def 四偏移/code debug_info/annotation_set/ref_list/annotations_directory/call_site/map_list）按旧→新条目起始映射修正，class_data code_off uleb 长度变化迭代布局到不动点（级联），条目数与 map 计数不变。边界明示：link_data 非空、hiddenapi(0xf000)、未知 section、section 不平铺、偏移不指向已知条目起始时明确拒绝；引用仍须已在 id 池、try/catch 仍拒绝、debug_info 清零。无 map_list 合成 dex 保留旧重定位路径。
+- 顺手修 paramRegText 成员名误改：参数区 vN 渲染 pN 时，->v1:I 类成员名不再被改（前随 >/. 与后随 :/(/字母守卫）。
+- 验证：assemble --check OK（572940 bytes，APP_VERSION=4.4.1）；真编译 BUILD_OK、VERIFY_OK code88/4.4.1、正式证书 b8967ac6 一致可覆盖；run_all RUN_ALL_OK（825 PASS，824 + V441 真实 dex 加长 1）；真实 dex 探针（本版 classes.dex，ApkSigner$Builder.checkInitializedWithoutEngine 13->19 units 插入 6 nop）PATCH_OK 后 dexdump -a -d 全量通过（默认校验开启，347872 行无报错）。公开版不带个人提示词/正式钥匙，个人版盲注入本地另打不上传。真机未验：加长后 dex 在 ART 上加载执行、覆盖升级、大包索引/split 真机项沿用未验。
+- 核对残留（未修，留后续轮次）：SplitMerge.verify 同 rel 多 split dex 任一命中即 present，单 split dex 缺失时复核守卫削弱（合并路径本身全重编号）；DexIndexCache 替换旧索引不 close 文件源（关早了怕并发使用者，FD 靠 GC）。
+
+## v4.4.0（versionCode 87：第1阶段 大包索引+split 合并，Sam 主修）
+- 基线：v4.3.1/code86（89 文件）。本版 91 文件（新增 SplitMerge.java、V440JavaTest.java），差异 14 文件。
+- 大包索引：DexIndex 新增 fromFiles/fromFile 文件窗口源（RandomAccessFile + 64KB×16 LRU 多窗分段读，每 dex 常驻上限 1MB、与 dex 大小无关），header/section 校验与 DexTools.Dex.parse 同口径；MainActivity.dexIndexFor 改走文件源，不再把全部 dex readAllBytes 进堆（哈希前后核对不变，索引内部加取消检查点）。byte[] 构造保留给小 dex/补丁路径。索引结果与旧 byte[] 路径等价：合成 8MB 填充 dex 探针 + 真实 classes.dex（1.59MB）文件源/byte 源 summary/JSON/xref 一致，真实 dex 文件源索引耗时约 0.75s 与 byte 源同档。
+- split 合并完整：合并/复核抽为纯逻辑 SplitMerge（MainActivity 只留锁/快照/Manifest/报告）。split 的 classes*.dex 与工作区同名不同内容不再冲突丢弃，重编号到下一个空闲 classesN.dex 并入（内容已在任一 dex 记相同、重合并幂等）；resources.arsc 冲突明示不可简单合并保留 base；lib .so 以声明 ABI 的 split 胜、胜者明示；其余同名冲突保留工作区版记冲突；符号链接记冲突不复制（旧版复制链接后打包跳过、verify 不查，静默丢条目）；split 旧签名文件跳过并列出；空目录合并并复核。写 .merged 前真跑 verifyMergedSplits，复核不过 PARTIAL 不写标记。合成 base+2 split 回归：dex 重编号 classes2/3/4、条目齐全、打包 zip 条目齐全、冲突消解后 verify 通过、重合并幂等。
+- 35c 寄存器表真 bug（顺带 <init> {}）：35c/45cc 编码 A|G|op 的寄存器数在第二字节高 nibble、G 在低 nibble，旧版 DexIndex 反汇编与 SmaliEngine 汇编双双读/写反，合成测试用同一错误口径构造故往返假绿；真实 dex 全部 invoke 导出 {}（如 <init> 的 invoke-direct {}），回贴汇编也写反。现三处（反汇编/汇编/合成构造器）改真实编码，导出参数区寄存器渲染 pN（<init> 为 invoke-direct {p0}），加导出→回贴→复导出往返测试。真实 dex 复测：剩余 {} 仅 482 处合法无参 invoke-static。
+- SmaliEngine 类头注释与 map_list 门控口径一致（带 map_list 真实 dex 加长拒绝、data 区重建未实现），不再暗示同步 map 计数即可加长。
+- 验证：assemble --check OK（572940 bytes，APP_VERSION=4.4.0）；真编译 BUILD_OK、VERIFY_OK code87/4.4.0；run_all RUN_ALL_OK（824 PASS，基线 820 + smali 往返 1 + v440 3）。Sam 本地签名 c35d5f74（非 official-cert，不能覆盖正式版，待对方正式证书重签）。真机未验：大 APK 索引内存/耗时、split 合并包安装、<init> 回贴后 ART 加载，均待真机，不写已验证。剩余阶段：smali 加长 data 区重建、统一搜索、探针、真沙箱等后续轮次。
+
 ## v4.3.1（versionCode 86：Eva 复核 Sam v4.3.0 后门控修复）
 - 基线：Sam v4.3.0/code85（中转站源码 f8c80d82dbb3、APK 1876cdb9fcd9、日志 3c08c62a0a54，父 51a9cac0439f），差异只在宣称的 8 文件、无分叉。
 - P1：Sam 加长重定位在带 map_list 的真实 dex 上产出 ART 拒载的 dex。Eva 真 dex 探针（Verify.<init> 插入 6 nop，4->10 units）报 PATCH_OK 且 DexTools.validate 通过，但 dexdump/ART DexFileVerifier 拒绝（ins_size 3584 > registers 898）：校验器按 map 计数平铺 data 区，尾部追加+计数+1 使其误读下一区域；计数不加、重复 map 类型条目两种变体同样被拒。合成测试 dex 无 map_list 故测不出。

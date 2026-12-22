@@ -28,6 +28,7 @@ public final class PluginConfig {
     public static final String TYPE_METHOD_LOG = "method_log";
     public static final String TYPE_TOAST = "toast";
     public static final String TYPE_METHOD_HOOK = "method_hook";
+    public static final String TYPE_UI_PROBE = "ui_probe";
     public static final String DEFAULT_TOAST_TEXT = "注入成功";
     public static final String DEFAULT_ID = "bridge_ok_probe";
     /** XSharedPreferences 通道（v3.1.3 主通道）：工坊以
@@ -40,6 +41,8 @@ public final class PluginConfig {
         public String id = "", target = "", type = TYPE_PROBE;
         public String name = "", cls = "", method = "", text = "";
         public String returnSpec = ""; public boolean logArgs = false;
+        /** 方法签名过滤（描述符如 (Ljava/lang/String;I)Z，空=全部重载） */
+        public String signature = "";
         public boolean enabled = true;
         /** 是否对该包生效：启用且（目标为空=所有作用域，或与包名相等） */
         public boolean appliesTo(String pkg) {
@@ -81,6 +84,7 @@ public final class PluginConfig {
             String ty = f.get(3).trim();
             p.type = TYPE_METHOD_LOG.equals(ty) ? TYPE_METHOD_LOG
                     : TYPE_METHOD_HOOK.equals(ty) ? TYPE_METHOD_HOOK
+                    : TYPE_UI_PROBE.equals(ty) ? TYPE_UI_PROBE
                     : TYPE_TOAST.equals(ty) ? TYPE_TOAST : TYPE_PROBE;
             if (f.size() > 4) p.name = f.get(4);
             if (f.size() > 5) p.cls = f.get(5).trim();
@@ -88,6 +92,7 @@ public final class PluginConfig {
             if (f.size() > 7) p.text = f.get(7);
             if (f.size() > 8) p.returnSpec = f.get(8); // 保真：string 值尾随空格不丢，kind 解析时再 trim
             if (f.size() > 9) p.logArgs = "1".equals(f.get(9).trim());
+            if (f.size() > 10) p.signature = f.get(10).trim();
             out.add(p);
         }
         return out;
@@ -105,7 +110,8 @@ public final class PluginConfig {
               .append(esc(p.method)).append('\t')
               .append(esc(p.text)).append('\t')
               .append(esc(p.returnSpec)).append('\t')
-              .append(p.logArgs ? "1" : "0").append('\n');
+              .append(p.logArgs ? "1" : "0").append('\t')
+              .append(esc(p.signature)).append('\n');
         }
         return sb.toString();
     }
@@ -230,7 +236,88 @@ public final class PluginConfig {
                 + "\t" + esc(p.cls) + "\t" + esc(p.method)
                 + "\t" + esc(text == null ? "" : text)
                 + "\t" + esc(p.returnSpec == null ? "" : p.returnSpec)
-                + "\t" + (p.logArgs ? "1" : "0");
+                + "\t" + (p.logArgs ? "1" : "0")
+                + "\t" + esc(p.signature == null ? "" : p.signature);
+    }
+
+    /** 类型描述符（基本类型/类/数组，void 仅返回值由调用方限）。 */
+    public static String typeDescriptor(Class<?> c) {
+        if (c == null) return "";
+        if (c.isArray()) return "[" + typeDescriptor(c.getComponentType());
+        if (c == boolean.class) return "Z";
+        if (c == byte.class) return "B";
+        if (c == char.class) return "C";
+        if (c == short.class) return "S";
+        if (c == int.class) return "I";
+        if (c == long.class) return "J";
+        if (c == float.class) return "F";
+        if (c == double.class) return "D";
+        if (c == void.class) return "V";
+        return "L" + c.getName().replace('.', '/') + ";";
+    }
+
+    /** 方法描述符签名 (参数)返回值，如 (Ljava/lang/String;I)Z。 */
+    public static String methodSignature(java.lang.reflect.Method m) {
+        if (m == null) return "";
+        StringBuilder sb = new StringBuilder("(");
+        for (Class<?> pt : m.getParameterTypes())
+            sb.append(typeDescriptor(pt));
+        return sb.append(')').append(typeDescriptor(m.getReturnType()))
+                .toString();
+    }
+
+    /** 签名规格校验：空=不过滤；否则须为 (参数描述符)返回描述符。 */
+    public static String signatureError(String sig) {
+        if (sig == null || sig.trim().isEmpty()) return null;
+        String s = sig.trim();
+        if (!s.startsWith("(")) return "signature 须形如 (Ljava/lang/String;I)Z";
+        int close = s.indexOf(')');
+        if (close < 0) return "signature 缺 )";
+        int[] pos = {1};
+        while (pos[0] < close) {
+            String e = descriptorAt(s, pos, false);
+            if (e != null) return "signature 参数: " + e;
+        }
+        if (pos[0] != close) return "signature 参数描述符不完整";
+        pos[0] = close + 1;
+        String e = descriptorAt(s, pos, true);
+        if (e != null) return "signature 返回值: " + e;
+        if (pos[0] != s.length()) return "signature 返回值后有多余字符";
+        return null;
+    }
+
+    private static String descriptorAt(String s, int[] pos,
+                                       boolean allowVoid) {
+        if (pos[0] >= s.length()) return "缺描述符";
+        char c = s.charAt(pos[0]);
+        if ("ZBCSIJFD".indexOf(c) >= 0) { pos[0]++; return null; }
+        if (c == 'V') {
+            if (!allowVoid) return "void 不能作参数";
+            pos[0]++; return null;
+        }
+        if (c == '[') {
+            pos[0]++;
+            return descriptorAt(s, pos, false);
+        }
+        if (c == 'L') {
+            int semi = s.indexOf(';', pos[0]);
+            if (semi <= pos[0] + 1) return "类描述符须形如 L包/类;";
+            String name = s.substring(pos[0] + 1, semi);
+            if (name.indexOf('.') >= 0 || name.indexOf('(') >= 0
+                    || name.indexOf(')') >= 0)
+                return "类描述符用 / 分隔包名: L" + name + ";";
+            pos[0] = semi + 1;
+            return null;
+        }
+        return "未知描述符字符 " + c;
+    }
+
+    /** 签名过滤：空规格全匹配；非法规格不匹配（不静默全 hook）。 */
+    public static boolean signatureMatches(String sig,
+                                           java.lang.reflect.Method m) {
+        if (sig == null || sig.trim().isEmpty()) return true;
+        if (signatureError(sig) != null) return false;
+        return sig.trim().equals(methodSignature(m));
     }
 
     /**
@@ -262,7 +349,10 @@ public final class PluginConfig {
         String v=i<0?"":t.substring(i+1);
         if ("void".equals(kind)) { if(rt!=Void.TYPE) throw new IllegalArgumentException("return type not void"); return null; }
         if ("null".equals(kind)) { if(rt.isPrimitive()) throw new IllegalArgumentException("primitive cannot null"); return null; }
-        if ("boolean".equals(kind)) { if(rt!=Boolean.TYPE&&rt!=Boolean.class) throw new IllegalArgumentException("return type not boolean"); return Boolean.valueOf("true".equalsIgnoreCase(v.trim())); }
+        if ("boolean".equals(kind)) { if(rt!=Boolean.TYPE&&rt!=Boolean.class) throw new IllegalArgumentException("return type not boolean"); String bv=v.trim();
+        if(!"true".equalsIgnoreCase(bv)&&!"false".equalsIgnoreCase(bv))
+            throw new IllegalArgumentException("boolean returnSpec only true/false: "+v);
+        return Boolean.valueOf("true".equalsIgnoreCase(bv)); }
         if ("int".equals(kind)||"integer".equals(kind)) { if(rt!=Integer.TYPE&&rt!=Integer.class) throw new IllegalArgumentException("return type not int"); return Integer.valueOf(v.trim()); }
         if ("long".equals(kind)) { if(rt!=Long.TYPE&&rt!=Long.class) throw new IllegalArgumentException("return type not long"); return Long.valueOf(v.trim()); }
         if ("float".equals(kind)) { if(rt!=Float.TYPE&&rt!=Float.class) throw new IllegalArgumentException("return type not float"); return Float.valueOf(v.trim()); }

@@ -1,5 +1,8 @@
 package com.lvmancang.apkaistudio;
 
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -15,10 +18,9 @@ import java.util.Set;
 /**
  * DEX 索引 / xref / 方法详情与 smali 风格反汇编子集。纯 Java、无 Android 依赖，Java 8 语法。
  *
- * <p>与 {@link DexTools} 的关系：DexTools 的内部 Dex 模型是 private 的，无法直接复用其
- * id 表解析；本类复用其包级/公开工具（{@code DexTools.info} 做 header/section 校验与计数、
- * {@code u16/u32/readUleb128/decodeMutf8} 做基础读写），id 表 / class_data / code_item
- * 在本类内独立解析。只读，不修改传入的 dex 字节。</p>
+ * <p>与 {@link DexTools} 的关系：DexTools 的内部 Dex 模型是 private 的且只吃
+ * byte[]，本类在本文件内独立解析 id 表 / class_data / code_item，header/section
+ * 校验与 DexTools.Dex.parse 同口径。只读，不修改 dex 内容。</p>
  *
  * <p>索引口径（定义与引用分开，跨 dex 按完整签名聚合）：</p>
  * <ul>
@@ -36,10 +38,18 @@ import java.util.Set;
  *
  * <p>畸形处理：dex header/section 畸形在构造时抛 IllegalArgumentException（带 dex 序号）；
  * 单个 id 条目、class_data 或 code_item 畸形则跳过并计数（见 Stats 的 skipped/malformed
- * 字段），不让一个坏条目拖垮整个索引。传入的 byte[] 被引用而非拷贝，调用方在索引存活期间
- * 不要修改它。</p>
+ * 字段），不让一个坏条目拖垮整个索引。</p>
+ *
+ * <p>大包索引（v4.4.0）：{@link #fromFiles} 走文件窗口源——RandomAccessFile
+ * + 多窗 LRU 分段读（常驻上限 {@link #FILE_WINDOW_BYTES}×
+ * {@link #FILE_WINDOW_COUNT}），不把整个 dex 读进堆；
+ * 索引常驻的只有 id/类/方法/引用表本身。byte[] 构造保留（小 dex/补丁
+ * 路径），传入数组被引用而非拷贝，调用方在索引存活期间不要修改它。
+ * 文件源在索引存活期间保持打开（methodDetail 仍要随机读 code_item），
+ * 不再使用时可 {@link #close()}；缓存淘汰不自动关，避免关掉仍在被
+ * 并发查询使用的索引，文件描述符随对象回收释放。</p>
  */
-public class DexIndex {
+public class DexIndex implements AutoCloseable {
 
     /** xref 指令扫描覆盖范围（桥接层应原样透传给用户/Agent，避免误以为全覆盖）。 */
     public static final String COVERAGE_NOTE =
@@ -117,6 +127,7 @@ public class DexIndex {
         /** 已定义方法，形如 "Lcom/foo/Bar;->onCreate(Landroid/os/Bundle;)V"。 */
         public List<String> definedMethods = new ArrayList<String>();
         public int occurrences;            // class_defs 中出现次数
+        public int definedCount;           // class_defs 定义次数（>1 重复定义）
     }
 
     public static class MethodEntry {
@@ -203,10 +214,22 @@ public class DexIndex {
         public int insnsSize;              // 16-bit 单元数
         /** try/catch 描述，如 "try @16..19 catch Ljava/lang/Exception; -> @33"。 */
         public List<String> handlers = new ArrayList<String>();
+        /** 结构化 try/catch（供 smali 导出 .catch/.catchall）；type=null 为 catch-all。 */
+        public List<TryCatch> tryCatches = new ArrayList<TryCatch>();
+        /** try/catch 是否完整解析（false 时导出须标 UNSUPPORTED，
+         *  防部分丢失往返静默丢 try）。 */
+        public boolean tryParseComplete = true;
         /** smali 风格反汇编行，形如 "0006: invoke-virtual {v0, v1}, Lcom/...;->work(I)I"。 */
         public List<String> disassembly = new ArrayList<String>();
         public List<String> warnings = new ArrayList<String>();
         public String disasmCoverage = DISASM_COVERAGE;
+    }
+
+    public static class TryCatch {
+        public int startAddr;
+        public int endAddr;      // exclusive
+        public String type;      // null = catch-all
+        public int handlerAddr;
     }
 
     public static class SearchHits {
@@ -229,42 +252,109 @@ public class DexIndex {
     private final Map<String, List<Ref>> fieldXrefs = new HashMap<String, List<Ref>>();
     private final Map<String, List<Ref>> stringXrefs = new HashMap<String, List<Ref>>();
 
+    /** 文件窗口源单窗大小（字节）。 */
+    public static final int FILE_WINDOW_BYTES = 65536;
+    /** 文件窗口源窗口数（LRU）：每 dex 常驻上限 = 两者乘积（1MB），
+     *  与 dex 大小无关。单窗时 id 表/字符串区/code 区随机读互相
+     *  逐出整窗重读，真实 dex 索引慢一个数量级，故多窗 LRU。 */
+    public static final int FILE_WINDOW_COUNT = 16;
+
     public DexIndex(byte[]... dexBytes) {
-        if (dexBytes == null || dexBytes.length == 0) {
-            throw new IllegalArgumentException("no dex bytes");
-        }
-        List<byte[]> list = new ArrayList<byte[]>();
-        Collections.addAll(list, dexBytes);
-        init(list);
+        this(byteSources(dexBytes), true);
     }
 
     public DexIndex(List<byte[]> dexBytes) {
+        this(byteSources(dexBytes), true);
+    }
+
+    // boolean 仅为与 List<byte[]> 构造区分擦除签名
+    private DexIndex(List<Source> sources, boolean fromSources) {
+        init(sources);
+    }
+
+    private static List<Source> byteSources(byte[]... dexBytes) {
+        if (dexBytes == null || dexBytes.length == 0) {
+            throw new IllegalArgumentException("no dex bytes");
+        }
+        List<Source> list = new ArrayList<Source>();
+        for (byte[] b : dexBytes) {
+            if (b == null) throw new IllegalArgumentException("no dex bytes");
+            list.add(new BytesSource(b));
+        }
+        return list;
+    }
+
+    private static List<Source> byteSources(List<byte[]> dexBytes) {
         if (dexBytes == null || dexBytes.isEmpty()) {
             throw new IllegalArgumentException("no dex bytes");
         }
-        init(dexBytes);
+        List<Source> list = new ArrayList<Source>();
+        for (byte[] b : dexBytes) {
+            if (b == null) throw new IllegalArgumentException("no dex bytes");
+            list.add(new BytesSource(b));
+        }
+        return list;
+    }
+
+    /**
+     * 从文件建索引（大包路径）：每 dex 一个文件窗口源分段读，
+     * 不整份进堆。文件在索引期间被原地改写时读到的内容可能新旧
+     * 混合，调用方须像 dexIndexFor 那样前后核对内容哈希。
+     * 打开失败抛 IOException；dex 畸形抛 IllegalArgumentException
+     * （带 dex 序号），且已打开的文件源会被关闭不泄漏。
+     */
+    public static DexIndex fromFiles(List<File> files) throws IOException {
+        if (files == null || files.isEmpty()) {
+            throw new IllegalArgumentException("no dex files");
+        }
+        List<Source> sources = new ArrayList<Source>();
+        try {
+            for (File f : files) sources.add(new FileSource(f));
+            return new DexIndex(sources, true);
+        } catch (IOException e) {
+            for (Source src : sources) src.close();
+            throw e;
+        } catch (RuntimeException e) {
+            for (Source src : sources) src.close();
+            throw e;
+        }
+    }
+
+    public static DexIndex fromFile(File file) throws IOException {
+        List<File> one = new ArrayList<File>();
+        one.add(file);
+        return fromFiles(one);
     }
 
     public static DexIndex of(byte[]... dexBytes) {
         return new DexIndex(dexBytes);
     }
 
-    private void init(List<byte[]> dexBytes) {
-        for (int i = 0; i < dexBytes.size(); i++) {
-            byte[] data = dexBytes.get(i);
-            DexTools.Info info;
+    /** 第 i 个 dex 的数据源种类："file-window"（分段读）或 "bytes"。 */
+    public String dexSourceKind(int dexIndex) {
+        return dexes.get(dexIndex).src.kind();
+    }
+
+    /** 关闭文件窗口源（byte[] 源无操作）。关闭后 methodDetail 等随机读不可用。 */
+    public void close() {
+        for (DexFile dex : dexes) dex.src.close();
+    }
+
+    private void init(List<Source> sources) {
+        for (int i = 0; i < sources.size(); i++) {
+            DexFile dex;
             try {
-                info = DexTools.info(data); // header/section 校验 + 计数（复用 DexTools）
+                dex = new DexFile(i, sources.get(i));
             } catch (IllegalArgumentException e) {
                 throw new IllegalArgumentException("dex" + i + ": " + e.getMessage());
             }
-            dexes.add(new DexFile(i, data, info));
-            stats.totalBytes += data.length;
-            stats.stringIds += info.stringCount;
-            stats.typeIds += info.typeCount;
-            stats.protoIds += info.protoCount;
-            stats.fieldIds += info.fieldCount;
-            stats.methodIds += info.methodCount;
+            dexes.add(dex);
+            stats.totalBytes += dex.length();
+            stats.stringIds += dex.stringCount;
+            stats.typeIds += dex.typeCount;
+            stats.protoIds += dex.protoCount;
+            stats.fieldIds += dex.fieldCount;
+            stats.methodIds += dex.methodCount;
         }
         stats.dexCount = dexes.size();
         for (DexFile dex : dexes) indexIds(dex);
@@ -273,10 +363,18 @@ public class DexIndex {
         finishStats();
     }
 
+    /** 大索引取消检查点：中断时抛 IllegalStateException，不缓存半成品。 */
+    private static void checkInterrupted(int i) {
+        if ((i & 0x1fff) == 0 && Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("dex index interrupted");
+        }
+    }
+
     // ------------------------------------------------------------------ 建索引
 
     private void indexIds(DexFile dex) {
         for (int i = 0; i < dex.stringCount; i++) {
+            checkInterrupted(i);
             try {
                 String s = dex.string(i);
                 Integer c = stringPoolCount.get(s);
@@ -338,10 +436,11 @@ public class DexIndex {
 
     private void indexClassDefs(DexFile dex) {
         for (int ci = 0; ci < dex.classCount; ci++) {
+            checkInterrupted(ci);
             int defOff = dex.classDefsOff + ci * 32;
             String desc;
             try {
-                desc = dex.typeDescriptor((int) DexTools.u32(dex.data, defOff));
+                desc = dex.typeDescriptor((int) dex.u32(defOff));
             } catch (IllegalArgumentException e) {
                 stats.skippedMalformedIds++;
                 continue;
@@ -353,6 +452,7 @@ public class DexIndex {
                 classes.put(desc, entry);
             }
             entry.occurrences++;
+            entry.definedCount++;
             boolean duplicateClass = entry.defined;
             if (duplicateClass) {
                 // 重复定义（跨 dex 或同 dex 多 class_def）：类级信息
@@ -365,16 +465,16 @@ public class DexIndex {
                 entry.defined = true;
                 entry.dexIndex = dex.index;
                 entry.classDefIndex = ci;
-                entry.accessFlags = (int) DexTools.u32(dex.data, defOff + 4);
+                entry.accessFlags = (int) dex.u32(defOff + 4);
                 entry.accessFlagsText = classAccessFlags(entry.accessFlags);
-                int superIdx = (int) DexTools.u32(dex.data, defOff + 8);
+                int superIdx = (int) dex.u32(defOff + 8);
                 entry.superclass = superIdx == -1 ? null : safeType(dex, superIdx);
-                int interfacesOff = (int) DexTools.u32(dex.data, defOff + 12);
+                int interfacesOff = (int) dex.u32(defOff + 12);
                 if (interfacesOff != 0) entry.interfaces = dex.typeList(interfacesOff);
-                int sourceIdx = (int) DexTools.u32(dex.data, defOff + 16);
+                int sourceIdx = (int) dex.u32(defOff + 16);
                 entry.sourceFile = sourceIdx == -1 ? null : safeString(dex, sourceIdx);
             }
-            int classDataOff = (int) DexTools.u32(dex.data, defOff + 24);
+            int classDataOff = (int) dex.u32(defOff + 24);
             if (classDataOff == 0) continue;
             ClassData cd;
             try {
@@ -447,13 +547,14 @@ public class DexIndex {
 
     private void scanCode(DexFile dex) {
         for (int ci = 0; ci < dex.classCount; ci++) {
+            checkInterrupted(ci);
             int defOff = dex.classDefsOff + ci * 32;
-            int classDataOff = (int) DexTools.u32(dex.data, defOff + 24);
+            int classDataOff = (int) dex.u32(defOff + 24);
             if (classDataOff == 0) continue;
             String fromClass;
             ClassData cd;
             try {
-                fromClass = dex.typeDescriptor((int) DexTools.u32(dex.data, defOff));
+                fromClass = dex.typeDescriptor((int) dex.u32(defOff));
                 cd = dex.readClassData(classDataOff);
             } catch (IllegalArgumentException e) {
                 continue; // 已在建索引阶段计数
@@ -473,14 +574,14 @@ public class DexIndex {
     }
 
     private void scanMethod(DexFile dex, String fromClass, String fromMethod, int codeOff) {
-        byte[] d = dex.data;
-        if (codeOff < 0 || codeOff + 16 > d.length) {
+        DexFile d = dex;
+        if (codeOff < 0 || codeOff + 16 > d.length()) {
             stats.skippedMalformedMethods++;
             return;
         }
-        long insnsSizeL = DexTools.u32(d, codeOff + 12);
+        long insnsSizeL = d.u32(codeOff + 12);
         long insnsOffL = (long) codeOff + 16;
-        if (insnsOffL + insnsSizeL * 2 > d.length) {
+        if (insnsOffL + insnsSizeL * 2 > d.length()) {
             stats.skippedMalformedMethods++;
             return;
         }
@@ -489,9 +590,9 @@ public class DexIndex {
         stats.scannedMethods++;
         int pc = 0;
         while (pc < insnsSize) {
-            int unit = DexTools.u16(d, insnsOff + pc * 2);
+            int unit = d.u16(insnsOff + pc * 2);
             if (unit == 0x0100 || unit == 0x0200 || unit == 0x0300) {
-                int width = payloadWidth(d, insnsOff, insnsSize, pc, unit);
+                int width = payloadWidth(dex, insnsOff, insnsSize, pc, unit);
                 if (width <= 0 || pc + width > insnsSize) {
                     stats.skippedMalformedMethods++;
                     return;
@@ -513,20 +614,20 @@ public class DexIndex {
 
     private void extractRef(DexFile dex, String fromClass, String fromMethod,
                             int insnsOff, int pc, int op) {
-        byte[] d = dex.data;
+        DexFile d = dex;
         try {
             if (op == 0x1a) {                       // const-string
-                addRef(stringXrefs, dex.string(u16At(d, insnsOff, pc + 1)),
+                addRef(stringXrefs, dex.string(u16At(dex, insnsOff, pc + 1)),
                         dex, fromClass, fromMethod, pc, op, "string", null, null);
             } else if (op == 0x1b) {                // const-string/jumbo
-                int idx = u16At(d, insnsOff, pc + 1) | (u16At(d, insnsOff, pc + 2) << 16);
+                int idx = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
                 addRef(stringXrefs, dex.string(idx),
                         dex, fromClass, fromMethod, pc, op, "string", null, null);
             } else if (op == 0x1c || op == 0x1f || op == 0x22
                     || op == 0x20 || op == 0x23 || op == 0x24 || op == 0x25) {
                 // const-class/check-cast/new-instance(21c) instance-of/new-array(22c)
                 // filled-new-array(35c)/range(3rc)：引用单元都在 pc+1
-                String type = dex.typeDescriptor(u16At(d, insnsOff, pc + 1));
+                String type = dex.typeDescriptor(u16At(dex, insnsOff, pc + 1));
                 addRef(classXrefs, type, dex, fromClass, fromMethod, pc, op, "class", type, null);
                 String elem = arrayElementClass(type);
                 if (elem != null && !elem.equals(type)) {
@@ -534,7 +635,7 @@ public class DexIndex {
                             "class", elem, type);
                 }
             } else if (op >= 0x52 && op <= 0x6d) {  // iget/iput/sget/sput 全族
-                int fieldIdx = u16At(d, insnsOff, pc + 1);
+                int fieldIdx = u16At(dex, insnsOff, pc + 1);
                 String full = dex.fieldFull(fieldIdx);
                 addRef(fieldXrefs, full, dex, fromClass, fromMethod, pc, op, "field", full, null);
                 String owner = dex.fieldOwner(fieldIdx);
@@ -542,7 +643,7 @@ public class DexIndex {
                         "class", owner, full);
             } else if ((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78)
                     || op == 0xfa || op == 0xfb) {  // invoke 全族 + polymorphic
-                int methodIdx = u16At(d, insnsOff, pc + 1);
+                int methodIdx = u16At(dex, insnsOff, pc + 1);
                 String full = dex.methodFull(methodIdx);
                 addRef(methodXrefs, full, dex, fromClass, fromMethod, pc, op,
                         "method", full, null);
@@ -613,6 +714,11 @@ public class DexIndex {
         return new ArrayList<FieldEntry>(fields.values());
     }
 
+    /** 跨 dex 去重后的字符串池（统一搜索用）。 */
+    public List<String> strings() {
+        return new ArrayList<String>(stringPoolCount.keySet());
+    }
+
     /** 按描述符/点分名/斜杠名/简单名查类；不存在返回 null，简单名歧义抛异常。 */
     public ClassEntry classEntry(String className) {
         return classes.get(resolveClassDescriptor(className));
@@ -626,7 +732,7 @@ public class DexIndex {
           .append(" totalBytes=").append(stats.totalBytes).append('\n');
         for (DexFile dex : dexes) {
             sb.append("dex").append(dex.index).append(": version=").append(dex.version)
-              .append(" bytes=").append(dex.data.length)
+              .append(" bytes=").append(dex.length())
               .append(" strings=").append(dex.stringCount)
               .append(" types=").append(dex.typeCount)
               .append(" protos=").append(dex.protoCount)
@@ -674,7 +780,7 @@ public class DexIndex {
             if (i > 0) sb.append(',');
             sb.append("{\"index\":").append(dex.index)
               .append(",\"version\":").append(jsonStr(dex.version))
-              .append(",\"bytes\":").append(dex.data.length)
+              .append(",\"bytes\":").append(dex.length())
               .append(",\"strings\":").append(dex.stringCount)
               .append(",\"types\":").append(dex.typeCount)
               .append(",\"protos\":").append(dex.protoCount)
@@ -1148,25 +1254,29 @@ public class DexIndex {
             return d;
         }
         DexFile dex = dexes.get(entry.dexIndex);
-        byte[] data = dex.data;
+        DexFile data = dex;
         int codeOff = entry.codeOff;
-        if (codeOff < 0 || codeOff + 16 > data.length) {
+        if (codeOff < 0 || codeOff + 16 > data.length()) {
             d.warnings.add("code_item offset out of bounds: " + codeOff);
             return d;
         }
-        d.registersSize = DexTools.u16(data, codeOff);
-        d.insSize = DexTools.u16(data, codeOff + 2);
-        d.outsSize = DexTools.u16(data, codeOff + 4);
-        d.triesSize = DexTools.u16(data, codeOff + 6);
-        d.debugInfoOff = (int) DexTools.u32(data, codeOff + 8);
-        long insnsSizeL = DexTools.u32(data, codeOff + 12);
-        if ((long) codeOff + 16 + insnsSizeL * 2 > data.length) {
+        d.registersSize = data.u16(codeOff);
+        d.insSize = data.u16(codeOff + 2);
+        d.outsSize = data.u16(codeOff + 4);
+        d.triesSize = data.u16(codeOff + 6);
+        d.debugInfoOff = (int) data.u32(codeOff + 8);
+        long insnsSizeL = data.u32(codeOff + 12);
+        if ((long) codeOff + 16 + insnsSizeL * 2 > data.length()) {
             d.warnings.add("insns out of bounds: insnsSize=" + insnsSizeL);
             return d;
         }
         d.hasCode = true;
         d.insnsSize = (int) insnsSizeL;
-        d.handlers = parseHandlers(dex, codeOff, d.insnsSize, d.triesSize, d.warnings);
+        int warnBefore = d.warnings.size();
+        d.handlers = parseHandlers(dex, codeOff, d.insnsSize, d.triesSize, d.warnings, d.tryCatches);
+        d.tryParseComplete = d.triesSize == 0
+                || (d.warnings.size() == warnBefore
+                    && !d.tryCatches.isEmpty());
         d.disassembly = disassemble(dex, codeOff + 16, d.insnsSize);
         return d;
     }
@@ -1231,49 +1341,82 @@ public class DexIndex {
 
     /** 解析 try_item + encoded_catch_handler_list；畸形时记 warning 并尽力返回已解析部分。 */
     private List<String> parseHandlers(DexFile dex, int codeOff, int insnsSize,
-                                       int triesSize, List<String> warnings) {
+                                       int triesSize, List<String> warnings,
+                                       List<TryCatch> structured) {
         List<String> out = new ArrayList<String>();
         if (triesSize == 0) return out;
-        byte[] data = dex.data;
+        DexFile data = dex;
         int triesOff = codeOff + 16 + insnsSize * 2 + (insnsSize % 2 != 0 ? 2 : 0);
         int handlersOff = triesOff + triesSize * 8;
-        if (handlersOff > data.length) {
+        if (handlersOff > data.length()) {
             warnings.add("tries out of bounds: triesOff=" + triesOff + " tries=" + triesSize);
             return out;
         }
         // 先解 handler list，建 handler_off -> 描述 映射
         Map<Integer, String> handlerByOff = new HashMap<Integer, String>();
+        Map<Integer, List<TryCatch>> pairsByOff = new HashMap<Integer, List<TryCatch>>();
         try {
             int[] cur = {handlersOff};
-            int listSize = DexTools.readUleb128(data, cur);
+            int listSize = data.src.readUleb128(cur);
             for (int i = 0; i < listSize; i++) {
                 int handlerOff = cur[0] - handlersOff;
-                int size = readSleb128(data, cur);
+                int size = readSleb128(data.src, cur);
                 StringBuilder hb = new StringBuilder();
+                List<TryCatch> pairList = new ArrayList<TryCatch>();
+                if (size == Integer.MIN_VALUE)
+                    throw new IllegalArgumentException(
+                            "catch handler size is Integer.MIN_VALUE");
                 int pairs = Math.abs(size);
                 for (int p = 0; p < pairs; p++) {
-                    int typeIdx = DexTools.readUleb128(data, cur);
-                    int addr = DexTools.readUleb128(data, cur);
+                    int typeIdx = data.src.readUleb128(cur);
+                    int addr = data.src.readUleb128(cur);
                     if (hb.length() > 0) hb.append("; ");
                     hb.append("catch ").append(safeType(dex, typeIdx))
                       .append(" -> @").append(addr);
+                    TryCatch tc = new TryCatch();
+                    tc.type = safeType(dex, typeIdx);
+                    tc.handlerAddr = addr;
+                    pairList.add(tc);
                 }
                 if (size <= 0) {
-                    int addr = DexTools.readUleb128(data, cur);
+                    int addr = data.src.readUleb128(cur);
                     if (hb.length() > 0) hb.append("; ");
                     hb.append("catch-all -> @").append(addr);
+                    TryCatch tc = new TryCatch();
+                    tc.type = null;
+                    tc.handlerAddr = addr;
+                    pairList.add(tc);
                 }
                 handlerByOff.put(handlerOff, hb.toString());
+                pairsByOff.put(handlerOff, pairList);
             }
         } catch (IllegalArgumentException e) {
             warnings.add("catch handler list malformed: " + e.getMessage());
         }
         for (int i = 0; i < triesSize; i++) {
             int at = triesOff + i * 8;
-            long start = DexTools.u32(data, at);
-            int count = DexTools.u16(data, at + 4);
-            int handlerOff = DexTools.u16(data, at + 6);
+            long start = data.u32(at);
+            int count = data.u16(at + 4);
+            int handlerOff = data.u16(at + 6);
             String handler = handlerByOff.get(handlerOff);
+            List<TryCatch> pairList = pairsByOff.get(handlerOff);
+            if (pairList == null)
+                warnings.add("try handler_off unresolved: " + handlerOff
+                        + " at try " + i);
+            if (start >= insnsSize || start + count > insnsSize
+                    || count <= 0)
+                warnings.add("try range invalid: " + start + ".."
+                        + (start + count) + " insns=" + insnsSize);
+            if (pairList != null) {
+                for (TryCatch src : pairList) {
+                    TryCatch tc = new TryCatch();
+                    tc.startAddr = (int) start;
+                    tc.endAddr = (int) (start + count);
+                    tc.type = src.type;
+                    tc.handlerAddr = src.handlerAddr;
+                    structured.add(tc);
+                }
+            }
             out.add("try @" + start + ".." + (start + count)
                     + " " + (handler == null
                             ? "handlerOff=" + handlerOff + " <unresolved>"
@@ -1282,12 +1425,12 @@ public class DexIndex {
         return out;
     }
 
-    private static int readSleb128(byte[] data, int[] cur) {
+    private static int readSleb128(Source data, int[] cur) {
         int result = 0;
         int shift = 0;
         for (int n = 0; n < 5; n++) {
-            if (cur[0] >= data.length) throw new IllegalArgumentException("sleb128 out of bounds");
-            int b = data[cur[0]++] & 0xff;
+            if (cur[0] >= data.length()) throw new IllegalArgumentException("sleb128 out of bounds");
+            int b = data.u8(cur[0]++);
             result |= (b & 0x7f) << shift;
             shift += 7;
             if ((b & 0x80) == 0) {
@@ -1302,19 +1445,19 @@ public class DexIndex {
 
     private List<String> disassemble(DexFile dex, int insnsOff, int insnsSize) {
         List<String> out = new ArrayList<String>();
-        byte[] d = dex.data;
+        DexFile d = dex;
         int pc = 0;
         while (pc < insnsSize) {
-            int unit = DexTools.u16(d, insnsOff + pc * 2);
+            int unit = d.u16(insnsOff + pc * 2);
             String prefix = String.format(Locale.ROOT, "%04x: ", pc);
             if (unit == 0x0100 || unit == 0x0200 || unit == 0x0300) {
-                int width = payloadWidth(d, insnsOff, insnsSize, pc, unit);
+                int width = payloadWidth(dex, insnsOff, insnsSize, pc, unit);
                 if (width <= 0 || pc + width > insnsSize) {
                     out.add(prefix + "payload 0x" + Integer.toHexString(unit)
                             + " <truncated/malformed payload>");
                     break;
                 }
-                out.add(prefix + payloadText(d, insnsOff, pc, unit)
+                out.add(prefix + payloadText(dex, insnsOff, pc, unit)
                         + " ; payload data not expanded (" + width + " units)");
                 pc += width;
                 continue;
@@ -1332,22 +1475,22 @@ public class DexIndex {
         return out;
     }
 
-    private String payloadText(byte[] d, int insnsOff, int pc, int ident) {
+    private String payloadText(DexFile dex, int insnsOff, int pc, int ident) {
         if (ident == 0x0100) {
-            int size = u16At(d, insnsOff, pc + 1);
-            int firstKey = u16At(d, insnsOff, pc + 2) | (u16At(d, insnsOff, pc + 3) << 16);
+            int size = u16At(dex, insnsOff, pc + 1);
+            int firstKey = u16At(dex, insnsOff, pc + 2) | (u16At(dex, insnsOff, pc + 3) << 16);
             return "packed-switch-payload size=" + size + " first_key=" + firstKey;
         }
         if (ident == 0x0200) {
-            return "sparse-switch-payload size=" + u16At(d, insnsOff, pc + 1);
+            return "sparse-switch-payload size=" + u16At(dex, insnsOff, pc + 1);
         }
-        int elemWidth = u16At(d, insnsOff, pc + 1);
-        long size = DexTools.u32(d, insnsOff + (pc + 2) * 2);
+        int elemWidth = u16At(dex, insnsOff, pc + 1);
+        long size = dex.u32(insnsOff + (pc + 2) * 2);
         return "fill-array-data-payload element_width=" + elemWidth + " size=" + size;
     }
 
     private String disasmOne(DexFile dex, int insnsOff, int pc, int op, int unit) {
-        byte[] d = dex.data;
+        DexFile d = dex;
         String name = OPCODE_NAME[op];
         if (name == null) {
             return "unknown-opcode 0x" + Integer.toHexString(op)
@@ -1371,116 +1514,116 @@ public class DexIndex {
         } else if (is11x(op)) {                                             // 11x
             sb.append(" v").append(hi);
         } else if (op == 0x02 || op == 0x05 || op == 0x08) {                // 22x
-            sb.append(" v").append(hi).append(", v").append(u16At(d, insnsOff, pc + 1));
+            sb.append(" v").append(hi).append(", v").append(u16At(dex, insnsOff, pc + 1));
         } else if (op == 0x03 || op == 0x06 || op == 0x09) {                // 32x
-            sb.append(" v").append(u16At(d, insnsOff, pc + 1))
-              .append(", v").append(u16At(d, insnsOff, pc + 2));
+            sb.append(" v").append(u16At(dex, insnsOff, pc + 1))
+              .append(", v").append(u16At(dex, insnsOff, pc + 2));
         } else if (op == 0x13 || op == 0x16) {                              // 21s
             sb.append(" v").append(hi).append(", #")
-              .append((short) u16At(d, insnsOff, pc + 1));
+              .append((short) u16At(dex, insnsOff, pc + 1));
         } else if (op == 0x14 || op == 0x17) {                              // 31i
-            int v = u16At(d, insnsOff, pc + 1) | (u16At(d, insnsOff, pc + 2) << 16);
+            int v = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
             sb.append(" v").append(hi).append(", #").append(v);
         } else if (op == 0x15) {                                            // 21h const/high16
-            int v = u16At(d, insnsOff, pc + 1) << 16;
+            int v = u16At(dex, insnsOff, pc + 1) << 16;
             sb.append(" v").append(hi).append(", #").append(v)
               .append(" ; 0x").append(Integer.toHexString(v));
         } else if (op == 0x19) {                                            // 21h const-wide/high16
-            long v = (long) u16At(d, insnsOff, pc + 1) << 48;
+            long v = (long) u16At(dex, insnsOff, pc + 1) << 48;
             sb.append(" v").append(hi).append(", #").append(v)
               .append(" ; 0x").append(Long.toHexString(v));
         } else if (op == 0x18) {                                            // 51l const-wide
             long v = 0;
             for (int i = 3; i >= 0; i--) {
-                v = (v << 16) | u16At(d, insnsOff, pc + 1 + i);
+                v = (v << 16) | u16At(dex, insnsOff, pc + 1 + i);
             }
             sb.append(" v").append(hi).append(", #").append(v)
               .append(" ; 0x").append(Long.toHexString(v));
         } else if (op == 0x1a) {                                            // 21c string
             sb.append(" v").append(hi).append(", ")
-              .append(stringRefText(dex, u16At(d, insnsOff, pc + 1)));
+              .append(stringRefText(dex, u16At(dex, insnsOff, pc + 1)));
         } else if (op == 0x1b) {                                            // 31c string/jumbo
-            int idx = u16At(d, insnsOff, pc + 1) | (u16At(d, insnsOff, pc + 2) << 16);
+            int idx = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
             sb.append(" v").append(hi).append(", ").append(stringRefText(dex, idx));
         } else if (op == 0x1c || op == 0x1f || op == 0x22) {                // 21c type
             sb.append(" v").append(hi).append(", ")
-              .append(typeRefText(dex, u16At(d, insnsOff, pc + 1)));
+              .append(typeRefText(dex, u16At(dex, insnsOff, pc + 1)));
         } else if (op == 0x20 || op == 0x23) {                              // 22c type
             sb.append(" v").append(a).append(", v").append(b).append(", ")
-              .append(typeRefText(dex, u16At(d, insnsOff, pc + 1)));
+              .append(typeRefText(dex, u16At(dex, insnsOff, pc + 1)));
         } else if (op >= 0x52 && op <= 0x5f) {                              // 22c field
             sb.append(" v").append(a).append(", v").append(b).append(", ")
-              .append(fieldRefText(dex, u16At(d, insnsOff, pc + 1)));
+              .append(fieldRefText(dex, u16At(dex, insnsOff, pc + 1)));
         } else if (op >= 0x60 && op <= 0x6d) {                              // 21c field
             sb.append(" v").append(hi).append(", ")
-              .append(fieldRefText(dex, u16At(d, insnsOff, pc + 1)));
+              .append(fieldRefText(dex, u16At(dex, insnsOff, pc + 1)));
         } else if (op == 0x24 || (op >= 0x6e && op <= 0x72) || op == 0xfa
                 || op == 0xfc) {                                           // 35c / 45cc
-            sb.append(' ').append(regList35c(d, insnsOff, pc, unit)).append(", ");
-            int ref = u16At(d, insnsOff, pc + 1);
+            sb.append(' ').append(regList35c(dex, insnsOff, pc, unit)).append(", ");
+            int ref = u16At(dex, insnsOff, pc + 1);
             if (op == 0x24) sb.append(typeRefText(dex, ref));
             else if (op == 0xfc) sb.append("call_site@").append(ref).append(" <未解析>");
             else sb.append(methodRefText(dex, ref));
             if (op == 0xfa) {
-                sb.append(", proto@").append(u16At(d, insnsOff, pc + 3))
+                sb.append(", proto@").append(u16At(dex, insnsOff, pc + 3))
                   .append(" <未解析>");
             }
-            if (((unit >>> 8) & 0x0f) > 5) {
-                // 35c 寄存器数 nibble >5 是畸形编码：标未解析，
+            if (((unit >>> 12) & 0x0f) > 5) {
+                // 35c 寄存器数 nibble（高 nibble）>5 是畸形编码：标未解析，
                 // 不能截断成 5 个寄存器导出成看似合法的指令
                 sb.append(" <未解析: register count ")
-                  .append((unit >>> 8) & 0x0f).append(" > 5>");
+                  .append((unit >>> 12) & 0x0f).append(" > 5>");
             }
         } else if (op == 0x25 || (op >= 0x74 && op <= 0x78) || op == 0xfb
                 || op == 0xfd) {                                           // 3rc / 4rcc
             int count = hi;
-            int first = u16At(d, insnsOff, pc + 2);
+            int first = u16At(dex, insnsOff, pc + 2);
             if (count == 0) {
                 sb.append(" {}, ");
             } else {
                 sb.append(" {v").append(first).append(" .. v")
                   .append(first + count - 1).append("}, ");
             }
-            int ref = u16At(d, insnsOff, pc + 1);
+            int ref = u16At(dex, insnsOff, pc + 1);
             if (op == 0x25) sb.append(typeRefText(dex, ref));
             else if (op == 0xfd) sb.append("call_site@").append(ref).append(" <未解析>");
             else sb.append(methodRefText(dex, ref));
             if (op == 0xfb) {
-                sb.append(", proto@").append(u16At(d, insnsOff, pc + 3))
+                sb.append(", proto@").append(u16At(dex, insnsOff, pc + 3))
                   .append(" <未解析>");
             }
         } else if (op == 0x26 || op == 0x2b || op == 0x2c) {                // 31t payload 偏移
-            int off = u16At(d, insnsOff, pc + 1) | (u16At(d, insnsOff, pc + 2) << 16);
+            int off = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
             sb.append(" v").append(hi).append(", ").append(branchText(pc, off))
               .append(" ; payload");
         } else if (op == 0x29) {                                            // 20t goto/16
-            sb.append(' ').append(branchText(pc, (short) u16At(d, insnsOff, pc + 1)));
+            sb.append(' ').append(branchText(pc, (short) u16At(dex, insnsOff, pc + 1)));
         } else if (op == 0x2a) {                                            // 30t goto/32
-            int off = u16At(d, insnsOff, pc + 1) | (u16At(d, insnsOff, pc + 2) << 16);
+            int off = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
             sb.append(' ').append(branchText(pc, off));
         } else if (op >= 0x32 && op <= 0x37) {                              // 22t if-*
             sb.append(" v").append(a).append(", v").append(b).append(", ")
-              .append(branchText(pc, (short) u16At(d, insnsOff, pc + 1)));
+              .append(branchText(pc, (short) u16At(dex, insnsOff, pc + 1)));
         } else if (op >= 0x38 && op <= 0x3d) {                              // 21t if-*z
             sb.append(" v").append(hi).append(", ")
-              .append(branchText(pc, (short) u16At(d, insnsOff, pc + 1)));
+              .append(branchText(pc, (short) u16At(dex, insnsOff, pc + 1)));
         } else if (is23x(op)) {                                             // 23x
-            int u2 = u16At(d, insnsOff, pc + 1);
+            int u2 = u16At(dex, insnsOff, pc + 1);
             sb.append(" v").append(hi).append(", v").append(u2 & 0xff)
               .append(", v").append((u2 >>> 8) & 0xff);
         } else if (op >= 0xd0 && op <= 0xd7) {                              // 22s lit16
             sb.append(" v").append(a).append(", v").append(b).append(", #")
-              .append((short) u16At(d, insnsOff, pc + 1));
+              .append((short) u16At(dex, insnsOff, pc + 1));
         } else if (op >= 0xd8 && op <= 0xe2) {                              // 22b lit8
-            int u2 = u16At(d, insnsOff, pc + 1);
+            int u2 = u16At(dex, insnsOff, pc + 1);
             sb.append(" v").append(hi).append(", v").append(u2 & 0xff)
               .append(", #").append((byte) ((u2 >>> 8) & 0xff));
         } else if (op == 0xfe) {                                            // 21c method-handle
             sb.append(" v").append(hi).append(", method_handle@")
-              .append(u16At(d, insnsOff, pc + 1)).append(" <未解析>");
+              .append(u16At(dex, insnsOff, pc + 1)).append(" <未解析>");
         } else if (op == 0xff) {                                            // 21c method-type
             sb.append(" v").append(hi).append(", method_type@")
-              .append(u16At(d, insnsOff, pc + 1)).append(" <未解析>");
+              .append(u16At(dex, insnsOff, pc + 1)).append(" <未解析>");
         } else {
             sb.append(" ; 未覆盖格式，原始单元 0x").append(Integer.toHexString(unit));
         }
@@ -1507,10 +1650,14 @@ public class DexIndex {
         return (offset >= 0 ? "+" : "") + offset + " ; -> @" + (pc + offset);
     }
 
-    private String regList35c(byte[] d, int insnsOff, int pc, int unit) {
-        int count = (unit >>> 8) & 0x0f;
-        int g = (unit >>> 12) & 0x0f;
-        int cdef = u16At(d, insnsOff, pc + 2);
+    private String regList35c(DexFile dex, int insnsOff, int pc, int unit) {
+        // 35c/45cc 编码 A|G|op：第二字节高 nibble 是寄存器数 A，
+        // 低 nibble 是第 5 个寄存器 G。读反会把真实 dex 的
+        // invoke-direct {p0}（unit 0x1070）导出成 {}（v4.4.0 修复，
+        // 合成测试曾用同一错误口径构造故未测出）。
+        int count = (unit >>> 12) & 0x0f;
+        int g = (unit >>> 8) & 0x0f;
+        int cdef = u16At(dex, insnsOff, pc + 2);
         int[] regs = {cdef & 0x0f, (cdef >>> 4) & 0x0f,
                 (cdef >>> 8) & 0x0f, (cdef >>> 12) & 0x0f, g};
         StringBuilder sb = new StringBuilder("{");
@@ -1646,21 +1793,21 @@ public class DexIndex {
         }
     }
 
-    private static int u16At(byte[] d, int insnsOff, int pc) {
-        return DexTools.u16(d, insnsOff + pc * 2);
+    private static int u16At(DexFile dex, int insnsOff, int pc) {
+        return dex.u16(insnsOff + pc * 2);
     }
 
-    private static int payloadWidth(byte[] d, int insnsOff, int insnsSize, int pc, int ident) {
+    private static int payloadWidth(DexFile dex, int insnsOff, int insnsSize, int pc, int ident) {
         if (ident == 0x0100) {          // packed-switch: ident, size, first_key(2), targets
             if (pc + 2 > insnsSize) return -1;
-            return 4 + u16At(d, insnsOff, pc + 1) * 2;
+            return 4 + u16At(dex, insnsOff, pc + 1) * 2;
         } else if (ident == 0x0200) {   // sparse-switch: ident, size, keys, targets
             if (pc + 2 > insnsSize) return -1;
-            return 2 + u16At(d, insnsOff, pc + 1) * 4;
+            return 2 + u16At(dex, insnsOff, pc + 1) * 4;
         } else {                        // fill-array-data: ident, elem_width, size(2), data
             if (pc + 4 > insnsSize) return -1;
-            int elemWidth = u16At(d, insnsOff, pc + 1);
-            long size = DexTools.u32(d, insnsOff + (pc + 2) * 2);
+            int elemWidth = u16At(dex, insnsOff, pc + 1);
+            long size = dex.u32(insnsOff + (pc + 2) * 2);
             long width = 4 + (size * elemWidth + 1) / 2;
             return width > Integer.MAX_VALUE ? -1 : (int) width;
         }
@@ -1875,12 +2022,224 @@ public class DexIndex {
     }
 
     /**
-     * 单个 dex 的 id 表视图。header/section 已由 DexTools.info 校验，这里只读偏移与计数；
-     * 字符串解码复用 DexTools.decodeMutf8/readUleb128，带小缓存（超限整表清空，同 DexTools 口径）。
+     * dex 字节源：byte[]（小 dex/补丁路径）或文件窗口（大包分段读）。
+     * 随机读 u8/u16/u32 + uleb128/MUTF-8 解码（与 DexTools 同口径、
+     * 同错误文案）；越界抛 IllegalArgumentException，文件 IO 失败抛
+     * IllegalStateException（不冒充畸形被索引跳过计数吞掉）。
+     */
+    private abstract static class Source {
+        abstract long length();
+        abstract int u8(long off);
+        abstract String kind();
+        void close() {}
+
+        int u16(long off) {
+            if (off < 0 || off + 2 > length())
+                throw new IllegalArgumentException("u16 out of bounds at " + off);
+            return u8(off) | (u8(off + 1) << 8);
+        }
+
+        long u32(long off) {
+            if (off < 0 || off + 4 > length())
+                throw new IllegalArgumentException("u32 out of bounds at " + off);
+            return (long) u8(off) | ((long) u8(off + 1) << 8)
+                    | ((long) u8(off + 2) << 16) | ((long) u8(off + 3) << 24);
+        }
+
+        int readUleb128(int[] cur) {
+            long result = 0;
+            int shift = 0;
+            for (int n = 0; n < 5; n++) {
+                if (cur[0] >= length())
+                    throw new IllegalArgumentException("uleb128 out of bounds");
+                int b = u8(cur[0]++);
+                result |= (long) (b & 0x7f) << shift;
+                if ((b & 0x80) == 0) {
+                    if (result > Integer.MAX_VALUE)
+                        throw new IllegalArgumentException("uleb128 too large");
+                    return (int) result;
+                }
+                shift += 7;
+            }
+            throw new IllegalArgumentException("uleb128 too long");
+        }
+
+        /** MUTF-8 解码（与 DexTools.decodeMutf8 同口径）。 */
+        String decodeMutf8(int off) {
+            StringBuilder sb = new StringBuilder();
+            int i = off;
+            while (true) {
+                if (i >= length())
+                    throw new IllegalArgumentException(
+                            "mutf8 string not terminated at " + off);
+                int c = u8(i);
+                if (c == 0) break;
+                if (c < 0x80) {
+                    sb.append((char) c);
+                    i++;
+                } else if ((c & 0xe0) == 0xc0) {
+                    if (i + 1 >= length())
+                        throw new IllegalArgumentException("bad mutf8 sequence at " + i);
+                    int c2 = u8(i + 1);
+                    if ((c2 & 0xc0) != 0x80)
+                        throw new IllegalArgumentException(
+                                "bad mutf8 continuation at " + i);
+                    int v = ((c & 0x1f) << 6) | (c2 & 0x3f);
+                    if (v != 0 && v < 0x80)
+                        throw new IllegalArgumentException("overlong mutf8 at " + i);
+                    sb.append((char) v);
+                    i += 2;
+                } else if ((c & 0xf0) == 0xe0) {
+                    if (i + 2 >= length())
+                        throw new IllegalArgumentException("bad mutf8 sequence at " + i);
+                    int c2 = u8(i + 1);
+                    int c3 = u8(i + 2);
+                    if ((c2 & 0xc0) != 0x80 || (c3 & 0xc0) != 0x80)
+                        throw new IllegalArgumentException(
+                                "bad mutf8 continuation at " + i);
+                    int v = ((c & 0x0f) << 12) | ((c2 & 0x3f) << 6) | (c3 & 0x3f);
+                    if (v < 0x800)
+                        throw new IllegalArgumentException("overlong mutf8 at " + i);
+                    sb.append((char) v);
+                    i += 3;
+                } else if ((c & 0xf8) == 0xf0) {
+                    throw new IllegalArgumentException(
+                            "four-byte utf8 not allowed in mutf8 at " + i);
+                } else {
+                    throw new IllegalArgumentException("bad mutf8 lead byte 0x"
+                            + Integer.toHexString(c) + " at " + i);
+                }
+            }
+            return sb.toString();
+        }
+    }
+
+    private static class BytesSource extends Source {
+        private final byte[] data;
+        BytesSource(byte[] data) { this.data = data; }
+        long length() { return data.length; }
+        int u8(long off) {
+            if (off < 0 || off >= data.length)
+                throw new IllegalArgumentException("u8 out of bounds at " + off);
+            return data[(int) off] & 0xff;
+        }
+        String kind() { return "bytes"; }
+    }
+
+    /**
+     * 文件窗口源：RandomAccessFile + LRU 多窗缓存分段读，常驻上限
+     * FILE_WINDOW_BYTES×FILE_WINDOW_COUNT，与 dex 大小无关。
+     * length 为打开时快照：文件被截断后读失败明示抛
+     * IllegalStateException，不静默读出半新半旧还报索引成功
+     * （调用方另有内容哈希前后核对）。
+     */
+    private static class FileSource extends Source {
+        private final RandomAccessFile raf;
+        private final long length;
+        private final byte[][] windows = new byte[FILE_WINDOW_COUNT][];
+        private final long[] starts = new long[FILE_WINDOW_COUNT];
+        private final int[] lens = new int[FILE_WINDOW_COUNT];
+        private final long[] usedAt = new long[FILE_WINDOW_COUNT];
+        private long tick = 0;
+        private boolean closed = false;
+
+        FileSource(File file) throws IOException {
+            if (file == null) throw new IOException("dex file is null");
+            raf = new RandomAccessFile(file, "r");
+            try {
+                length = raf.length();
+            } catch (IOException e) {
+                try { raf.close(); } catch (IOException ignored) {}
+                throw e;
+            }
+            if (length > Integer.MAX_VALUE) {
+                try { raf.close(); } catch (IOException ignored) {}
+                throw new IOException("dex file too large: " + length
+                        + " bytes (offset space is 32-bit)");
+            }
+            for (int i = 0; i < FILE_WINDOW_COUNT; i++) {
+                windows[i] = new byte[FILE_WINDOW_BYTES];
+                starts[i] = -1;
+            }
+        }
+
+        long length() { return length; }
+        String kind() { return "file-window"; }
+
+        synchronized int u8(long off) {
+            int w = ensure(off, 1);
+            return windows[w][(int) (off - starts[w])] & 0xff;
+        }
+
+        synchronized int u16(long off) {
+            if (off < 0 || off + 2 > length)
+                throw new IllegalArgumentException("u16 out of bounds at " + off);
+            int w = ensure(off, 2);
+            int at = (int) (off - starts[w]);
+            return (windows[w][at] & 0xff)
+                    | ((windows[w][at + 1] & 0xff) << 8);
+        }
+
+        synchronized long u32(long off) {
+            if (off < 0 || off + 4 > length)
+                throw new IllegalArgumentException("u32 out of bounds at " + off);
+            int w = ensure(off, 4);
+            int at = (int) (off - starts[w]);
+            return (windows[w][at] & 0xffL)
+                    | ((windows[w][at + 1] & 0xffL) << 8)
+                    | ((windows[w][at + 2] & 0xffL) << 16)
+                    | ((windows[w][at + 3] & 0xffL) << 24);
+        }
+
+        /** 保证 [off, off+len) 在某窗内，返回窗号；len 恒 <=4。 */
+        private int ensure(long off, int len) {
+            if (off < 0 || off + len > length)
+                throw new IllegalArgumentException(
+                        "dex read out of bounds at " + off);
+            if (closed)
+                throw new IllegalStateException("dex file source closed");
+            int lru = 0;
+            for (int i = 0; i < FILE_WINDOW_COUNT; i++) {
+                if (starts[i] >= 0 && off >= starts[i]
+                        && off + len <= starts[i] + lens[i]) {
+                    usedAt[i] = ++tick;
+                    return i;
+                }
+                if (usedAt[i] < usedAt[lru]) lru = i;
+            }
+            long start = off - (off % 4096);
+            int want = (int) Math.min(FILE_WINDOW_BYTES, length - start);
+            try {
+                raf.seek(start);
+                raf.readFully(windows[lru], 0, want);
+            } catch (IOException e) {
+                starts[lru] = -1;
+                lens[lru] = 0;
+                throw new IllegalStateException(
+                        "dex file read failed at " + off + ": " + e.getMessage());
+            }
+            starts[lru] = start;
+            lens[lru] = want;
+            usedAt[lru] = ++tick;
+            return lru;
+        }
+
+        synchronized void close() {
+            if (closed) return;
+            closed = true;
+            try { raf.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    /**
+     * 单个 dex 的 id 表视图。header/section 校验与 DexTools.Dex.parse
+     * 同口径（magic/file_size/header_size/endian/版本/section 边界与
+     * 重叠），但走 Source 随机读，文件源不整份进堆。字符串带小缓存
+     * （超限整表清空，同 DexTools 口径）。
      */
     private static class DexFile {
         final int index;
-        final byte[] data;
+        final Source src;
         final String version;
         final int stringCount, stringIdsOff;
         final int typeCount, typeIdsOff;
@@ -1891,26 +2250,127 @@ public class DexIndex {
         private final Map<Integer, String> stringCache = new HashMap<Integer, String>();
         private static final int MAX_CACHED_STRINGS = 4096;
 
-        DexFile(int index, byte[] data, DexTools.Info info) {
+        DexFile(int index, Source src) {
             this.index = index;
-            this.data = data;
-            this.version = info.version;
-            stringCount = info.stringCount;
-            stringIdsOff = sectionOff(data, 60, stringCount);
-            typeCount = info.typeCount;
-            typeIdsOff = sectionOff(data, 68, typeCount);
-            protoCount = info.protoCount;
-            protoIdsOff = sectionOff(data, 76, protoCount);
-            fieldCount = info.fieldCount;
-            fieldIdsOff = sectionOff(data, 84, fieldCount);
-            methodCount = info.methodCount;
-            methodIdsOff = sectionOff(data, 92, methodCount);
-            classCount = info.classCount;
-            classDefsOff = sectionOff(data, 100, classCount);
+            this.src = src;
+            long len = src.length();
+            if (len < 0x70) {
+                throw new IllegalArgumentException("dex too short: " + len);
+            }
+            if (!(src.u8(0) == 'd' && src.u8(1) == 'e' && src.u8(2) == 'x'
+                    && src.u8(3) == '\n' && src.u8(7) == 0
+                    && src.u8(4) >= '0' && src.u8(4) <= '9'
+                    && src.u8(5) >= '0' && src.u8(5) <= '9'
+                    && src.u8(6) >= '0' && src.u8(6) <= '9')) {
+                throw new IllegalArgumentException("bad dex magic");
+            }
+            long fileSize = src.u32(32);
+            if (fileSize != len) {
+                throw new IllegalArgumentException(
+                        "dex file_size mismatch: header=" + fileSize
+                                + " actual=" + len);
+            }
+            if (src.u32(36) != 0x70) {
+                throw new IllegalArgumentException(
+                        "bad dex header_size " + src.u32(36));
+            }
+            if (src.u32(40) != 0x12345678L) {
+                throw new IllegalArgumentException(
+                        "unsupported dex endian_tag 0x"
+                                + Long.toHexString(src.u32(40)));
+            }
+            version = new String(new char[]{(char) src.u8(4),
+                    (char) src.u8(5), (char) src.u8(6)});
+            if (!("035".equals(version) || "037".equals(version)
+                    || "038".equals(version) || "039".equals(version)
+                    || "040".equals(version) || "041".equals(version))) {
+                throw new IllegalArgumentException(
+                        "unknown dex version " + version);
+            }
+            stringCount = sectionCount(56, "string_ids");
+            stringIdsOff = sectionOff(60, stringCount, 4, "string_ids");
+            typeCount = sectionCount(64, "type_ids");
+            typeIdsOff = sectionOff(68, typeCount, 4, "type_ids");
+            protoCount = sectionCount(72, "proto_ids");
+            protoIdsOff = sectionOff(76, protoCount, 12, "proto_ids");
+            fieldCount = sectionCount(80, "field_ids");
+            fieldIdsOff = sectionOff(84, fieldCount, 8, "field_ids");
+            methodCount = sectionCount(88, "method_ids");
+            methodIdsOff = sectionOff(92, methodCount, 8, "method_ids");
+            classCount = sectionCount(96, "class_defs");
+            classDefsOff = sectionOff(100, classCount, 32, "class_defs");
+            checkSectionOverlap();
         }
 
-        private static int sectionOff(byte[] data, int headerOff, int count) {
-            return count == 0 ? 0 : (int) DexTools.u32(data, headerOff);
+        long length() { return src.length(); }
+        int u16(long off) { return src.u16(off); }
+        long u32(long off) { return src.u32(off); }
+
+        private int sectionCount(int off, String name) {
+            long n = src.u32(off);
+            if (n > 0x1000000)
+                throw new IllegalArgumentException(
+                        name + " count too large: " + n);
+            return (int) n;
+        }
+
+        private int sectionOff(int off, int count, int entrySize, String name) {
+            long o = src.u32(off);
+            if (count == 0) return 0;
+            if (o < 0x70 || o + (long) count * entrySize > src.length()) {
+                throw new IllegalArgumentException(name
+                        + " section out of bounds: off=" + o + " count=" + count);
+            }
+            return (int) o;
+        }
+
+        /** 与 DexTools.checkSectionOverlap 同口径（link/map 在 data 内豁免）。 */
+        private void checkSectionOverlap() {
+            long[][] secs = new long[9][];
+            String[] names = {"string_ids", "type_ids", "proto_ids",
+                    "field_ids", "method_ids", "class_defs", "link", "map",
+                    "data"};
+            secs[0] = new long[]{stringIdsOff, (long) stringCount * 4};
+            secs[1] = new long[]{typeIdsOff, (long) typeCount * 4};
+            secs[2] = new long[]{protoIdsOff, (long) protoCount * 12};
+            secs[3] = new long[]{fieldIdsOff, (long) fieldCount * 8};
+            secs[4] = new long[]{methodIdsOff, (long) methodCount * 8};
+            secs[5] = new long[]{classDefsOff, (long) classCount * 32};
+            secs[6] = new long[]{src.u32(48), src.u32(44)};   // link_off/size
+            secs[7] = new long[]{src.u32(52), 0};              // map_off
+            secs[8] = new long[]{src.u32(108), src.u32(104)};  // data_off/size
+            if (secs[7][0] != 0) {
+                if (secs[7][0] + 4 > src.length()) {
+                    throw new IllegalArgumentException(
+                            "map_off out of bounds: " + secs[7][0]);
+                }
+                long mapSize = src.u32(secs[7][0]);
+                if (mapSize > 0x10000) {
+                    throw new IllegalArgumentException(
+                            "map size too large: " + mapSize);
+                }
+                secs[7][1] = 4 + mapSize * 12;
+            }
+            for (int i = 0; i < secs.length; i++) {
+                long off = secs[i][0], size = secs[i][1];
+                if (size == 0) continue;
+                if (off < 0x70 || off + size > src.length()) {
+                    throw new IllegalArgumentException(names[i]
+                            + " section out of bounds: off=" + off
+                            + " size=" + size);
+                }
+                for (int j = i + 1; j < secs.length; j++) {
+                    long o2 = secs[j][0], s2 = secs[j][1];
+                    if (s2 == 0) continue;
+                    if (j == 8 && (i == 6 || i == 7)) continue;
+                    if (off < o2 + s2 && o2 < off + size) {
+                        throw new IllegalArgumentException("section overlap: "
+                                + names[i] + " [" + off + "," + (off + size)
+                                + ") vs " + names[j] + " [" + o2 + ","
+                                + (o2 + s2) + ")");
+                    }
+                }
+            }
         }
 
         private void checkIdx(int idx, int count, String what) {
@@ -1924,14 +2384,14 @@ public class DexIndex {
             checkIdx(idx, stringCount, "string");
             String cached = stringCache.get(idx);
             if (cached != null) return cached;
-            long off = DexTools.u32(data, stringIdsOff + idx * 4);
-            if (off <= 0 || off >= data.length) {
+            long off = src.u32(stringIdsOff + idx * 4);
+            if (off <= 0 || off >= src.length()) {
                 throw new IllegalArgumentException("string_data offset out of bounds index="
                         + idx + " off=" + off);
             }
             int[] cur = {(int) off};
-            DexTools.readUleb128(data, cur); // utf16 长度
-            String s = DexTools.decodeMutf8(data, cur[0]);
+            src.readUleb128(cur); // utf16 长度
+            String s = src.decodeMutf8(cur[0]);
             if (stringCache.size() >= MAX_CACHED_STRINGS) stringCache.clear();
             stringCache.put(idx, s);
             return s;
@@ -1939,14 +2399,14 @@ public class DexIndex {
 
         String typeDescriptor(int typeIdx) {
             checkIdx(typeIdx, typeCount, "type");
-            return string((int) DexTools.u32(data, typeIdsOff + typeIdx * 4));
+            return string((int) src.u32(typeIdsOff + typeIdx * 4));
         }
 
         String protoSignature(int protoIdx) {
             checkIdx(protoIdx, protoCount, "proto");
             int protoOff = protoIdsOff + protoIdx * 12;
-            int returnTypeIdx = (int) DexTools.u32(data, protoOff + 4);
-            long paramsOff = DexTools.u32(data, protoOff + 8);
+            int returnTypeIdx = (int) src.u32(protoOff + 4);
+            long paramsOff = src.u32(protoOff + 8);
             StringBuilder sb = new StringBuilder("(");
             if (paramsOff != 0) {
                 for (String param : typeList((int) paramsOff)) sb.append(param);
@@ -1956,32 +2416,32 @@ public class DexIndex {
 
         List<String> typeList(int off) {
             List<String> out = new ArrayList<String>();
-            if (off <= 0 || off + 4 > data.length) {
+            if (off <= 0 || off + 4 > src.length()) {
                 throw new IllegalArgumentException("type_list offset out of bounds: " + off);
             }
-            long n = DexTools.u32(data, off);
-            if (n > 0x10000 || off + 4 + n * 2 > data.length) {
+            long n = src.u32(off);
+            if (n > 0x10000 || off + 4 + n * 2 > src.length()) {
                 throw new IllegalArgumentException("type_list out of bounds: size=" + n);
             }
             for (int i = 0; i < n; i++) {
-                out.add(typeDescriptor(DexTools.u16(data, off + 4 + i * 2)));
+                out.add(typeDescriptor(src.u16(off + 4 + i * 2)));
             }
             return out;
         }
 
         String fieldOwner(int fieldIdx) {
             checkIdx(fieldIdx, fieldCount, "field");
-            return typeDescriptor(DexTools.u16(data, fieldIdsOff + fieldIdx * 8));
+            return typeDescriptor(src.u16(fieldIdsOff + fieldIdx * 8));
         }
 
         String fieldType(int fieldIdx) {
             checkIdx(fieldIdx, fieldCount, "field");
-            return typeDescriptor(DexTools.u16(data, fieldIdsOff + fieldIdx * 8 + 2));
+            return typeDescriptor(src.u16(fieldIdsOff + fieldIdx * 8 + 2));
         }
 
         String fieldName(int fieldIdx) {
             checkIdx(fieldIdx, fieldCount, "field");
-            return string((int) DexTools.u32(data, fieldIdsOff + fieldIdx * 8 + 4));
+            return string((int) src.u32(fieldIdsOff + fieldIdx * 8 + 4));
         }
 
         String fieldFull(int fieldIdx) {
@@ -1991,17 +2451,17 @@ public class DexIndex {
 
         String methodOwner(int methodIdx) {
             checkIdx(methodIdx, methodCount, "method");
-            return typeDescriptor(DexTools.u16(data, methodIdsOff + methodIdx * 8));
+            return typeDescriptor(src.u16(methodIdsOff + methodIdx * 8));
         }
 
         String methodName(int methodIdx) {
             checkIdx(methodIdx, methodCount, "method");
-            return string((int) DexTools.u32(data, methodIdsOff + methodIdx * 8 + 4));
+            return string((int) src.u32(methodIdsOff + methodIdx * 8 + 4));
         }
 
         String methodSignature(int methodIdx) {
             checkIdx(methodIdx, methodCount, "method");
-            return protoSignature(DexTools.u16(data, methodIdsOff + methodIdx * 8 + 2));
+            return protoSignature(src.u16(methodIdsOff + methodIdx * 8 + 2));
         }
 
         String methodFull(int methodIdx) {
@@ -2010,14 +2470,14 @@ public class DexIndex {
         }
 
         ClassData readClassData(int off) {
-            if (off <= 0 || off >= data.length) {
+            if (off <= 0 || off >= src.length()) {
                 throw new IllegalArgumentException("class_data offset out of bounds: " + off);
             }
             int[] cur = {off};
-            int staticFields = DexTools.readUleb128(data, cur);
-            int instanceFields = DexTools.readUleb128(data, cur);
-            int directMethods = DexTools.readUleb128(data, cur);
-            int virtualMethods = DexTools.readUleb128(data, cur);
+            int staticFields = src.readUleb128(cur);
+            int instanceFields = src.readUleb128(cur);
+            int directMethods = src.readUleb128(cur);
+            int virtualMethods = src.readUleb128(cur);
             if (staticFields > 0x100000 || instanceFields > 0x100000
                     || directMethods > 0x100000 || virtualMethods > 0x100000) {
                 throw new IllegalArgumentException("class_data counts too large");
@@ -2026,8 +2486,8 @@ public class DexIndex {
             int fieldIdx = 0;
             for (int i = 0; i < staticFields + instanceFields; i++) {
                 if (i == staticFields) fieldIdx = 0;
-                fieldIdx += DexTools.readUleb128(data, cur);
-                int flags = DexTools.readUleb128(data, cur);
+                fieldIdx += src.readUleb128(cur);
+                int flags = src.readUleb128(cur);
                 checkIdx(fieldIdx, fieldCount, "field");
                 cd.fieldIdxs.add(fieldIdx);
                 cd.fieldFlags.add(flags);
@@ -2035,9 +2495,9 @@ public class DexIndex {
             int methodIdx = 0;
             for (int i = 0; i < directMethods + virtualMethods; i++) {
                 if (i == directMethods) methodIdx = 0;
-                methodIdx += DexTools.readUleb128(data, cur);
-                int flags = DexTools.readUleb128(data, cur);
-                int codeOff = DexTools.readUleb128(data, cur);
+                methodIdx += src.readUleb128(cur);
+                int flags = src.readUleb128(cur);
+                int codeOff = src.readUleb128(cur);
                 checkIdx(methodIdx, methodCount, "method");
                 cd.methodIdxs.add(methodIdx);
                 cd.methodFlags.add(flags);

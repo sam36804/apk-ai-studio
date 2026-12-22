@@ -171,7 +171,7 @@ public class Step3JavaTest {
                 write(new File(ws, "lib/arm64/libx.so"), "SO2"); // lib 后者胜
                 write(new File(ws, "AndroidManifest.xml"), "plain-manifest");
                 List<String> ok = MainActivity.verifyMergedSplits(ws);
-                assertTrue(ok.isEmpty(), "一致时应复核通过: " + ok);
+                assertTrue(ok.stream().allMatch(x -> x.contains("Manifest 无法解析")), "一致时应复核通过(夹具文本Manifest除外): " + ok);
                 new File(ws, "res/a.txt").delete();
                 List<String> missing = MainActivity.verifyMergedSplits(ws);
                 assertTrue(missing.toString().contains("缺失: res/a.txt"),
@@ -181,10 +181,12 @@ public class Step3JavaTest {
                 assertTrue(differ.toString().contains("不一致: res/a.txt"),
                         "不一致未抓出: " + differ);
                 write(new File(ws, "res/a.txt"), "AAA");
+                // v4.4.8 起结构化判定：普通文本含 splitName 不是真
+                // Manifest 属性不误判（真属性抓出见 V448JavaTest）
                 write(new File(ws, "AndroidManifest.xml"), "xx splitName yy");
                 List<String> attr = MainActivity.verifyMergedSplits(ws);
-                assertTrue(attr.toString().contains("Manifest 仍声明 split"),
-                        "Manifest split 未抓出: " + attr);
+                assertTrue(!attr.toString().contains("Manifest 仍声明 split"),
+                        "文本子串误判 Manifest split: " + attr);
             } finally { deleteTree(ws); }
         });
 

@@ -467,7 +467,7 @@ test('step2', '未确认停止：明示未确认、下一任务被闸门拦、�
       { content: '第二条完' }],
     bridgeHandler: method => {
       if (method === 'snapshotBegin') return 'snap-1';
-      if (method === 'runShellTimeout') return 'partial-out\n[[UNCONFIRMED_STOP]] 未确认停止：进程树终止未确认';
+      if (method === 'runShellSandboxed') return 'partial-out\n[[UNCONFIRMED_STOP]] 未确认停止：进程树终止未确认';
       if (method === 'killConfirmStatus') return 'never';
       return 'bridge-ok:' + method;
     } });
@@ -475,7 +475,7 @@ test('step2', '未确认停止：明示未确认、下一任务被闸门拦、�
   sandbox.wsPath = '/ws/test';
   sandbox.document.getElementById('agentMode').checked = true;
   sandbox.sendAgent('长命令', S);
-  assert(await waitFor(() => rec.bridge.some(b => b.method === 'runShellTimeout')), '工具未启动');
+  assert(await waitFor(() => rec.bridge.some(b => b.method === 'runShellSandboxed' && b.args[3] === true)), '工具未启动（默认沙箱 commit）');
   sandbox.sendAgent('第二条', S); // 排队
   assert(await waitFor(() => sandbox.agentRun === null), '第一条未收尾');
   await sleep(30);
@@ -1655,6 +1655,7 @@ test('v300', 'LSPosed启停重读：旧列表不覆盖别处新配置', async ()
   sb.lsposedList();
   // 捕获保存内容：桥 handler 拿不到参数时退而检查列表已含 p2
   sb.lsposedToggle(0);
+  sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g=>g.target===''));
   assert(/别处新增/.test(ctx.els.lsposedList.innerHTML||''),'重读后界面应含别处新增插件');
 });
 test('v300', '真diff：中间未改行不计入删增', async () => {
@@ -1933,6 +1934,130 @@ test('v411','diff审批：预览后拒绝不落盘、接受只一份diff',async(
  assert(r.ok&&r.v==='OK'&&writes===1,'接受后未写入 '+JSON.stringify(r));
  assert((ctx.els.chatLog.innerHTML.match(/class="diff"/g)||[]).length===1,'write双份diff');
 });
+
+test('v444','插件App tiles分组计数+详情只含目标组（纯函数）',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const list=sb.lpParse('p1\t1\tcom.a\tprobe\t探针A\t\t\np2\t0\tcom.a\tmethod_log\t日志A\tcom.a.Main\tonCreate\np3\t1\tcom.b\tprobe\t探针B\t\t\np4\t1\t\tprobe\t全域探针\t\t\n');
+ const tiles=sb.pluginAppTiles(list);
+ assert(tiles.length===3,'tiles组数错 '+JSON.stringify(tiles));
+ assert(tiles[0].target==='com.a'&&tiles[0].total===2&&tiles[0].enabled===1&&tiles[0].disabled===1,'com.a tile计数错 '+JSON.stringify(tiles[0]));
+ assert(tiles[1].target==='com.b'&&tiles[1].total===1&&tiles[1].enabled===1,'com.b tile计数错');
+ assert(tiles[2].target===''&&tiles[2].label==='所有作用域'&&tiles[2].total===1,'所有作用域tile应单独且排最后 '+JSON.stringify(tiles[2]));
+ const detail=sb.pluginDetailGroup(list,'com.a');
+ assert(detail&&detail.items.length===2&&detail.items.every(x=>x.p.target==='com.a'),'详情应只含com.a '+JSON.stringify(detail));
+ assert(detail.items.map(x=>x.p.id).join(',')==='p1,p2','详情插件错');
+ assert(sb.pluginDetailGroup(list,'').items.map(x=>x.p.id).join(',')==='p4','所有作用域详情错');
+ assert(sb.pluginDetailGroup(list,'com.nope')===null,'不存在组应null');
+ assert(sb.pluginAppTiles([]).length===0,'空列表tiles应空');
+});
+test('v444','插件中心两级视图：图标网格/详情保持/搜索分级/删空回网格',async()=>{
+ let cur='p1\t1\tcom.a\tprobe\t探针A\t\t\np2\t0\tcom.a\tmethod_log\t日志A\tcom.a.Main\tonCreate\np3\t1\tcom.b\tprobe\t探针B\t\t\np4\t1\t\tprobe\t全域探针\t\t\n';
+ const ctx=load({storage:AI_STORAGE,bridgeHandler:(m,args)=>{
+   if(m==='lsposedPluginList')return cur;
+   if(m==='lsposedPluginSave'){cur=args[0];return 'OK 已保存';}
+   return 'OK';}});
+ const sb=ctx.sandbox;
+ let iconCalls=[];
+ sb.B.appIconInfo=(pkg)=>{iconCalls.push(pkg);return JSON.stringify(pkg==='com.a'
+   ?{pkg:pkg,label:'甲应用',icon:'aGVsbG8=',installed:true}
+   :{pkg:pkg,label:pkg,icon:'',installed:false});};
+ assert(sb.lsposedList(),'插件列表加载失败');
+ let html=ctx.els.lsposedList.innerHTML;
+ assert(sb.lpAppView===null&&/lp-app-grid/.test(html),'默认应App图标网格 '+html.slice(0,200));
+ assert(/data:image\/png;base64,aGVsbG8=/.test(html)&&/甲应用/.test(html)&&/1\/2 已打开/.test(html),'真图标tile错');
+ assert(/com\.b/.test(html)&&/未安装/.test(html)&&/所有作用域/.test(html),'未安装/所有作用域tile错');
+ assert(!/探针A/.test(html)&&!/探针B/.test(html),'网格不应平铺插件行');
+ assert(iconCalls.indexOf('')<0,'空target不应调appIconInfo '+JSON.stringify(iconCalls));
+ /* 网格搜索过滤App */
+ ctx.els.lpSearch.value='甲应用';sb.lsposedRender();html=ctx.els.lsposedList.innerHTML;
+ assert(/甲应用/.test(html)&&!/com\.b/.test(html),'网格搜索应只剩甲应用 '+html.slice(0,200));
+ /* 点进详情只显示该App */
+ const gi=sb.pluginGroupsCache.findIndex(g=>g.target==='com.a');
+ sb.lpOpenApp(gi);html=ctx.els.lsposedList.innerHTML;
+ assert(sb.lpAppView==='com.a'&&/返回全部 App/.test(html),'详情应有返回全部App');
+ assert(/探针A/.test(html)&&/日志A/.test(html)&&!/探针B/.test(html)&&!/全域探针/.test(html),'详情只应含com.a插件');
+ /* v4.4.5 回归：详情整组开关/重启下标不得 -1（pluginDetailGroup 新数组 indexOf 恒 -1） */
+ assert(/lp-detail-head/.test(html)&&/lp-detail-title/.test(html)&&/lp-detail-actions/.test(html)&&/lp-row-text/.test(html)&&/lp-row-actions/.test(html),'详情头部/插件行应可换行布局 '+html.slice(0,300));
+ assert(!/lsposedGroupToggle\(-1/.test(html)&&!/lsposedRestartGroup\(-1/.test(html),'详情整组按钮下标 -1 恒失效 '+html.slice(0,300));
+ const gtm=html.match(/lsposedGroupToggle\((\d+),true\)/);assert(gtm,'详情应有全部打开按钮');
+ sb.lsposedGroupToggle(+gtm[1],true);
+ assert(sb.lpParse(cur).filter(p=>p.target==='com.a').every(p=>p.enabled),'详情全部打开未落盘 '+cur);
+ assert(sb.lpAppView==='com.a','整组开关后应保持详情');
+ /* 开关后保持详情 */
+ sb.lsposedToggle(0,false);html=ctx.els.lsposedList.innerHTML;
+ assert(sb.lpAppView==='com.a'&&/探针A/.test(html)&&!/探针B/.test(html),'开关后应保持com.a详情');
+ assert(sb.lpParse(cur).find(p=>p.id==='p1').enabled===false,'开关未落盘');
+ /* 详情搜索过滤插件 */
+ ctx.els.lpSearch.value='日志A';sb.lsposedRender();html=ctx.els.lsposedList.innerHTML;
+ assert(/日志A/.test(html)&&!/探针A/.test(html),'详情搜索应过滤插件行');
+ /* 返回网格后删空com.b组自动回网格 */
+ sb.lpBackApps();assert(sb.lpAppView===null,'返回应回网格');
+ sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g=>g.target==='com.b'));
+ ctx.els.lpSearch.value='探针B';sb.lsposedRender();
+ const beforeB=iconCalls.filter(x=>x==='com.b').length;
+ sb.lsposedRender();
+ assert(iconCalls.filter(x=>x==='com.b').length>beforeB,'未安装图标不应负缓存');
+ const idx=sb.lsposedPlugins.findIndex(p=>p.id==='p3');
+ sb.lsposedDel(idx);html=ctx.els.lsposedList.innerHTML;
+ assert(sb.lpAppView===null&&/lp-app-grid/.test(html)&&!/com\.b/.test(html),'组删空应自动回网格 '+html.slice(0,200));
+ assert(ctx.els.lpSearch.value===''&&/甲应用/.test(html),'删空回网格应清详情搜索词不假空 '+html.slice(0,200));
+
+});
+
+
+test('v4411','插件搜索统一口径网格详情同词+进详情保留词',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const list=sb.lpParse('p1\t1\tcom.a\ttoast\t\t\t\t你好\t\np2\t1\tcom.a\tmethod_hook\t钩子\tcom.a.Main\tfoo\t\tstring:x\t1\np3\t1\tcom.b\tprobe\t探针B\t\t\n');
+ assert(sb.lpSearchText(list[0]).indexOf('屏幕提示')>=0,'空名toast中文类型应可搜');
+ assert(sb.lpSearchText(list[1]).indexOf('com.a.main')>=0&&sb.lpSearchText(list[1]).indexOf('string:x')>=0,'cls/returnSpec应可搜');
+ const tiles=sb.pluginAppTiles(list);
+ assert(tiles[0].searchText.indexOf('com.a.main')>=0,'网格tiles应带统一searchText');
+});
+
+test('v4413','split合并能力文案真口径不误报不合并',async()=>{
+ assert(html.indexOf('resources.arsc 真合并')>=0,'应含arsc真合并口径');
+ assert(html.indexOf('不合并 resources.arsc')<0&&html.indexOf('split 不合并')<0,'不应含过期不合并文案');
+ assert(html.indexOf('Manifest split 属性自动清除')>=0,'应含split属性清除口径');
+});
+
+test('v448','选应用后LSPosed未勾选右上角弹一键勾选/已勾不弹/未连接明示',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ sb.current={name:'甲应用',pkg:'com.a',path:'/a.apk',pkgTrusted:true};
+ let checked=false,connected=true,reqPkg='';
+ sb.B.lsposedScopeStatus=(pkg)=>JSON.stringify({pkg:pkg,connected:connected,checked:checked});
+ sb.B.lsposedScopeRequest=(pkg)=>{reqPkg=pkg;return 'OK 已向 LSPosed 请求勾选 '+pkg};
+ sb.checkLspScope();
+ assert(ctx.els.lspScopePop.style.display==='block','未勾选应弹窗');
+ assert(/还没勾选/.test(ctx.els.lspScopeText.textContent),'弹窗文案错 '+ctx.els.lspScopeText.textContent);
+ assert(ctx.els.lspScopeBtn.textContent==='一键勾选','按钮应一键勾选');
+ sb.lspScopeRequest();assert(reqPkg==='com.a','一键勾选应请求当前包 '+reqPkg);
+ checked=true;sb.__lspScopeEvent(true,'com.a','');
+ assert(ctx.els.lspScopePop.style.display==='none','勾选确认后应关弹窗');
+ connected=false;checked=false;sb.checkLspScope();
+ assert(ctx.els.lspScopePop.style.display==='block'&&/未连接/.test(ctx.els.lspScopeText.textContent),'未连接应明示不假报未勾选');
+});
+
+test('v449','一键勾选unknown态/旧弹窗残留/pending防重/批准复查',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ sb.current={name:'甲应用',pkg:'com.a',path:'/a.apk',pkgTrusted:true};
+ let mode='unknown',req=0;
+ sb.B.lsposedScopeStatus=(pkg)=>JSON.stringify(mode==='unknown'?{pkg:pkg,connected:true,checked:false,state:'unknown',error:'getScope 返回 null'}:{pkg:pkg,connected:true,checked:mode==='checked',state:mode});
+ sb.B.lsposedScopeRequest=(pkg)=>{req++;return 'OK 已向 LSPosed 请求勾选 '+pkg};
+ sb.checkLspScope();
+ assert(/状态未知/.test(ctx.els.lspScopeText.textContent)&&ctx.els.lspScopeBtn.textContent==='重试检测','unknown应明示重试');
+ mode='unchecked';sb.checkLspScope();sb.lspScopeRequest();sb.lspScopeRequest();
+ assert(req===1,'pending应防连点 req='+req);
+ assert(ctx.els.lspScopeBtn.disabled===true,'pending按钮应禁用');
+ sb.__lspScopeEvent(true,'com.a','');
+ assert(ctx.els.lspScopePop.style.display==='block','批准但复查未勾不应关弹窗报成功');
+ mode='checked';sb.__lspScopeEvent(true,'com.a','');
+ assert(ctx.els.lspScopePop.style.display==='none','复查已勾应关弹窗');
+ mode='unchecked';sb.checkLspScope();
+ sb.current={name:'乙',pkg:'com.b',path:'/b.apk',pkgTrusted:false};sb.checkLspScope();
+ assert(ctx.els.lspScopePop.style.display==='none','包名未知应清旧弹窗');
+ sb.lspScopeRequest();assert(req===1,'旧弹窗残留不应请求错包');
+});
+
 
 (async () => {
   console.log('目标: ' + htmlPath);

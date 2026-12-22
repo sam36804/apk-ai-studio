@@ -3,6 +3,7 @@ package com.lvmancang.apkaistudio;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -93,6 +94,28 @@ public class Arsc {
             if (s.toLowerCase(Locale.ROOT).contains(kw)) n++;
         }
         return n;
+    }
+
+    /** searchStrings 结果：total 为真实命中总数，entries 受 limit 截断。 */
+    public static class StringSearch {
+        public int total;
+        public final List<Entry> entries = new ArrayList<Entry>();
+    }
+
+    /** 单次 parse 搜全局池：统一搜索用，避免 count+list 各 parse 一遍。 */
+    public static StringSearch searchStrings(byte[] data, String keyword, int limit) {
+        Table t = Table.parse(data);
+        String kw = (keyword == null || keyword.length() == 0) ? null
+                : keyword.toLowerCase(Locale.ROOT);
+        StringSearch r = new StringSearch();
+        for (int i = 0; i < t.pool.strings.size(); i++) {
+            String v = t.pool.strings.get(i);
+            if (kw == null || v.toLowerCase(Locale.ROOT).contains(kw)) {
+                r.total++;
+                if (r.entries.size() < limit) r.entries.add(new Entry(i, v));
+            }
+        }
+        return r;
     }
 
     /** replaceStringDetailed 结果。 */
@@ -415,6 +438,10 @@ public class Arsc {
     private static final int CHUNK_PACKAGE = 0x0200;
     private static final int CHUNK_TYPE = 0x0201;
     private static final int CHUNK_TYPE_SPEC = 0x0202;
+    private static final int CHUNK_LIBRARY = 0x0203;
+    private static final int CHUNK_OVERLAYABLE = 0x0204;
+    private static final int CHUNK_OVERLAYABLE_POLICY = 0x0205;
+    private static final int CHUNK_STAGED_ALIAS = 0x0206;
     private static final int VALUE_STRING = 0x03;
     private static final int VALUE_REFERENCE = 0x01;
     private static final int VALUE_ATTRIBUTE = 0x02;
@@ -490,8 +517,18 @@ public class Arsc {
         public String key = "";
         /** 同 typeId 的 type chunk 序号（0 起，文件顺序），区分不同 config。 */
         public int configIndex;
+        /** 全局池索引；searchEntries 中 -1=非简单字符串，-2=字符串索引越界（非法）。 */
         public int stringIndex;
+        /**
+         * 简单字符串值；searchEntries 中 complex/非字符串条目填可搜索的
+         * 格式化摘要（bag 字符串值+引用 resId / 格式化非字符串值），
+         * 不代表简单字符串值，须结合 complex/dataType/stringIndex 判读。
+         */
         public String value = "";
+        /** Res_value dataType（searchEntries 全条目用；-1=未知/complex）。 */
+        public int dataType = -1;
+        /** complex/bag 条目（value 为 bag 摘要，无简单字符串值）。 */
+        public boolean complex;
 
         public String resIdText() {
             return String.format(Locale.ROOT, "0x%08x", resId);
@@ -621,6 +658,198 @@ public class Arsc {
         for (LocatedEntry e : locateEntries(data, null))
             if (e.dataType == VALUE_STRING && !e.complex) n++;
         return n;
+    }
+
+    /** searchEntries 结果：条目级命中 + 无条目引用的孤儿池字符串命中，
+     *  两者 total 均为真实总数、列表受同一 limit 预算截断（条目优先）。 */
+    public static class EntrySearch {
+        public int total;
+        public final List<StringEntry> entries = new ArrayList<StringEntry>();
+        public int orphanTotal;
+        public final List<Entry> orphans = new ArrayList<Entry>();
+    }
+
+    /**
+     * 条目级搜索（v4.4.15 统一搜索 arsc 条目级）：跨 package/config 搜
+     * 全部资源条目（不限字符串值），关键词命中 value/key/typeName/
+     * packageName/resId 文本/"type/key"/"package:type/key" 任一即算；
+     * value 口径：简单字符串为原值，bag 为其字符串值与引用目标
+     * resId 文本的摘要（complex=true 明示，不是简单字符串），
+     * 引用/属性为目标 resId 文本，其余非字符串值为格式化文本
+     * （整数/布尔/颜色/浮点/尺寸/分数等）；引用目标 resId 文本
+     * （含 bag parent/map 名/引用值）一并纳入匹配。字符串索引
+     * 越界时 stringIndex=-2 且 value 明示非法，不留空冒充空串。
+     * 全局池中无任何条目（含 bag）且无 style span 名引用的字符串
+     * 单独报 orphans，避免与条目 value 重复计数；style span 名
+     * 索引计入 referenced，不误报孤儿。keyword 空=全部条目+全部孤儿。
+     */
+    public static EntrySearch searchEntries(byte[] data, String keyword,
+                                            int limit) {
+        Table t = Table.parse(data);
+        String kw = (keyword == null || keyword.length() == 0) ? null
+                : keyword.toLowerCase(Locale.ROOT);
+        EntrySearch r = new EntrySearch();
+        java.util.Set<Integer> referenced = new java.util.HashSet<Integer>();
+        // style span 名索引是池字符串的真实引用，计入 referenced
+        collectStyleNameIndexes(t.pool, referenced);
+        for (LocatedEntry e : locateEntries(data, t)) {
+            if (!e.complex && e.dataType == VALUE_STRING
+                    && e.dataValue >= 0
+                    && e.dataValue < t.pool.strings.size())
+                referenced.add((int) e.dataValue);
+            for (Long bi : e.bagStringIndexes)
+                if (bi != null && bi >= 0 && bi < t.pool.strings.size())
+                    referenced.add(bi.intValue());
+            StringEntry se = e.toStringEntry();
+            se.dataType = e.complex ? -1 : e.dataType;
+            se.complex = e.complex;
+            StringBuilder extra = new StringBuilder();
+            for (long ref : e.references) {
+                if (extra.length() > 0) extra.append(' ');
+                extra.append(String.format(Locale.ROOT, "0x%08x", ref));
+            }
+            if (e.complex) {
+                se.stringIndex = -1;
+                se.value = bagSearchText(e, t, extra.toString());
+            } else if (e.dataType == VALUE_STRING) {
+                if (e.dataValue >= 0
+                        && e.dataValue < t.pool.strings.size()) {
+                    se.stringIndex = (int) e.dataValue;
+                    se.value = t.pool.strings.get((int) e.dataValue);
+                } else {
+                    se.stringIndex = -2;
+                    se.value = "<非法字符串索引 " + e.dataValue
+                            + "，全局池大小 " + t.pool.strings.size() + ">";
+                }
+            } else {
+                se.stringIndex = -1;
+                se.value = formatNonStringValue(e.dataType, e.dataValue);
+            }
+            if (kw == null || containsKw(se.value, kw)
+                    || containsKw(extra.toString(), kw)
+                    || containsKw(se.key, kw)
+                    || containsKw(se.typeName, kw)
+                    || containsKw(se.packageName, kw)
+                    || containsKw(se.resIdText(), kw)
+                    || containsKw(se.typeName + "/" + se.key, kw)
+                    || containsKw(se.packageName + ":" + se.typeName
+                            + "/" + se.key, kw)) {
+                r.total++;
+                if (r.entries.size() < limit) r.entries.add(se);
+            }
+        }
+        for (int i = 0; i < t.pool.strings.size(); i++) {
+            if (referenced.contains(i)) continue;
+            String v = t.pool.strings.get(i);
+            if (kw == null || containsKw(v, kw)) {
+                r.orphanTotal++;
+                if (r.orphans.size() < limit)
+                    r.orphans.add(new Entry(i, v));
+            }
+        }
+        return r;
+    }
+
+    /** 把全局池 style span 名索引（合法范围内）计入 referenced；
+     *  畸形 style 只跳过该条，不抛（与 checkStyles 同口径容错）。 */
+    private static void collectStyleNameIndexes(Axml.Pool pool,
+                                                java.util.Set<Integer> out) {
+        for (int i = 0; i < pool.styleCount; i++) {
+            if (i >= pool.styleOffsets.length) break;
+            long off = pool.styleOffsets[i] & 0xffffffffL;
+            if (off >= pool.styleData.length) continue;
+            int pos = (int) off;
+            while (pos + 4 <= pool.styleData.length) {
+                long nameIdx = Axml.u32(pool.styleData, pos);
+                if (nameIdx == 0xffffffffL) break;
+                if (pos + 12 > pool.styleData.length) break;
+                if (nameIdx < pool.strings.size())
+                    out.add((int) nameIdx);
+                pos += 12;
+            }
+        }
+    }
+
+    /** bag 可搜索摘要：字符串值逐个列出（越界索引明示非法），
+     *  引用目标 resId 文本附在 [refs: ...] 中；无内容时为空串。 */
+    private static String bagSearchText(LocatedEntry e, Table t,
+                                        String refsText) {
+        StringBuilder sb = new StringBuilder();
+        for (Long bi : e.bagStringIndexes) {
+            if (sb.length() > 0) sb.append(" | ");
+            if (bi != null && bi >= 0 && bi < t.pool.strings.size())
+                sb.append(t.pool.strings.get(bi.intValue()));
+            else
+                sb.append("<非法 bag 字符串索引 ").append(bi)
+                  .append("，全局池大小 ")
+                  .append(t.pool.strings.size()).append('>');
+        }
+        if (refsText != null && refsText.length() > 0) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append("[refs: ").append(refsText).append(']');
+        }
+        return sb.toString();
+    }
+
+    /** 非字符串 Res_value 格式化为可搜索文本（引用类为目标 resId 文本）。 */
+    private static String formatNonStringValue(int dataType, long v) {
+        int iv = (int) v;
+        switch (dataType) {
+            case 0x00: return "@null";
+            case VALUE_REFERENCE:
+            case VALUE_DYNAMIC_REFERENCE:
+                return String.format(Locale.ROOT, "0x%08x", v);
+            case VALUE_ATTRIBUTE:
+            case VALUE_DYNAMIC_ATTRIBUTE:
+                return String.format(Locale.ROOT, "?0x%08x", v);
+            case 0x04:
+                return trimFloat(Float.intBitsToFloat(iv));
+            case 0x05: {
+                String[] units = {"px", "dp", "sp", "pt", "in", "mm"};
+                int unit = iv & 0x0f;
+                return trimFloat(complexToFloat(iv))
+                        + (unit < units.length ? units[unit]
+                                : "unit" + unit);
+            }
+            case 0x06: {
+                // fraction：unit 0=%（相对容器），1=%p（相对父容器）
+                float f = complexToFloat(iv) * 100f;
+                return trimFloat(f) + ((iv & 0x0f) == 1 ? "%p" : "%");
+            }
+            case 0x10: return Integer.toString(iv);
+            case 0x11:
+                return String.format(Locale.ROOT, "0x%08x (%d)", v, iv);
+            case 0x12: return iv != 0 ? "true" : "false";
+            case 0x1c:
+                return String.format(Locale.ROOT, "#%08x", v);
+            case 0x1d:
+                return String.format(Locale.ROOT, "#%06x", v & 0xffffffL);
+            case 0x1e:
+                return String.format(Locale.ROOT, "#%04x", v & 0xffffL);
+            case 0x1f:
+                return String.format(Locale.ROOT, "#%03x", v & 0xfffL);
+            default:
+                return String.format(Locale.ROOT,
+                        "0x%08x (dataType=0x%02x)", v, dataType);
+        }
+    }
+
+    /** TypedValue complex 值（dimension/fraction）转 float。 */
+    private static float complexToFloat(int iv) {
+        float[] radixMults = {1.0f / (1 << 8), 1.0f / (1 << 15),
+                1.0f / (1 << 23), 1.0f / (1L << 31)};
+        return (iv & 0xffffff00) * radixMults[(iv >> 4) & 0x03];
+    }
+
+    private static String trimFloat(float f) {
+        if (f == Math.floor(f) && !Float.isInfinite(f)
+                && Math.abs(f) < 1.0e15f)
+            return Long.toString((long) f);
+        return Float.toString(f);
+    }
+
+    private static boolean containsKw(String s, String kwLower) {
+        return s != null && s.toLowerCase(Locale.ROOT).contains(kwLower);
     }
 
     /**
@@ -808,8 +1037,8 @@ public class Arsc {
 
     /**
      * 只读引用一致性检查：table/chunk 结构、package/type/key 池、type spec 与
-     * type entryCount 对齐、entry offset/key 索引/字符串值索引/style 引用
-     * 是否越界。畸形输入不抛异常，问题收进 report.problems。
+     * type entryCount 对齐、entry offset/key 索引/字符串值索引/style 引用、
+     * lastPublicType/Key 是否越界。畸形输入不抛异常，问题收进 report.problems。
      */
     public static ConsistencyReport checkConsistency(byte[] data) {
         ConsistencyReport report = new ConsistencyReport();
@@ -1133,6 +1362,26 @@ public class Arsc {
                     (int) Axml.u32(data, pkgOff + 268), "type", report);
             Axml.Pool keyPool = subPool(data, pkgOff, pkgSize,
                     (int) Axml.u32(data, pkgOff + 276), "key", report);
+            // lastPublicType/Key（package 头 +272/+280，count 排他上界
+            // 语义）不得超过 type/key 池大小；越界说明 public 界指向
+            // 不存在的名，系统/工具按界读会错位。池缺失已另报 problem，
+            // 此处只在池可读时比对，避免重复/误报。
+            if (report != null && typePool != null) {
+                long lastPublicType = Axml.u32(data, pkgOff + 272);
+                if (lastPublicType > typePool.strings.size())
+                    report.problems.add("package " + packageName
+                            + " lastPublicType=" + lastPublicType
+                            + " > type pool count "
+                            + typePool.strings.size());
+            }
+            if (report != null && keyPool != null) {
+                long lastPublicKey = Axml.u32(data, pkgOff + 280);
+                if (lastPublicKey > keyPool.strings.size())
+                    report.problems.add("package " + packageName
+                            + " lastPublicKey=" + lastPublicKey
+                            + " > key pool count "
+                            + keyPool.strings.size());
+            }
             // 第一遍收集子 chunk 与 type spec（spec 可在 type 之后，
             // 不能因顺序而绕过 entryCount 对齐校验；缺 spec 同样报）
             List<int[]> subChunks = new ArrayList<int[]>();
@@ -1536,6 +1785,1135 @@ public class Arsc {
             }
             out.add(e);
         }
+    }
+
+
+    // ------------------------------------------------------------------ arsc 真合并（v4.4.10）
+    //
+    // split 的 resources.arsc 与 base 同 packageId 时真合并子集：
+    // 全局池并集（base 顺序在前、split 独有串追加，style 按索引同步
+    // 重映射/冲突明示）、type/key 池并集、type spec entryCount 取
+    // max 且 flags OR、type chunk 按 (typeId, config) 合并——新
+    // config 整块并入，同 config 只补 base 缺失条目，相同条目记
+    // identical，同条目不同值/不同 key/未知子 chunk/同 id 不同包名
+    // 一律记 conflict 且不产出 data（调用方保留 base 并报 PARTIAL，
+    // 不静默丢 split 资源）。split 独有 packageId 整包并入（全局串
+    // 索引重映射）。重建后 checkConsistency 复检，不过不产出。
+
+    public static class MergeResult {
+        public byte[] data;
+        public int addedTypeChunks;
+        public int addedEntries;
+        public int identicalEntries;
+        public int addedPackages;
+        public int addedGlobalStrings;
+        public int addedKeys;
+        public int addedTypeNames;
+        public int specChanged;
+        public int addedStyles;
+        public int addedOtherEntries;
+        public int headerChanged;
+        public List<String> conflicts = new ArrayList<String>();
+        public List<String> notes = new ArrayList<String>();
+    }
+
+    private static class MType {
+        int rawId;
+        byte[] config; // 归一化 config 字节（含 size 字段）
+        Map<Integer, byte[]> entries = new java.util.TreeMap<Integer, byte[]>();
+    }
+
+    private static class MPkg {
+        int id;
+        String name = "";
+        byte[] header;
+        int typeIdOffset;
+        int lastPublicType;
+        int lastPublicKey;
+        List<String> typeNames = new ArrayList<String>();
+        List<String> keyNames = new ArrayList<String>();
+        Map<Integer, int[]> specs = new java.util.TreeMap<Integer, int[]>();
+        List<MType> types = new ArrayList<MType>();
+        List<byte[]> others = new ArrayList<byte[]>();
+        // 已知子 chunk 结构化（v4.4.12 真并集）；others 只留真未知
+        Map<Integer, String> library = new java.util.TreeMap<Integer, String>();
+        Map<String, MOverlayable> overlayables =
+                new java.util.TreeMap<String, MOverlayable>();
+        Map<Integer, Integer> stagedAliases =
+                new java.util.TreeMap<Integer, Integer>();
+    }
+
+    private static class MOverlayable {
+        String actor = "";
+        // resId -> policy flags（同 id 多 flags 按位 OR 合成）
+        Map<Integer, Integer> policies = new java.util.TreeMap<Integer, Integer>();
+    }
+
+    public static MergeResult mergeTables(byte[] base, byte[] split) {
+        MergeResult r = new MergeResult();
+        ConsistencyReport cb = checkConsistency(base);
+        ConsistencyReport cs = checkConsistency(split);
+        if (!cb.ok) { r.conflicts.add("base arsc 一致性不过: " + cb.problems); return r; }
+        if (!cs.ok) { r.conflicts.add("split arsc 一致性不过: " + cs.problems); return r; }
+        // 非规范结构 warning 升级冲突：重建会静默丢弃/移位，不假成功
+        for (String w : cb.warnings)
+            if (w.contains("duplicate config") || w.contains("未知 flags")
+                    || w.contains("trailing"))
+                r.conflicts.add("base arsc 非规范结构拒绝合并: " + w);
+        for (String w : cs.warnings)
+            if (w.contains("duplicate config") || w.contains("未知 flags")
+                    || w.contains("trailing"))
+                r.conflicts.add("split arsc 非规范结构拒绝合并: " + w);
+        if (!r.conflicts.isEmpty()) return r;
+        try {
+            Table tb = Table.parse(base), ts = Table.parse(split);
+            // 全局池并集按 (字符串, style) 身份：同串不同 style 追加
+            // 重复索引，不污染 base 条目也不误报冲突
+            List<String> mergedStrings = new ArrayList<String>(tb.pool.strings);
+            List<List<int[]>> mergedStyles = new ArrayList<List<int[]>>();
+            List<List<int[]>> baseStyles = parseStyles(tb.pool);
+            for (int i = 0; i < mergedStrings.size(); i++)
+                mergedStyles.add(i < baseStyles.size() ? baseStyles.get(i) : null);
+            List<List<int[]>> splitStyles = parseStyles(ts.pool);
+            Map<String, Integer> firstIdx = new HashMap<String, Integer>();
+            for (int i = 0; i < mergedStrings.size(); i++)
+                if (!firstIdx.containsKey(mergedStrings.get(i)))
+                    firstIdx.put(mergedStrings.get(i), i);
+            int[] globalRemap = new int[ts.pool.strings.size()];
+            // span name 先按字符串身份映射到首索引（style 身份不影响 span 名）
+            int[] spanRemap = new int[ts.pool.strings.size()];
+            for (int i = 0; i < ts.pool.strings.size(); i++) {
+                Integer j = firstIdx.get(ts.pool.strings.get(i));
+                spanRemap[i] = j == null ? -1 : j;
+            }
+            for (int i = 0; i < ts.pool.strings.size(); i++) {
+                String s = ts.pool.strings.get(i);
+                List<int[]> spans = i < splitStyles.size()
+                        ? splitStyles.get(i) : null;
+                List<int[]> remapped = null;
+                if (spans != null) {
+                    remapped = new ArrayList<int[]>();
+                    for (int[] sp : spans)
+                        remapped.add(new int[]{sp[0] >= 0
+                                && sp[0] < spanRemap.length
+                                && spanRemap[sp[0]] >= 0
+                                ? spanRemap[sp[0]] : sp[0], sp[1], sp[2]});
+                }
+                int found = -1;
+                for (int j = 0; j < mergedStrings.size(); j++) {
+                    if (!mergedStrings.get(j).equals(s)) continue;
+                    List<int[]> ex = mergedStyles.get(j);
+                    if (ex == null && remapped == null) { found = j; break; }
+                    if (ex != null && remapped != null
+                            && stylesEqual(ex, remapped)) { found = j; break; }
+                }
+                if (found < 0) {
+                    found = mergedStrings.size();
+                    mergedStrings.add(s);
+                    mergedStyles.add(remapped);
+                    r.addedGlobalStrings++;
+                    if (remapped != null) r.addedStyles++;
+                    if (!firstIdx.containsKey(s)) firstIdx.put(s, found);
+                }
+                globalRemap[i] = found;
+            }
+            if (!r.conflicts.isEmpty()) return r;
+
+            List<MPkg> basePkgs = parsePackages(base, tb, r);
+            List<MPkg> splitPkgs = parsePackages(split, ts, r);
+            if (!r.conflicts.isEmpty()) return r;
+            // 顶层未知 chunk：split 有而 base 无同字节者拒绝
+            List<byte[]> baseOthers = topOthers(base, tb);
+            for (byte[] o : topOthers(split, ts)) {
+                boolean found = false;
+                for (byte[] b : baseOthers) if (Arrays.equals(b, o)) found = true;
+                if (!found) r.conflicts.add("split 顶层未知 chunk 0x"
+                        + Integer.toHexString(Axml.u16(o, 0)) + " 无 base 对应，拒绝合并");
+            }
+            if (!r.conflicts.isEmpty()) return r;
+
+            Map<Integer, MPkg> mergedById = new HashMap<Integer, MPkg>();
+            List<MPkg> mergedPkgs = new ArrayList<MPkg>();
+            for (MPkg p : basePkgs) { mergedPkgs.add(p); mergedById.put(p.id, p); }
+            for (MPkg sp : splitPkgs) {
+                MPkg mp = mergedById.get(sp.id);
+                if (mp == null && sp.id == 1) {
+                    r.conflicts.add("split 独有框架 packageId=0x01 拒绝并入");
+                    return r;
+                }
+                if (mp == null) {
+                    for (MPkg q : mergedPkgs)
+                        if (q.name.equals(sp.name)) {
+                            r.conflicts.add("split package 同名不同 id: "
+                                    + sp.name + " 0x"
+                                    + Integer.toHexString(sp.id) + " 拒绝并入");
+                            return r;
+                        }
+                }
+                if (mp == null) {
+                    // 独有 package 整包并入：条目全局串索引重映射，key 池不变
+                    for (MType t : sp.types)
+                        for (Map.Entry<Integer, byte[]> e : t.entries.entrySet())
+                            e.setValue(remapEntry(e.getValue(), null, globalRemap));
+                    mergedPkgs.add(sp);
+                    mergedById.put(sp.id, sp);
+                    r.addedPackages++;
+                    r.addedTypeChunks += sp.types.size();
+                    for (MType t : sp.types) r.addedEntries += t.entries.size();
+                    continue;
+                }
+                mergePackage(mp, sp, globalRemap, r);
+                if (!r.conflicts.isEmpty()) return r;
+            }
+            // 合并后全局校验（build 前）：library/staged 的跨 package
+            // 一致性单包内看不全（split 独有包整包并入、不同包各带
+            // 一份 library 声明同一外部包等），须在合并结果上统一查；
+            // 冲突进 conflicts 且不产 data。
+            validateMergedPackages(mergedPkgs, r);
+            if (!r.conflicts.isEmpty()) return r;
+
+            // 拼装 table：头 + 全局池 + base 顶层未知 + packages
+            Axml.Pool gp = new Axml.Pool();
+            gp.strings = tb.pool.strings;
+            gp.utf8 = tb.pool.utf8;
+            gp.flags = tb.pool.flags;
+            applyStyles(gp, mergedStyles);
+            byte[] globalPool = gp.build(mergedStrings);
+            if ((Axml.u32(globalPool, 16) & 1) != 0 && !isSorted(mergedStrings))
+                Axml.put32(globalPool, 16, (int) Axml.u32(globalPool, 16) & ~1);
+            java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+            body.write(globalPool);
+            for (byte[] o : baseOthers) body.write(o);
+            for (MPkg p : mergedPkgs) body.write(buildPackage(p));
+            byte[] out = new byte[12 + body.size()];
+            Axml.put16(out, 0, CHUNK_TABLE);
+            Axml.put16(out, 2, 12);
+            Axml.put32(out, 4, out.length);
+            Axml.put32(out, 8, mergedPkgs.size());
+            System.arraycopy(body.toByteArray(), 0, out, 12, body.size());
+            ConsistencyReport cm = checkConsistency(out);
+            if (!cm.ok) {
+                r.conflicts.add("合并后 arsc 一致性不过，已丢弃: " + cm.problems);
+                return r;
+            }
+            r.data = out;
+            r.notes.add("arsc 真合并: 新增 package=" + r.addedPackages
+                    + " typeChunk=" + r.addedTypeChunks + " 条目=" + r.addedEntries
+                    + " 全局串=" + r.addedGlobalStrings
+                    + " key=" + r.addedKeys + " style=" + r.addedStyles
+                    + " type名=" + r.addedTypeNames
+                    + " spec变更=" + r.specChanged
+                    + " 子chunk条目=" + r.addedOtherEntries
+                    + " 头变更=" + r.headerChanged
+                    + " 相同条目=" + r.identicalEntries);
+            return r;
+        } catch (Exception e) {
+            r.data = null;
+            r.conflicts.add("arsc 合并失败: " + e.getMessage());
+            return r;
+        }
+    }
+
+    /**
+     * 合并后全局校验（build 前，冲突进 r.conflicts、调用方不产 data）：
+     * library 跨包一致——pid 命中表内 package（含本包）时名须与该
+     * package 名一致，pid=1 名须为 android，同名不同 pid / 同 pid
+     * 不同名跨包冲突；staged alias 两端 type 字节不得为 0，
+     * finalized 不得本身是 staged key（断链/环），staged 不得是
+     * 已定义条目（合并后 types 的 entries，含 typeIdOffset）。
+     */
+    private static void validateMergedPackages(List<MPkg> pkgs,
+                                               MergeResult r) {
+        Map<Integer, MPkg> byId = new HashMap<Integer, MPkg>();
+        for (MPkg p : pkgs) byId.put(p.id, p);
+        Map<Integer, String> libNameByPid = new HashMap<Integer, String>();
+        Map<String, Integer> libPidByName = new HashMap<String, Integer>();
+        for (MPkg p : pkgs) {
+            for (Map.Entry<Integer, String> e : p.library.entrySet()) {
+                int pid = e.getKey();
+                String name = e.getValue();
+                if (pid == 1 && !"android".equals(name))
+                    r.conflicts.add("package " + p.name
+                            + " library packageId=0x01 名须为 android，实际 "
+                            + name + "，拒绝合并");
+                MPkg target = byId.get(pid);
+                if (target != null && !target.name.equals(name))
+                    r.conflicts.add("package " + p.name
+                            + " library packageId=0x"
+                            + Integer.toHexString(pid) + " 名 " + name
+                            + " 与表内 package 名 " + target.name
+                            + (pid == p.id ? "（本包）" : "")
+                            + " 不一致，拒绝合并");
+                String prevName = libNameByPid.put(pid, name);
+                if (prevName != null && !prevName.equals(name))
+                    r.conflicts.add("library packageId=0x"
+                            + Integer.toHexString(pid)
+                            + " 跨 package 名不一致: " + prevName
+                            + " / " + name + "（见于 package " + p.name
+                            + "），拒绝合并");
+                Integer prevPid = libPidByName.put(name, pid);
+                if (prevPid != null && prevPid.intValue() != pid)
+                    r.conflicts.add("library 名 " + name
+                            + " 跨 package 对应两个 packageId: 0x"
+                            + Integer.toHexString(prevPid) + " / 0x"
+                            + Integer.toHexString(pid)
+                            + "（见于 package " + p.name + "），拒绝合并");
+            }
+            // 已定义条目 resId 集合（有效 typeId = rawId + typeIdOffset）
+            Set<Integer> defined = new HashSet<Integer>();
+            for (MType t : p.types) {
+                int effType = t.rawId + p.typeIdOffset;
+                if (effType < 1 || effType > 0xff) continue;
+                for (Integer idx : t.entries.keySet())
+                    if (idx >= 0 && idx <= 0xffff)
+                        defined.add((p.id << 24) | (effType << 16) | idx);
+            }
+            for (Map.Entry<Integer, Integer> e
+                    : p.stagedAliases.entrySet()) {
+                int staged = e.getKey();
+                int fin = e.getValue();
+                String pair = String.format(Locale.ROOT,
+                        "0x%08x->0x%08x", staged, fin);
+                if (((staged >>> 16) & 0xff) == 0
+                        || ((fin >>> 16) & 0xff) == 0)
+                    r.conflicts.add("package " + p.name
+                            + " staged alias " + pair
+                            + " 两端 type 字节不得为 0，拒绝合并");
+                if (p.stagedAliases.containsKey(fin))
+                    r.conflicts.add("package " + p.name
+                            + " staged alias " + pair + " 的 finalized 0x"
+                            + String.format(Locale.ROOT, "%08x", fin)
+                            + " 本身是 staged key（断链/环），拒绝合并");
+                if (defined.contains(staged))
+                    r.conflicts.add("package " + p.name
+                            + " staged alias " + pair + " 的 staged 0x"
+                            + String.format(Locale.ROOT, "%08x", staged)
+                            + " 已是已定义条目，拒绝合并");
+            }
+        }
+    }
+
+    /** 已知子 chunk 真并集：library 按 packageId、overlayable 按 name
+     *  （同 name 不同 actor 冲突；同 resId 不同 flags 按位 OR；同 resId
+     *  出现在两个 name 冲突；resId 包字节须等于本 packageId）、
+     *  staged alias 按 stagedResId。引用均为 resId/packageId，不涉池重映射。 */
+    private static void mergeOthers(MPkg mp, MPkg sp, MergeResult r) {
+        for (Map.Entry<Integer, String> e : sp.library.entrySet()) {
+            String cur = mp.library.get(e.getKey());
+            if (cur == null) {
+                for (Map.Entry<Integer, String> b : mp.library.entrySet())
+                    if (b.getValue().equals(e.getValue())) {
+                        r.conflicts.add("package " + mp.name + " library 名 "
+                                + e.getValue() + " 对应两个 packageId，拒绝合并");
+                        return;
+                    }
+                mp.library.put(e.getKey(), e.getValue());
+                r.addedOtherEntries++;
+            } else if (!cur.equals(e.getValue())) {
+                r.conflicts.add("package " + mp.name + " library packageId=0x"
+                        + Integer.toHexString(e.getKey()) + " 名不同: base="
+                        + cur + " split=" + e.getValue());
+                return;
+            }
+        }
+        for (Map.Entry<Integer, Integer> e : sp.stagedAliases.entrySet()) {
+            Integer cur = mp.stagedAliases.get(e.getKey());
+            if (cur == null) {
+                mp.stagedAliases.put(e.getKey(), e.getValue());
+                r.addedOtherEntries++;
+            } else if (!cur.equals(e.getValue())) {
+                r.conflicts.add("package " + mp.name + " staged alias 0x"
+                        + Integer.toHexString(e.getKey()) + " finalized 不同");
+                return;
+            }
+        }
+        // resId -> 已属 overlayable name（跨 name 重复定义冲突）
+        Map<Integer, String> owner = new HashMap<Integer, String>();
+        for (Map.Entry<String, MOverlayable> e : mp.overlayables.entrySet())
+            for (Integer id : e.getValue().policies.keySet())
+                owner.put(id, e.getKey());
+        for (Map.Entry<String, MOverlayable> e : sp.overlayables.entrySet()) {
+            MOverlayable cur = mp.overlayables.get(e.getKey());
+            if (cur != null && !cur.actor.equals(e.getValue().actor)) {
+                r.conflicts.add("package " + mp.name + " overlayable "
+                        + e.getKey() + " actor 不同: base=" + cur.actor
+                        + " split=" + e.getValue().actor);
+                return;
+            }
+            if (cur == null) {
+                cur = new MOverlayable();
+                cur.actor = e.getValue().actor;
+                mp.overlayables.put(e.getKey(), cur);
+                if (e.getValue().policies.isEmpty()) r.addedOtherEntries++; // 空 overlayable 新增计数
+            }
+            for (Map.Entry<Integer, Integer> p
+                    : e.getValue().policies.entrySet()) {
+                int id = p.getKey();
+                if ((id >>> 24) != (mp.id & 0xff)) {
+                    r.conflicts.add("package " + mp.name + " overlayable "
+                            + e.getKey() + " resId 0x"
+                            + Integer.toHexString(id) + " 包字节不符");
+                    return;
+                }
+                String own = owner.get(id);
+                if (own != null && !own.equals(e.getKey())) {
+                    r.conflicts.add("package " + mp.name + " resId 0x"
+                            + Integer.toHexString(id)
+                            + " 同时属 overlayable " + own + " 与 "
+                            + e.getKey() + "，拒绝合并");
+                    return;
+                }
+                Integer flags = cur.policies.get(id);
+                if (flags == null) {
+                    cur.policies.put(id, p.getValue());
+                    owner.put(id, e.getKey());
+                    r.addedOtherEntries++;
+                } else if ((flags | p.getValue()) != flags) {
+                    cur.policies.put(id, flags | p.getValue());
+                    r.addedOtherEntries++;
+                }
+            }
+        }
+    }
+
+    private static void mergePackage(MPkg mp, MPkg sp, int[] globalRemap,
+                                     MergeResult r) {
+        if (!mp.name.equals(sp.name)) {
+            r.conflicts.add("packageId=0x" + Integer.toHexString(mp.id)
+                    + " 包名不同: base=" + mp.name + " split=" + sp.name);
+            return;
+        }
+        if (mp.typeIdOffset != sp.typeIdOffset) {
+            r.conflicts.add("package " + mp.name + " typeIdOffset 不同: base="
+                    + mp.typeIdOffset + " split=" + sp.typeIdOffset);
+            return;
+        }
+        for (byte[] o : sp.others) {
+            boolean found = false;
+            for (byte[] b : mp.others) if (Arrays.equals(b, o)) found = true;
+            if (!found) r.conflicts.add("package " + mp.name + " split 未知子 chunk 0x"
+                    + Integer.toHexString(Axml.u16(o, 0)) + " 无 base 对应，拒绝合并");
+        }
+        if (!r.conflicts.isEmpty()) return;
+        mergeOthers(mp, sp, r);
+        if (!r.conflicts.isEmpty()) return;
+        // 跨 config 同 (typeId,entryIndex) key 名一致性（含包内自洽）
+        {
+            Map<String, String> byIdx = new HashMap<String, String>();
+            Map<String, Integer> byKey = new HashMap<String, Integer>();
+            MPkg[] both = new MPkg[]{mp, sp};
+            for (MPkg pkg : both) {
+                for (MType t : pkg.types) {
+                    for (Map.Entry<Integer, byte[]> e : t.entries.entrySet()) {
+                        int ki = entryKeyIndex(e.getValue());
+                        String kn = ki >= 0 && ki < pkg.keyNames.size()
+                                ? pkg.keyNames.get(ki) : "#" + ki;
+                        String idxKey = t.rawId + ":" + e.getKey();
+                        String prev = byIdx.put(idxKey, kn);
+                        if (prev != null && !prev.equals(kn))
+                            r.conflicts.add("package " + mp.name + " typeId="
+                                    + t.rawId + " entryIndex=" + e.getKey()
+                                    + " 跨 config key 名不同: " + prev
+                                    + " / " + kn);
+                        String keyKey = t.rawId + ":" + kn;
+                        Integer prevIdx = byKey.put(keyKey, e.getKey());
+                        if (prevIdx != null && !prevIdx.equals(e.getKey()))
+                            r.conflicts.add("package " + mp.name + " typeId="
+                                    + t.rawId + " key 名 " + kn
+                                    + " 对应多个 entryIndex: " + prevIdx
+                                    + " / " + e.getKey());
+                    }
+                }
+            }
+            if (!r.conflicts.isEmpty()) return;
+        }
+        // lastPublic 拖带判定须用合并前的 base 池大小/界（见下方扩界）
+        int baseTypeCount = mp.typeNames.size();
+        int baseKeyCount = mp.keyNames.size();
+        int baseLastType = mp.lastPublicType;
+        int baseLastKey = mp.lastPublicKey;
+        // type 名按 rawId-1 对位并集
+        int typeNameCount = Math.max(mp.typeNames.size(), sp.typeNames.size());
+        List<String> mergedTypeNames = new ArrayList<String>();
+        for (int i = 0; i < typeNameCount; i++) {
+            String a = i < mp.typeNames.size() ? mp.typeNames.get(i) : "";
+            String b = i < sp.typeNames.size() ? sp.typeNames.get(i) : "";
+            if (!a.isEmpty() && !b.isEmpty() && !a.equals(b)) {
+                r.conflicts.add("package " + mp.name + " typeId=" + (i + 1)
+                        + " type 名不同: base=" + a + " split=" + b);
+                return;
+            }
+            if (a.isEmpty() && !b.isEmpty()) r.addedTypeNames++;
+            mergedTypeNames.add(a.isEmpty() ? b : a);
+        }
+        mp.typeNames = mergedTypeNames;
+        // key 池并集（base 在前，split 独有追加）+ 重映射
+        Map<String, Integer> keyIdx = new HashMap<String, Integer>();
+        for (int i = 0; i < mp.keyNames.size(); i++)
+            if (!keyIdx.containsKey(mp.keyNames.get(i))) keyIdx.put(mp.keyNames.get(i), i);
+        int[] keyRemap = new int[sp.keyNames.size()];
+        for (int i = 0; i < sp.keyNames.size(); i++) {
+            Integer j = keyIdx.get(sp.keyNames.get(i));
+            if (j == null) {
+                j = mp.keyNames.size();
+                mp.keyNames.add(sp.keyNames.get(i));
+                r.addedKeys++;
+                keyIdx.put(sp.keyNames.get(i), j);
+            }
+            keyRemap[i] = j;
+        }
+        // lastPublicType/Key 随并集（count 排他上界语义；两边 0 保持 0，
+        // 不设为池大小造假全 public）。扩界拖带判定：新界覆盖到的
+        // base 名中，既非 base public、也非 split public 的，是被
+        // 单界连带划入的 base private（典型：split public key
+        // append 在 base 池尾，界跳过中间的 base private key）；
+        // 名单非空保守拒绝并点名，不静默改其 public 属性。界内
+        // 新增若全是 split public（同名 key / 同位 type）或 append
+        // 的 split public 名，则无拖带，正常扩界。
+        int newLastType = Math.min(Math.max(baseLastType,
+                sp.lastPublicType), mp.typeNames.size());
+        int newLastKey = baseLastKey;
+        for (int i = 0; i < sp.lastPublicKey && i < keyRemap.length; i++)
+            newLastKey = Math.max(newLastKey, keyRemap[i] + 1);
+        newLastKey = Math.min(newLastKey, mp.keyNames.size());
+        List<String> draggedTypes = new ArrayList<String>();
+        for (int i = baseLastType;
+                i < newLastType && i < baseTypeCount; i++) {
+            String name = mp.typeNames.get(i);
+            if (name.isEmpty()) continue;
+            boolean splitPublic = i < sp.lastPublicType
+                    && i < sp.typeNames.size()
+                    && name.equals(sp.typeNames.get(i));
+            if (!splitPublic && !draggedTypes.contains(name))
+                draggedTypes.add(name);
+        }
+        java.util.Set<String> splitPublicKeys =
+                new java.util.HashSet<String>();
+        for (int i = 0; i < sp.lastPublicKey
+                && i < sp.keyNames.size(); i++)
+            splitPublicKeys.add(sp.keyNames.get(i));
+        List<String> draggedKeys = new ArrayList<String>();
+        for (int i = baseLastKey;
+                i < newLastKey && i < baseKeyCount; i++) {
+            String name = mp.keyNames.get(i);
+            if (!splitPublicKeys.contains(name)
+                    && !draggedKeys.contains(name))
+                draggedKeys.add(name);
+        }
+        if (!draggedTypes.isEmpty() || !draggedKeys.isEmpty()) {
+            r.conflicts.add("package " + mp.name
+                    + " lastPublic 扩界会拖带 base private 变 public"
+                    + (draggedKeys.isEmpty() ? ""
+                            : " key=" + draggedKeys)
+                    + (draggedTypes.isEmpty() ? ""
+                            : " type=" + draggedTypes)
+                    + "（单界无法精确表达），保守拒绝合并");
+            return;
+        }
+        if (newLastType != baseLastType) {
+            mp.lastPublicType = newLastType;
+            r.headerChanged++;
+            r.notes.add("lastPublicType 界随 type 并集扩到 " + newLastType
+                    + "（无 base private type 被拖带）");
+        }
+        if (newLastKey != baseLastKey) {
+            mp.lastPublicKey = newLastKey;
+            r.headerChanged++;
+            r.notes.add("lastPublicKey 界随 key 并集扩到 " + newLastKey
+                    + "（无 base private key 被拖带：界内新增均为"
+                    + " split public key）");
+        }
+        // spec 并集
+        for (Map.Entry<Integer, int[]> e : sp.specs.entrySet()) {
+            int[] cur = mp.specs.get(e.getKey());
+            if (cur == null) {
+                mp.specs.put(e.getKey(), e.getValue().clone());
+                r.specChanged++;
+            } else {
+                int[] merged = new int[Math.max(cur.length, e.getValue().length)];
+                for (int i = 0; i < merged.length; i++) {
+                    int a = i < cur.length ? cur[i] : 0;
+                    int b = i < e.getValue().length ? e.getValue()[i] : 0;
+                    merged[i] = a | b;
+                }
+                if (!Arrays.equals(cur, merged)) r.specChanged++;
+                mp.specs.put(e.getKey(), merged);
+            }
+        }
+        // spec 扩到覆盖 split 条目下标（feature split 条目可能超出 base spec）
+        for (MType st : sp.types) {
+            int need = 0;
+            for (Integer idx : st.entries.keySet()) need = Math.max(need, idx + 1);
+            int[] cur = mp.specs.get(st.rawId);
+            if (cur == null) { mp.specs.put(st.rawId, new int[need]); r.specChanged++; }
+            else if (cur.length < need) {
+                mp.specs.put(st.rawId, Arrays.copyOf(cur, need));
+                r.specChanged++;
+            }
+        }
+        // type chunk 按 (rawId, config) 合并
+        for (MType st : sp.types) {
+            MType mt = null;
+            for (MType t : mp.types)
+                if (t.rawId == st.rawId && Arrays.equals(t.config, st.config)) mt = t;
+            if (mt == null) {
+                MType nt = new MType();
+                nt.rawId = st.rawId;
+                nt.config = st.config;
+                for (Map.Entry<Integer, byte[]> e : st.entries.entrySet())
+                    nt.entries.put(e.getKey(),
+                            remapEntry(e.getValue(), keyRemap, globalRemap));
+                mp.types.add(nt);
+                r.addedTypeChunks++;
+                r.addedEntries += nt.entries.size();
+                continue;
+            }
+            for (Map.Entry<Integer, byte[]> e : st.entries.entrySet()) {
+                byte[] remapped = remapEntry(e.getValue(), keyRemap, globalRemap);
+                byte[] cur = mt.entries.get(e.getKey());
+                if (cur == null) {
+                    mt.entries.put(e.getKey(), remapped);
+                    r.addedEntries++;
+                } else if (Arrays.equals(cur, remapped)) {
+                    r.identicalEntries++;
+                } else {
+                    r.conflicts.add("package " + mp.name + " typeId=" + st.rawId
+                            + " entryIndex=" + e.getKey()
+                            + " 同 config 条目值不同，拒绝覆盖 base");
+                }
+            }
+        }
+    }
+
+    private static int entryKeyIndex(byte[] blob) {
+        int flags = Axml.u16(blob, 2);
+        if ((flags & ENTRY_COMPACT) != 0) return Axml.u16(blob, 0);
+        return (int) Axml.u32(blob, 4);
+    }
+
+    /** 条目 blob 重映射 key 索引与字符串值全局索引；keyRemap=null 表示 key 不变。 */
+    private static byte[] remapEntry(byte[] blob, int[] keyRemap, int[] globalRemap) {
+        byte[] out = blob.clone();
+        int flags = Axml.u16(out, 2);
+        boolean compact = (flags & ENTRY_COMPACT) != 0;
+        boolean complex = (flags & ENTRY_COMPLEX) != 0;
+        if (keyRemap != null) {
+            if (compact) {
+                int k = Axml.u16(out, 0);
+                if (k >= keyRemap.length)
+                    throw new IllegalArgumentException("compact entry key 索引越界 " + k);
+                if (keyRemap[k] > 0xffff)
+                    throw new IllegalArgumentException("合并后 key 索引超 compact 上限");
+                Axml.put16(out, 0, keyRemap[k]);
+            } else {
+                long k = Axml.u32(out, 4);
+                if (k >= keyRemap.length)
+                    throw new IllegalArgumentException("entry key 索引越界 " + k);
+                Axml.put32(out, 4, keyRemap[(int) k]);
+            }
+        }
+        if (complex) {
+            int entrySize = Axml.u16(out, 0);
+            long mapCount = Axml.u32(out, 12);
+            for (long i = 0; i < mapCount; i++) {
+                int at = entrySize + (int) i * 12;
+                if ((out[at + 7] & 0xff) == VALUE_STRING) {
+                    long v = Axml.u32(out, at + 8);
+                    if (v >= globalRemap.length)
+                        throw new IllegalArgumentException("bag 字符串索引越界 " + v);
+                    Axml.put32(out, at + 8, globalRemap[(int) v]);
+                }
+            }
+        } else if (compact) {
+            if (((flags >>> 8) & 0xff) == VALUE_STRING) {
+                long v = Axml.u32(out, 4);
+                if (v >= globalRemap.length)
+                    throw new IllegalArgumentException("compact 字符串索引越界 " + v);
+                Axml.put32(out, 4, globalRemap[(int) v]);
+            }
+        } else {
+            int entrySize = Axml.u16(out, 0);
+            if ((out[entrySize + 3] & 0xff) == VALUE_STRING) {
+                long v = Axml.u32(out, entrySize + 4);
+                if (v >= globalRemap.length)
+                    throw new IllegalArgumentException("字符串索引越界 " + v);
+                Axml.put32(out, entrySize + 4, globalRemap[(int) v]);
+            }
+        }
+        return out;
+    }
+
+    private static List<List<int[]>> parseStyles(Axml.Pool pool) {
+        List<List<int[]>> out = new ArrayList<List<int[]>>();
+        for (int i = 0; i < pool.styleCount; i++) {
+            List<int[]> spans = null;
+            int pos = pool.styleOffsets[i];
+            while (pos + 4 <= pool.styleData.length) {
+                long name = Axml.u32(pool.styleData, pos);
+                if (name == 0xffffffffL) break;
+                if (pos + 12 > pool.styleData.length) break;
+                if (spans == null) spans = new ArrayList<int[]>();
+                spans.add(new int[]{(int) name,
+                        (int) Axml.u32(pool.styleData, pos + 4),
+                        (int) Axml.u32(pool.styleData, pos + 8)});
+                pos += 12;
+            }
+            out.add(spans);
+        }
+        return out;
+    }
+
+    private static boolean stylesEqual(List<int[]> a, List<int[]> b) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++)
+            if (!Arrays.equals(a.get(i), b.get(i))) return false;
+        return true;
+    }
+
+    private static void applyStyles(Axml.Pool pool, List<List<int[]>> styles) {
+        int count = 0;
+        for (int i = 0; i < styles.size(); i++)
+            if (styles.get(i) != null) count = i + 1;
+        pool.styleCount = count;
+        if (count == 0) {
+            pool.styleOffsets = new int[0];
+            pool.styleData = new byte[0];
+            return;
+        }
+        java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+        pool.styleOffsets = new int[count];
+        for (int i = 0; i < count; i++) {
+            pool.styleOffsets[i] = data.size();
+            List<int[]> spans = styles.get(i);
+            if (spans != null) for (int[] sp : spans) {
+                write32(data, sp[0]); write32(data, sp[1]); write32(data, sp[2]);
+            }
+            write32(data, -1);
+        }
+        pool.styleData = data.toByteArray();
+    }
+
+    private static void write32(java.io.ByteArrayOutputStream out, int v) {
+        out.write(v & 0xff); out.write((v >>> 8) & 0xff);
+        out.write((v >>> 16) & 0xff); out.write((v >>> 24) & 0xff);
+    }
+
+    private static List<byte[]> topOthers(byte[] data, Table t) {
+        List<byte[]> out = new ArrayList<byte[]>();
+        for (int i = 0; i < t.chunkOffs.size(); i++) {
+            int ct = t.chunkTypes.get(i);
+            if (ct == CHUNK_STRING_POOL || ct == CHUNK_PACKAGE) continue;
+            out.add(Arrays.copyOfRange(data, t.chunkOffs.get(i),
+                    t.chunkOffs.get(i) + t.chunkSizes.get(i)));
+        }
+        return out;
+    }
+
+    private static List<MPkg> parsePackages(byte[] data, Table t, MergeResult r) {
+        List<MPkg> out = new ArrayList<MPkg>();
+        for (int c = 0; c < t.chunkOffs.size(); c++) {
+            if (t.chunkTypes.get(c) != CHUNK_PACKAGE) continue;
+            int pkgOff = t.chunkOffs.get(c), pkgSize = t.chunkSizes.get(c);
+            int pkgHeader = Axml.u16(data, pkgOff + 2);
+            MPkg p = new MPkg();
+            p.id = (int) Axml.u32(data, pkgOff + 8);
+            p.name = readPackageName(data, pkgOff + 12);
+            p.header = Arrays.copyOfRange(data, pkgOff, pkgOff + pkgHeader);
+            p.lastPublicType = (int) Axml.u32(data, pkgOff + 272);
+            p.lastPublicKey = (int) Axml.u32(data, pkgOff + 280);
+            p.typeIdOffset = (int) Axml.u32(data, pkgOff + 284);
+            Axml.Pool typePool = subPool(data, pkgOff, pkgSize,
+                    (int) Axml.u32(data, pkgOff + 268), "type", null);
+            Axml.Pool keyPool = subPool(data, pkgOff, pkgSize,
+                    (int) Axml.u32(data, pkgOff + 276), "key", null);
+            if (typePool == null || keyPool == null)
+                throw new IllegalArgumentException("package " + p.name + " type/key 池缺失");
+            if (typePool.styleCount > 0 || keyPool.styleCount > 0)
+                throw new IllegalArgumentException("package " + p.name
+                        + " type/key 池带 style，拒绝合并");
+            p.typeNames = new ArrayList<String>(typePool.strings);
+            p.keyNames = new ArrayList<String>(keyPool.strings);
+            if (p.lastPublicType < 0
+                    || p.lastPublicType > p.typeNames.size()
+                    || p.lastPublicKey < 0
+                    || p.lastPublicKey > p.keyNames.size())
+                r.conflicts.add("package " + p.name + " lastPublicType/Key 越界: "
+                        + p.lastPublicType + "/" + p.typeNames.size() + " "
+                        + p.lastPublicKey + "/" + p.keyNames.size()
+                        + "，拒绝合并");
+            int off = pkgOff + pkgHeader, pkgEnd = pkgOff + pkgSize;
+            int poolChunks = 0;
+            java.util.Set<String> seenTypeCfg = new java.util.HashSet<String>();
+            while (off + 8 <= pkgEnd) {
+                int ct = Axml.u16(data, off);
+                int chs = Axml.u16(data, off + 2);
+                int cs = (int) Axml.u32(data, off + 4);
+                if (cs < 8 || off + cs > pkgEnd) break;
+                if (ct == CHUNK_STRING_POOL) {
+                    // type/key 池已单独解析；多于两个池是额外池，
+                    // 重建会静默丢弃，拒绝合并明示
+                    if (++poolChunks > 2)
+                        r.conflicts.add("package " + p.name
+                                + " 有额外 string pool 子 chunk，拒绝合并");
+                } else if (ct == CHUNK_TYPE_SPEC) {
+                    int id = data[off + 8] & 0xff;
+                    int count = (int) Axml.u32(data, off + 12);
+                    int[] flags = new int[count];
+                    for (int i = 0; i < count; i++)
+                        flags[i] = (int) Axml.u32(data, off + 16 + i * 4);
+                    if (p.specs.put(id, flags) != null)
+                        r.conflicts.add("package " + p.name
+                                + " 重复 type spec id=" + id + "，拒绝合并");
+                } else if (ct == CHUNK_TYPE) {
+                    MType mt = parseMType(data, off, cs, chs);
+                    // 重复 (typeId,config)：运行时认首个、合并认后者
+                    // 会假 identical，拒绝合并明示
+                    String cfgKey = mt.rawId + ":"
+                            + Arrays.toString(mt.config);
+                    if (!seenTypeCfg.add(cfgKey))
+                        r.conflicts.add("package " + p.name
+                                + " 重复 type chunk typeId=" + mt.rawId
+                                + " 同 config，拒绝合并");
+                    p.types.add(mt);
+                } else if (ct == CHUNK_LIBRARY || ct == CHUNK_OVERLAYABLE
+                        || ct == CHUNK_STAGED_ALIAS) {
+                    parseOtherChunk(p, data, off, cs, chs, r);
+                } else {
+                    p.others.add(Arrays.copyOfRange(data, off, off + cs));
+                }
+                off += cs;
+            }
+            if (off != pkgEnd)
+                r.conflicts.add("package " + p.name
+                        + " 子 chunk 链未走满/尾部残余 " + (pkgEnd - off)
+                        + " 字节，拒绝合并");
+            for (MPkg q : out)
+                if (q.id == p.id)
+                    r.conflicts.add("重复 packageId=0x"
+                            + Integer.toHexString(p.id) + "，拒绝合并");
+            out.add(p);
+        }
+        return out;
+    }
+
+    private static MType parseMType(byte[] data, int off, int size, int headerSize) {
+        MType t = new MType();
+        t.rawId = data[off + 8] & 0xff;
+        int flags = data[off + 9] & 0xff;
+        int entryCount = (int) Axml.u32(data, off + 12);
+        int entriesStart = (int) Axml.u32(data, off + 16);
+        int configSize = (int) Axml.u32(data, off + 20);
+        byte[] config = Arrays.copyOfRange(data, off + 20, off + 20 + configSize);
+        int trim = config.length;
+        while (trim > 28 && config[trim - 1] == 0) trim--;
+        trim = Math.min(config.length, (trim + 3) & ~3);
+        t.config = Arrays.copyOf(config, trim);
+        Axml.put32(t.config, 0, trim);
+        boolean sparse = (flags & TYPE_FLAG_SPARSE) != 0;
+        boolean offset16 = (flags & TYPE_FLAG_OFFSET16) != 0;
+        for (int i = 0; i < entryCount; i++) {
+            int entryIndex; long entryOff;
+            if (sparse) {
+                int at = off + headerSize + i * 4;
+                entryIndex = Axml.u16(data, at);
+                entryOff = (long) Axml.u16(data, at + 2) * 4;
+            } else if (offset16) {
+                int v = Axml.u16(data, off + headerSize + i * 2);
+                if (v == 0xffff) continue;
+                entryIndex = i; entryOff = (long) v * 4;
+            } else {
+                long v = Axml.u32(data, off + headerSize + i * 4);
+                if (v == 0xffffffffL) continue;
+                entryIndex = i; entryOff = v;
+            }
+            int entryAt = off + entriesStart + (int) entryOff;
+            int entryFlags = Axml.u16(data, entryAt + 2);
+            int blobLen;
+            if ((entryFlags & ENTRY_COMPACT) != 0) {
+                blobLen = 8;
+            } else if ((entryFlags & ENTRY_COMPLEX) != 0) {
+                blobLen = Axml.u16(data, entryAt)
+                        + (int) Axml.u32(data, entryAt + 12) * 12;
+            } else {
+                blobLen = Axml.u16(data, entryAt) + 8;
+            }
+            if (blobLen < 8 || entryAt + blobLen > off + size)
+                throw new IllegalArgumentException("typeId=" + t.rawId
+                        + " entryIndex=" + entryIndex + " 条目越界");
+            if (t.entries.put(entryIndex,
+                    Arrays.copyOfRange(data, entryAt, entryAt + blobLen)) != null)
+                throw new IllegalArgumentException("typeId=" + t.rawId
+                        + " 重复 entryIndex=" + entryIndex);
+        }
+        return t;
+    }
+
+    private static String readChar16(byte[] d, int off, int chars) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < chars; i++) {
+            int c = Axml.u16(d, off + i * 2);
+            if (c == 0) break;
+            sb.append((char) c);
+        }
+        return sb.toString();
+    }
+
+    private static void writeChar16(byte[] d, int off, int chars, String s) {
+        for (int i = 0; i < chars && i < s.length(); i++)
+            Axml.put16(d, off + i * 2, s.charAt(i));
+    }
+
+    /** 解析 library/overlayable/staged alias 并校验自洽；畸形记冲突。 */
+    private static void parseOtherChunk(MPkg p, byte[] data, int off,
+                                        int size, int headerSize,
+                                        MergeResult r) {
+        int ct = Axml.u16(data, off);
+        String bad = "package " + p.name + " 子 chunk 0x"
+                + Integer.toHexString(ct) + " 畸形，拒绝合并";
+        if (ct == CHUNK_LIBRARY) {
+            if (headerSize != 12 || size < headerSize) {
+                r.conflicts.add(bad); return;
+            }
+            long count = Axml.u32(data, off + 8);
+            if (headerSize + count * 260 != size) {
+                r.conflicts.add(bad); return;
+            }
+            for (int i = 0; i < count; i++) {
+                int at = off + headerSize + i * 260;
+                int pid = (int) Axml.u32(data, at);
+                String name = readChar16(data, at + 4, 128);
+                if (pid < 1 || pid > 255 || name.isEmpty())
+                    r.conflicts.add("package " + p.name
+                            + " library packageId 非法 0x"
+                            + Integer.toHexString(pid) + "，拒绝合并");
+                String cur = p.library.put(pid, name);
+                if (cur != null && !cur.equals(name))
+                    r.conflicts.add("package " + p.name
+                            + " library packageId 重复且名不同，拒绝合并");
+                for (Map.Entry<Integer, String> e : p.library.entrySet())
+                    if (e.getKey() != pid && e.getValue().equals(name))
+                        r.conflicts.add("package " + p.name + " library 名 "
+                                + name + " 对应两个 packageId，拒绝合并");
+            }
+        } else if (ct == CHUNK_STAGED_ALIAS) {
+            if (headerSize != 12 || size < headerSize) {
+                r.conflicts.add(bad); return;
+            }
+            long count = Axml.u32(data, off + 8);
+            if (headerSize + count * 8 != size) {
+                r.conflicts.add(bad); return;
+            }
+            for (int i = 0; i < count; i++) {
+                int at = off + headerSize + i * 8;
+                int staged = (int) Axml.u32(data, at);
+                int fin = (int) Axml.u32(data, at + 4);
+                if (staged == fin
+                        || (staged >>> 24) != (p.id & 0xff)
+                        || (fin >>> 24) != (p.id & 0xff))
+                    r.conflicts.add("package " + p.name
+                            + " staged alias 自指/包字节不符 0x"
+                            + Integer.toHexString(staged) + "->0x"
+                            + Integer.toHexString(fin) + "，拒绝合并");
+                Integer cur = p.stagedAliases.put(staged, fin);
+                if (cur != null && cur != fin)
+                    r.conflicts.add("package " + p.name
+                            + " staged alias 重复且 finalized 不同，拒绝合并");
+            }
+        } else { // overlayable: header 1032 = 8 + name[256] + actor[256]
+            if (headerSize != 1032 || size < headerSize) {
+                r.conflicts.add(bad); return;
+            }
+            String name = readChar16(data, off + 8, 256);
+            String actor = readChar16(data, off + 520, 256);
+            MOverlayable ov = p.overlayables.get(name);
+            if (ov != null && !ov.actor.equals(actor)) {
+                r.conflicts.add("package " + p.name + " overlayable " + name
+                        + " 重复且 actor 不同，拒绝合并");
+                return;
+            }
+            if (ov == null) {
+                ov = new MOverlayable();
+                ov.actor = actor;
+                p.overlayables.put(name, ov);
+            }
+            int at = off + headerSize, end = off + size;
+            while (at + 8 <= end) {
+                int pt = Axml.u16(data, at);
+                int phs = Axml.u16(data, at + 2);
+                int ps = (int) Axml.u32(data, at + 4);
+                if (pt != CHUNK_OVERLAYABLE_POLICY || phs != 16 || ps < phs
+                        || at + ps > end) {
+                    r.conflicts.add(bad); return;
+                }
+                int flags = (int) Axml.u32(data, at + 8);
+                long count = Axml.u32(data, at + 12);
+                if (phs + count * 4 != ps) {
+                    r.conflicts.add(bad); return;
+                }
+                for (int i = 0; i < count; i++) {
+                    int id = (int) Axml.u32(data, at + phs + i * 4);
+                    if ((id >>> 24) != (p.id & 0xff))
+                        r.conflicts.add("package " + p.name
+                                + " overlayable " + name + " resId 0x"
+                                + Integer.toHexString(id)
+                                + " 包字节不符，拒绝合并");
+                    for (Map.Entry<String, MOverlayable> oe
+                            : p.overlayables.entrySet())
+                        if (!oe.getKey().equals(name)
+                                && oe.getValue().policies.containsKey(id))
+                            r.conflicts.add("package " + p.name
+                                    + " resId 0x" + Integer.toHexString(id)
+                                    + " 同时属 overlayable " + oe.getKey()
+                                    + " 与 " + name + "，拒绝合并");
+                    Integer cur = ov.policies.get(id);
+                    ov.policies.put(id, cur == null ? flags : cur | flags);
+                }
+                at += ps;
+            }
+            if (at != end) r.conflicts.add(bad);
+        }
+    }
+
+    private static void buildOthers(MPkg p,
+            java.io.ByteArrayOutputStream body) throws Exception {
+        if (!p.library.isEmpty()) {
+            int size = 12 + p.library.size() * 260;
+            byte[] c = new byte[size];
+            Axml.put16(c, 0, CHUNK_LIBRARY);
+            Axml.put16(c, 2, 12);
+            Axml.put32(c, 4, size);
+            Axml.put32(c, 8, p.library.size());
+            int at = 12;
+            for (Map.Entry<Integer, String> e : p.library.entrySet()) {
+                Axml.put32(c, at, e.getKey());
+                writeChar16(c, at + 4, 128, e.getValue());
+                at += 260;
+            }
+            body.write(c);
+        }
+        for (Map.Entry<String, MOverlayable> e : p.overlayables.entrySet()) {
+            // policy 按 flags 分组，组内 id 排序（TreeMap 迭代序）
+            Map<Integer, List<Integer>> byFlags =
+                    new java.util.TreeMap<Integer, List<Integer>>();
+            for (Map.Entry<Integer, Integer> pol
+                    : e.getValue().policies.entrySet()) {
+                List<Integer> ids = byFlags.get(pol.getValue());
+                if (ids == null) {
+                    ids = new ArrayList<Integer>();
+                    byFlags.put(pol.getValue(), ids);
+                }
+                ids.add(pol.getKey());
+            }
+            int size = 1032;
+            for (List<Integer> ids : byFlags.values())
+                size += 16 + ids.size() * 4;
+            byte[] c = new byte[size];
+            Axml.put16(c, 0, CHUNK_OVERLAYABLE);
+            Axml.put16(c, 2, 1032);
+            Axml.put32(c, 4, size);
+            writeChar16(c, 8, 256, e.getKey());
+            writeChar16(c, 520, 256, e.getValue().actor);
+            int at = 1032;
+            for (Map.Entry<Integer, List<Integer>> g : byFlags.entrySet()) {
+                int ps = 16 + g.getValue().size() * 4;
+                Axml.put16(c, at, CHUNK_OVERLAYABLE_POLICY);
+                Axml.put16(c, at + 2, 16);
+                Axml.put32(c, at + 4, ps);
+                Axml.put32(c, at + 8, g.getKey());
+                Axml.put32(c, at + 12, g.getValue().size());
+                for (int i = 0; i < g.getValue().size(); i++)
+                    Axml.put32(c, at + 16 + i * 4, g.getValue().get(i));
+                at += ps;
+            }
+            body.write(c);
+        }
+        if (!p.stagedAliases.isEmpty()) {
+            int size = 12 + p.stagedAliases.size() * 8;
+            byte[] c = new byte[size];
+            Axml.put16(c, 0, CHUNK_STAGED_ALIAS);
+            Axml.put16(c, 2, 12);
+            Axml.put32(c, 4, size);
+            Axml.put32(c, 8, p.stagedAliases.size());
+            int at = 12;
+            for (Map.Entry<Integer, Integer> e
+                    : p.stagedAliases.entrySet()) {
+                Axml.put32(c, at, e.getKey());
+                Axml.put32(c, at + 4, e.getValue());
+                at += 8;
+            }
+            body.write(c);
+        }
+    }
+
+    private static byte[] buildPackage(MPkg p) throws Exception {
+        Axml.Pool typePool = new Axml.Pool();
+        typePool.strings = p.typeNames; typePool.utf8 = true; typePool.flags = 0x100;
+        byte[] typePoolBytes = typePool.build(p.typeNames);
+        Axml.Pool keyPool = new Axml.Pool();
+        keyPool.strings = p.keyNames; keyPool.utf8 = true; keyPool.flags = 0x100;
+        byte[] keyPoolBytes = keyPool.build(p.keyNames);
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        body.write(typePoolBytes);
+        body.write(keyPoolBytes);
+        for (Map.Entry<Integer, int[]> e : p.specs.entrySet()) {
+            int count = e.getValue().length;
+            byte[] spec = new byte[16 + count * 4];
+            Axml.put16(spec, 0, CHUNK_TYPE_SPEC);
+            Axml.put16(spec, 2, 16);
+            Axml.put32(spec, 4, spec.length);
+            spec[8] = (byte) (int) e.getKey();
+            Axml.put32(spec, 12, count);
+            for (int i = 0; i < count; i++)
+                Axml.put32(spec, 16 + i * 4, e.getValue()[i]);
+            body.write(spec);
+        }
+        for (MType t : p.types) body.write(buildMType(p, t));
+        buildOthers(p, body);
+        for (byte[] o : p.others) body.write(o);
+        byte[] header = p.header.clone();
+        int total = header.length + body.size();
+        Axml.put32(header, 4, total);
+        Axml.put32(header, 268, header.length);
+        Axml.put32(header, 272, p.lastPublicType);
+        Axml.put32(header, 276, header.length + typePoolBytes.length);
+        Axml.put32(header, 280, p.lastPublicKey);
+        Axml.put32(header, 284, p.typeIdOffset);
+        byte[] out = new byte[total];
+        System.arraycopy(header, 0, out, 0, header.length);
+        System.arraycopy(body.toByteArray(), 0, out, header.length, body.size());
+        return out;
+    }
+
+    private static byte[] buildMType(MPkg p, MType t) {
+        int[] spec = p.specs.get(t.rawId);
+        int entryCount = spec != null ? spec.length : 0;
+        for (Integer idx : t.entries.keySet())
+            entryCount = Math.max(entryCount, idx + 1);
+        int headerSize = 20 + ((t.config.length + 3) & ~3);
+        int entriesStart = headerSize + entryCount * 4;
+        java.io.ByteArrayOutputStream entries = new java.io.ByteArrayOutputStream();
+        int[] offsets = new int[entryCount];
+        Arrays.fill(offsets, -1);
+        for (Map.Entry<Integer, byte[]> e : t.entries.entrySet()) {
+            while (entries.size() % 4 != 0) entries.write(0);
+            offsets[e.getKey()] = entries.size();
+            entries.write(e.getValue(), 0, e.getValue().length);
+        }
+        int total = entriesStart + entries.size();
+        total = (total + 3) & ~3;
+        byte[] out = new byte[total];
+        Axml.put16(out, 0, CHUNK_TYPE);
+        Axml.put16(out, 2, headerSize);
+        Axml.put32(out, 4, total);
+        out[8] = (byte) t.rawId;
+        out[9] = 0; // 重建为普通 u32 offset 编码
+        Axml.put32(out, 12, entryCount);
+        Axml.put32(out, 16, entriesStart);
+        System.arraycopy(t.config, 0, out, 20, t.config.length);
+        for (int i = 0; i < entryCount; i++)
+            Axml.put32(out, headerSize + i * 4, offsets[i]);
+        System.arraycopy(entries.toByteArray(), 0, out, entriesStart, entries.size());
+        return out;
     }
 
 }

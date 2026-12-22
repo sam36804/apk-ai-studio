@@ -292,3 +292,21 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
 #updateBarFill{background:linear-gradient(90deg,var(--accent),#9a7bff)}
 .md-quote{border-left-color:var(--accent)}
 .editor-wrap,#editor,pre{border-radius:var(--r-md)}
+
+/* v4.4.4 插件中心 App 图标网格（两级：网格点进详情只看该 App 插件） */
+.lp-app-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
+.lp-app-tile{display:flex;flex-direction:column;align-items:center;gap:3px;padding:14px 6px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-lg);color:var(--text);cursor:pointer;text-align:center;min-width:0}
+.lp-app-tile b{font-size:13.5px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lp-app-pkg{font-size:10.5px;color:var(--muted);max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lp-app-ico{width:52px;height:52px;border-radius:13px;object-fit:contain;flex:none}
+.lp-app-letter{display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700;color:#fff;background:linear-gradient(135deg,var(--accent),#9a7bff)}
+.lp-group .lp-app-ico{width:34px;height:34px;border-radius:9px}
+.lp-group .lp-app-letter{font-size:16px}
+
+/* v4.4.6 真机修复：详情头部/插件行窄屏可换行，标题不竖排按钮不溢出 */
+.lp-detail-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.lp-detail-title{flex:1 1 180px;min-width:min(180px,100%);line-height:1.5;word-break:break-word}
+.lp-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.lp-detail-actions .lp-mini{flex:1 1 auto}
+.lp-row-text{flex:1 1 220px;min-width:min(220px,100%);word-break:break-word;overflow-wrap:anywhere}
+.lp-row-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-left:auto}

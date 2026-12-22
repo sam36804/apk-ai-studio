@@ -8,6 +8,10 @@ import android.provider.OpenableColumns;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.util.Base64;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
@@ -19,6 +23,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.File;
@@ -100,6 +105,7 @@ public class MainActivity extends Activity {
                 new XposedServiceHelper.OnServiceListener(){
                     public void onServiceBind(XposedService service){
                         xposedService=service;
+                        queueJs("window.checkLspScope&&checkLspScope()");
                         // 服务后到：按序号取新补同步（不拿旧盖新）
                         try{
                             String file=PluginConfigProvider
@@ -112,6 +118,7 @@ public class MainActivity extends Activity {
                     }
                     public void onServiceDied(XposedService service){
                         if(xposedService==service)xposedService=null;
+                        queueJs("window.checkLspScope&&checkLspScope()");
                     }
                 });
         }catch(Throwable ignored){}
@@ -498,125 +505,17 @@ public class MainActivity extends Activity {
         return hex.toString();
     }
 
-    private static boolean bytesContain(byte[] hay, byte[] needle) {
-        if (needle.length == 0) return true;
-        outer:
-        for (int i = 0; i + needle.length <= hay.length; i++) {
-            for (int j = 0; j < needle.length; j++)
-                if (hay[i + j] != needle[j]) continue outer;
-            return true;
-        }
-        return false;
-    }
-
     /**
-     * 复核 _splits/.merged 是否名副其实（纯文件逻辑，桌面可测）：
-     * 逐个 split 文件核对工作区对应文件存在且内容一致（lib .so 以任一
-     * split 版本为准，合并时后者覆盖前者）；Manifest 仍声明 split 也算
-     * 未完全合并。返回问题清单，空=复核通过。见标记就报 OK 是假成功：
-     * 合并后删/改文件、冲突未消解、手工写标记都会被这里抓出来。
+     * 复核 _splits/.merged 是否名副其实（纯文件逻辑在 SplitMerge，
+     * 桌面可测）：逐 split 文件核对工作区内容（dex 重编号后以任一
+     * classes*.dex 命中为准、lib .so 以任一 split 版本为准、其余
+     * 须一致、空目录须存在、链接未合并算问题），Manifest 仍声明
+     * split 也算未完全合并。见标记就报 OK 是假成功。
      */
     static java.util.List<String> verifyMergedSplits(File ws) {
-        java.util.List<String> problems = new ArrayList<String>();
-        File splits = new File(ws, "_splits");
-        if (!splits.isDirectory()) {
-            problems.add("无 _splits 目录，.merged 标记无依据");
-            return problems;
-        }
-        File[] dirs = splits.listFiles();
-        java.util.List<File> splitDirs = new ArrayList<File>();
-        if (dirs != null) for (File d : dirs)
-            if (d.isDirectory()
-                    && !java.nio.file.Files.isSymbolicLink(d.toPath()))
-                splitDirs.add(d);
-        java.util.Collections.sort(splitDirs);
-        if (splitDirs.isEmpty()) {
-            problems.add("_splits 里没有 split 子目录，.merged 标记无依据");
-            return problems;
-        }
-        // rel -> 各 split 的源文件
-        java.util.Map<String, java.util.List<Object[]>> byRel =
-                new java.util.TreeMap<String, java.util.List<Object[]>>();
-        for (File d : splitDirs) collectSplitFiles(d, d, "", byRel);
-        for (java.util.Map.Entry<String, java.util.List<Object[]>> e
-                : byRel.entrySet()) {
-            String rel = e.getKey();
-            File dst = new File(ws, rel);
-            if (!dst.isFile()) {
-                problems.add(dst.exists()
-                        ? "不一致: " + rel + "（工作区目标不是普通文件）"
-                        : "缺失: " + rel + "（split 里有，工作区没有）");
-                continue;
-            }
-            try {
-                String dstHash = sha256Hex(dst);
-                boolean isLib = rel.startsWith("lib/") && rel.endsWith(".so");
-                boolean anyMatch = false;
-                java.util.List<String> differ = new ArrayList<String>();
-                for (Object[] src : e.getValue()) {
-                    if (dstHash.equals(sha256Hex((File) src[1])))
-                        anyMatch = true;
-                    else differ.add((String) src[0]);
-                }
-                if (isLib) {
-                    if (!anyMatch) problems.add("不一致: " + rel
-                            + "（与任一 split 的 .so 都不同）");
-                } else if (!differ.isEmpty()) {
-                    problems.add("不一致: " + rel + "（与 split " + differ
-                            + " 不同：冲突保留了 base 版，或合并后被手工改过）");
-                }
-            } catch (Exception ex) {
-                problems.add("无法核对: " + rel + "（" + ex.getMessage() + "）");
-            }
-            if (problems.size() >= 50) {
-                problems.add("…问题过多，只列前 50 条");
-                break;
-            }
-        }
-        File mf = new File(ws, "AndroidManifest.xml");
-        if (mf.isFile()) {
-            try {
-                byte[] data = java.nio.file.Files.readAllBytes(mf.toPath());
-                String[] markers = {"splitName", "isSplitRequired",
-                        "requiredSplitTypes", "splitTypes", "configForSplit"};
-                for (String marker : markers) {
-                    if (bytesContain(data, marker.getBytes("UTF-8"))
-                            || bytesContain(data, marker.getBytes("UTF-16LE"))) {
-                        problems.add("Manifest 仍声明 split 属性（" + marker
-                                + "），单包安装可能报 INSTALL_FAILED_MISSING_SPLIT");
-                        break;
-                    }
-                }
-            } catch (Exception ignored) {}
-        }
-        return problems;
+        return SplitMerge.verify(ws);
     }
 
-    private static void collectSplitFiles(File splitDir, File cur,
-            String relPrefix,
-            java.util.Map<String, java.util.List<Object[]>> byRel) {
-        File[] fs = cur.listFiles();
-        if (fs == null) return;
-        java.util.Arrays.sort(fs);
-        for (File f : fs) {
-            String rel = relPrefix.isEmpty() ? f.getName()
-                    : relPrefix + "/" + f.getName();
-            if (rel.equals("AndroidManifest.xml") || rel.equals(".opened"))
-                continue;
-            if (f.isDirectory()
-                    && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
-                collectSplitFiles(splitDir, f, rel, byRel);
-            } else if (f.isFile()
-                    && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
-                java.util.List<Object[]> list = byRel.get(rel);
-                if (list == null) {
-                    list = new ArrayList<Object[]>();
-                    byRel.put(rel, list);
-                }
-                list.add(new Object[]{splitDir.getName(), f});
-            }
-        }
-    }
     /** 本次调用出现过进程树终止未确认（回调结果须带未确认停止标记）。 */
     private final ConcurrentHashMap<String, Boolean> unconfirmedCallIds =
             new ConcurrentHashMap<String, Boolean>();
@@ -853,6 +752,44 @@ public class MainActivity extends Activity {
             return null;
         }
     }
+    /** root env 标记补杀+确认：su 视角扫 environ 精确匹配
+     *  APK_SANDBOX_WORK=<隔离 work>（标记只作 shell 变量不 export，
+     *  扫描自身 environ 不含标记不误报），杀后复查。
+     *  TRUE=无存活，FALSE=仍有，null=su 不可用/超时（未知）。 */
+    private Boolean suMarkerKillAndCheck(String markerWork) {
+        String su = workingSu;
+        if (su == null || markerWork == null) return null;
+        String marker = "APK_SANDBOX_WORK=" + markerWork;
+        String quoted = "'" + marker.replace("'", "'\\''") + "'";
+        String scan = "for d in /proc/[0-9]*;do pid=${d#/proc/};"
+                + "[ \"$pid\" = \"$$\" ]&&continue;"
+                + "if tr '\\0' '\\n' <$d/environ 2>/dev/null"
+                + "|grep -qxF \"$APK_MARK\";then "
+                + "s=$(cat $d/stat 2>/dev/null);rest=${s##*) };set -- $rest;"
+                + "if [ \"$1\" != Z ]&&[ \"$1\" != X ];then ";
+        String script = "APK_MARK=" + quoted + ";"
+                + scan + "kill -9 $pid 2>/dev/null;fi;fi;done;"
+                + "sleep 1;alive=0;"
+                + scan + "alive=1;fi;fi;done;"
+                + "exit $alive";
+        try {
+            Process k = Runtime.getRuntime().exec(
+                    new String[]{su, "-c", script});
+            try { k.getOutputStream().close(); } catch (Exception ignored) {}
+            if (!k.waitFor(6000, TimeUnit.MILLISECONDS)) {
+                k.destroyForcibly();
+                return null;
+            }
+            int exit = k.exitValue();
+            if (exit == 0) return Boolean.TRUE;
+            if (exit == 1) return Boolean.FALSE;
+            return null;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException)
+                Thread.currentThread().interrupt();
+            return null;
+        }
+    }
     /**
      * 登记进程树中仍存活者到未确认登记表；无存活者且枚举可信才返回
      * true（已确认终止）。主 pid 读不到、/proc 不可扫、root 树无法经
@@ -962,6 +899,43 @@ public class MainActivity extends Activity {
         }
         if (cid != null) unconfirmedCallIds.put(cid, Boolean.TRUE);
         return false;
+    }
+    /**
+     * 沙箱确认失败强制登记未确认哨兵。不能只靠 registerUnconfirmed：
+     * 组外逃逸的标记进程（root/清组）同 uid 枚举不到，组查全灭时它
+     * 会判 alive 空+unknown=false 而清登记不登记，闸门被静默放行。
+     * pgid&gt;0 表示进程组未确认（killConfirmStatus 可经 su 按组
+     * 复查清哨兵）；pgid=0 表示标记未确认/组号不可信，只能等超时
+     * 或手工确认，不拿组全灭冒充标记全灭。组号等于工坊自身
+     * pid/pgid 时降为 0，绝不按组误杀自己。
+     */
+    private void registerSandboxUnconfirmed(int pgid) {
+        int sentinelPgid = pgid;
+        if (sentinelPgid > 0) {
+            try {
+                int myPid = android.os.Process.myPid();
+                int[] selfSt = procStat(myPid);
+                if (sentinelPgid == myPid
+                        || (selfSt != null && sentinelPgid == selfSt[1])
+                        || setsidPath() == null)
+                    sentinelPgid = 0;
+            } catch (Exception ignored) { sentinelPgid = 0; }
+        }
+        int sid = unconfirmedKills.addUnknown(
+                System.currentTimeMillis(), sentinelPgid);
+        String cid = currentCallId.get();
+        if (cid != null) {
+            java.util.Set<Integer> sids = unknownByCall.get(cid);
+            if (sids == null) {
+                sids = java.util.Collections.newSetFromMap(
+                        new ConcurrentHashMap<Integer, Boolean>());
+                java.util.Set<Integer> prev =
+                        unknownByCall.putIfAbsent(cid, sids);
+                if (prev != null) sids = prev;
+            }
+            sids.add(Integer.valueOf(sid));
+            unconfirmedCallIds.put(cid, Boolean.TRUE);
+        }
     }
     /**
      * JS 轮询未确认停止是否已确认：剔除已死 pid，仍有存活者再补杀一轮并
@@ -1510,15 +1484,31 @@ public class MainActivity extends Activity {
             // active 中途换人则对新快照重捕；捕获的是旧快照时命令不得
             // 在新快照未捕获的情况下执行。
             for (int round = 0; round < 3; round++) {
-                String note = captureWorkspaceForShellOnce();
+                Snapshot.Active cur = activeSnap.current();
+                String note = captureWorkspaceForShellOnce(cur);
                 Snapshot.Active now = activeSnap.current();
                 if (now.isEmpty() || activeSnap.isShellCaptured(now.gen))
                     return note;
             }
             throw new Exception("快照捕获失败，shell 命令未执行: active 快照连续切换");
         }
-        private String captureWorkspaceForShellOnce() throws Exception {
-            Snapshot.Active a = activeSnap.current();
+        /** 沙箱专用：捕获必须绑定调用方拿锁时的 active，中途换人/被清
+         *  直接抛错未执行，不捕获别的区冒充本区回滚设防。 */
+        private String captureWorkspaceForShellBound(Snapshot.Active a)
+                throws Exception {
+            Snapshot.Active now = activeSnap.current();
+            if (now.isEmpty() || now.gen != a.gen
+                    || !now.ws.equals(a.ws) || !now.id.equals(a.id))
+                throw new Exception("active 快照已切换，沙箱命令未执行");
+            String note = captureWorkspaceForShellOnce(a);
+            now = activeSnap.current();
+            if (now.isEmpty() || now.gen != a.gen
+                    || !activeSnap.isShellCaptured(a.gen))
+                throw new Exception("active 快照捕获期间已切换，沙箱命令未执行");
+            return note;
+        }
+        private String captureWorkspaceForShellOnce(Snapshot.Active a)
+                throws Exception {
             if (a.isEmpty()) return null;
             if (activeSnap.isShellCaptured(a.gen)) return null;
             File ws = new File(a.ws);
@@ -1542,7 +1532,7 @@ public class MainActivity extends Activity {
                 }
             } catch (Exception ignored) {}
             return "[快照] 执行前已捕获工作区，shell 改动可回滚"
-                    + "（排除区 out/、_splits/、.git/、.orig_hashes、.opened "
+                    + "（排除区 out/、.sandbox/、_splits/、.git/、.orig_hashes、.opened "
                     + "不在快照内，shell 改这些不可回滚；特殊文件同样不可回滚）"
                     + (unrecoverable > 0
                         ? "（其中 " + unrecoverable + " 个文件在捕获前已被改动、不可回滚）"
@@ -1799,6 +1789,13 @@ public class MainActivity extends Activity {
             if ("runShell".equals(m)) return runShell(a.optString(0), a.optBoolean(1));
             if ("runShellTimeout".equals(m))
                 return runShellTimeout(a.optString(0), a.optBoolean(1), a.optInt(2, 60));
+            if ("runShellSandboxed".equals(m))
+                // 注入模式只读命令也走沙箱副本且强制不提交：启发式判定
+                // 漏放的写命令只污染隔离区，丢弃后原区哈希复核
+                return runShellSandboxed(a.optString(0), a.optBoolean(1),
+                        a.optInt(2, 60),
+                        a.optBoolean(3, true)
+                                && !InjectGuard.isInject(workMode));
             if ("dexSearch".equals(m)) return dexSearch(a.optString(0), a.optString(1), a.optString(2));
             if ("packApk".equals(m)) return packApk(a.optString(0), a.optString(1), a.optString(2), a.optInt(3));
             if ("packApkEx".equals(m)) return packApkEx(a.optString(0), a.optString(1), a.optString(2), a.optInt(3), a.optString(4), a.optString(5), a.optString(6), a.optString(7));
@@ -1847,6 +1844,7 @@ public class MainActivity extends Activity {
                 return downloadUpdate(a.optString(0), a.optString(1), a.optLong(2));
             if ("installUpdate".equals(m)) return installUpdate(a.optString(0));
             if ("dexIndex".equals(m)) return dexIndex(a.optString(0));
+            if ("unifiedSearch".equals(m)) return unifiedSearch(a.optString(0), a.optString(1), a.optInt(2, 300));
             if ("dexXref".equals(m)) return dexXref(a.optString(0), a.optString(1), a.optString(2));
             if ("methodDetail".equals(m)) return methodDetail(a.optString(0), a.optString(1), a.optString(2));
             if ("smaliExport".equals(m)) return smaliExport(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4));
@@ -2027,6 +2025,53 @@ public class MainActivity extends Activity {
                     + "处理：打开 Magisk → 超级用户 → 给「APK AI 工坊」授权，"
                     + "或重新打开本应用时在授权弹窗点「允许」；"
                     + "若 Magisk 里没有本应用记录，检查 Magisk 是否隐藏/拒绝列表。";
+        }
+
+        /** 插件中心 App 图标桥：真图标转 96px PNG base64。
+         * 未安装/失败 label=pkg、icon 空、installed=false，不假装；
+         * 已安装但图标读取失败 installed=true、icon 空（前端字母占位）。 */
+        @JavascriptInterface
+        public String appIconInfo(String pkg) {
+            String p = pkg == null ? "" : pkg.trim();
+            JSONObject o = new JSONObject();
+            try {
+                o.put("pkg", p);
+                o.put("label", p);
+                o.put("icon", "");
+                o.put("installed", false);
+                if (p.isEmpty()) return o.toString();
+                PackageManager pm = getPackageManager();
+                ApplicationInfo ai = pm.getApplicationInfo(p, 0);
+                CharSequence label = pm.getApplicationLabel(ai);
+                o.put("label", label == null || label.toString().trim().isEmpty()
+                        ? p : label.toString());
+                o.put("installed", true);
+                try {
+                    Drawable d = pm.getApplicationIcon(ai);
+                    if (d != null) {
+                        Bitmap bmp = Bitmap.createBitmap(96, 96,
+                                Bitmap.Config.ARGB_8888);
+                        Canvas canvas = new Canvas(bmp);
+                        d.setBounds(0, 0, 96, 96);
+                        d.draw(canvas);
+                        ByteArrayOutputStream bos =
+                                new ByteArrayOutputStream();
+                        if (bmp.compress(Bitmap.CompressFormat.PNG, 100, bos))
+                            o.put("icon", Base64.encodeToString(
+                                    bos.toByteArray(), Base64.NO_WRAP));
+                        bmp.recycle();
+                    }
+                } catch (Exception iconErr) {
+                    o.put("icon", "");
+                }
+            } catch (Exception e) {
+                try {
+                    o.put("label", p);
+                    o.put("icon", "");
+                    o.put("installed", false);
+                } catch (Exception ignored) { }
+            }
+            return o.toString();
         }
 
         @JavascriptInterface
@@ -4210,7 +4255,7 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 if(hits.length()>=200)return;
                 String dn=f.getName();
-                if(dn.equals(".snapshots")||dn.equals("out")||dn.equals("_splits"))continue;
+                if(dn.equals(".snapshots")||dn.equals("out")||dn.equals(".sandbox")||dn.equals("_splits"))continue;
                 if(isSymlink(f))continue;
                 if(f.isDirectory()){searchDir(f,kw,hits);continue;}
                 if(f.length()>512*1024)continue;
@@ -4524,8 +4569,15 @@ public class MainActivity extends Activity {
                     +"RemotePreferences/本地镜像（目标进程不会读到这份新配置），请重试保存。";
             return verdict;
         }
-        /** 写文件并回读校验（逐字一致才算落盘），失败重试一次。 */
+        /** 写文件并回读校验（逐字一致才算落盘），失败重试一次。
+         *  超 Provider 上限绝不落盘：读端会把过大文件视为损坏返回
+         *  null，写进去等于把旧配置盖成不可读；直接判失败、旧文件
+         *  保留（保存入口另在落盘前给明确 ERROR，见 lsposedPluginSave）。 */
         private boolean writePluginConfigVerified(String text){
+            try{
+                if(text==null||text.getBytes("UTF-8").length
+                        >PluginConfigProvider.MAX_CONFIG_BYTES)return false;
+            }catch(Exception e){ return false; }
             for(int i=0;i<2;i++){
                 try{
                     writeBytesAtomic(PluginConfigProvider.configFile(
@@ -4539,13 +4591,50 @@ public class MainActivity extends Activity {
         }
         /** 最近一次首次落盘是否真落盘（ListEx saved 真值用）。 */
         private boolean pluginFirstPersistFileOk=false;
-        /** 首次无配置：默认探针真正落盘（带序号盖过旧配置）。 */
+        /**
+         * 配置文件不存在时的首次落盘。先查 remote/local 非空配置：
+         * 有则按序号取新者恢复写回文件再 reconcile 同步各通道，绝不
+         * 落默认探针盖掉已有配置（文件被清/数据迁移后 remote/local
+         * 还在时，默认探针会让已关插件复活、已配插件全丢）；三路皆无
+         * （文件不存在且 remote/local 皆空）才落默认探针。文件存在但
+         * 读不到/损坏（raw=null 且 isFile）返回 null 不覆盖。
+         * reconcilePluginChannels 不回调用本方法、本方法不持锁，
+         * 无递归/死锁；onServiceBind 后到只补同步 remote，不写文件，
+         * 文件恢复统一走这里。
+         */
         private String firstPersistPluginConfig()throws Exception{
             java.io.File f=PluginConfigProvider.configFile(MainActivity.this);
             String raw=PluginConfigProvider.readConfigForHook(MainActivity.this);
             if(raw!=null||f.isFile())return null;
-            long seq=PluginConfig.nextSeq(readPluginPrefs(),
-                    readRemotePluginPrefs());
+            String remote=readRemotePluginPrefs();
+            String local=readPluginPrefs();
+            String best=null;
+            if(remote!=null&&!remote.trim().isEmpty())best=remote;
+            if(local!=null&&!local.trim().isEmpty()
+                    &&(best==null||PluginConfig.seqOf(local)
+                        >PluginConfig.seqOf(best)))
+                best=local;
+            if(best!=null){
+                boolean fileOk=writePluginConfigVerified(best);
+                pluginFirstPersistFileOk=fileOk;
+                if(!fileOk){
+                    pluginSyncState="failed";
+                    long bytes=best.getBytes("UTF-8").length;
+                    pluginSyncWarning=bytes
+                            >PluginConfigProvider.MAX_CONFIG_BYTES
+                        ?"插件配置文件缺失，RemotePreferences/本地镜像里"
+                            +"的旧配置过大（"+bytes+" 字节，超过上限 "
+                            +PluginConfigProvider.MAX_CONFIG_BYTES
+                            +" 字节），未写回文件、也未落默认探针覆盖；"
+                            +"请删减插件后重新保存。"
+                        :"插件配置文件缺失，已从 RemotePreferences/本地"
+                            +"镜像读到旧配置，但写回文件校验失败，未落"
+                            +"默认探针覆盖；请点「重试同步」或重新保存。";
+                    return best;
+                }
+                return reconcilePluginChannels(best);
+            }
+            long seq=PluginConfig.nextSeq(local,remote);
             String first=PluginConfig.withSeq(
                     PluginConfig.defaultText(),seq);
             boolean fileOk=writePluginConfigVerified(first);
@@ -4586,6 +4675,88 @@ public class MainActivity extends Activity {
                 syncPluginChannels(best,true);
             }
             return best;
+        }
+        /** 选定应用后查 LSPosed 作用域是否已勾选该包（libxposed
+         *  service getScope 官方口径）。service 未连接=模块未启用/
+         *  未勾工坊自身，checked=false 明示未知，不假报未勾选。 */
+        @JavascriptInterface
+        public String lsposedScopeStatus(String pkg){
+            try{
+                JSONObject o=new JSONObject();
+                String p=pkg==null?"":pkg.trim();
+                o.put("pkg",p);
+                if(!isValidPkg(p)){o.put("connected",false);
+                    o.put("checked",false);o.put("state","unknown");
+                    o.put("error","包名不合法");
+                    return o.toString();}
+                XposedService svc=xposedService;
+                if(svc==null){o.put("connected",false);
+                    o.put("checked",false);o.put("state","disconnected");
+                    o.put("error","LSPosed service 未连接（模块未启用）");
+                    return o.toString();}
+                java.util.List<String> scope=svc.getScope();
+                if(scope==null){o.put("connected",true);
+                    o.put("checked",false);o.put("state","unknown");
+                    o.put("error","getScope 返回 null");
+                    return o.toString();}
+                o.put("connected",true);
+                boolean checked=scope.contains(p);
+                o.put("checked",checked);
+                o.put("state",checked?"checked":"unchecked");
+                o.put("scopeSize",scope.size());
+                return o.toString();
+            }catch(Throwable t){
+                return "{\"connected\":false,\"checked\":false,\"state\":\"unknown\","
+                    +"\"error\":"+JSONObject.quote(
+                        String.valueOf(t.getMessage()))+"}";
+            }
+        }
+        /** 一键勾选：libxposed requestScope 弹框架确认框，用户在
+         *  LSPosed 确认后回调经 queueJs 通知前端复查；受理不等于
+         *  已勾选，不假成功。 */
+        @JavascriptInterface
+        public String lsposedScopeRequest(String pkg){
+            try{
+                final String p=pkg==null?"":pkg.trim();
+                if(!isValidPkg(p))return "ERROR: 包名不合法: "+p;
+                XposedService svc=xposedService;
+                if(svc==null)return "ERROR: LSPosed service 未连接"
+                    +"（先在 LSPosed 启用「APK AI 工坊」模块再勾选）";
+                java.util.List<String> cur=svc.getScope();
+                if(cur!=null&&cur.contains(p))
+                    return "OK 已勾选 "+p+"（作用域已包含，无需重复）";
+                svc.requestScope(java.util.Collections.singletonList(p),
+                    new XposedService.OnScopeEventListener(){
+                        public void onScopeRequestApproved(
+                                java.util.List<String> approved){
+                            boolean ok=approved!=null&&approved.contains(p);
+                            String why=ok?"":"批准列表不含 "+p;
+                            if(ok){try{
+                                XposedService s2=xposedService;
+                                java.util.List<String> sc=
+                                    s2==null?null:s2.getScope();
+                                ok=sc!=null&&sc.contains(p);
+                                if(!ok)why="批准后 getScope 复查未含 "+p;
+                            }catch(Throwable t){ok=false;
+                                why="批准后复查失败: "+t.getMessage();}}
+                            queueJs("window.__lspScopeEvent&&"
+                                +"__lspScopeEvent("+(ok?"true":"false")+","
+                                +JSONObject.quote(p)+","
+                                +JSONObject.quote(why)+")");
+                        }
+                        public void onScopeRequestFailed(String msg){
+                            queueJs("window.__lspScopeEvent&&"
+                                +"__lspScopeEvent(false,"
+                                +JSONObject.quote(p)+","
+                                +JSONObject.quote(
+                                    msg==null?"":msg)+")");
+                        }
+                    });
+                return "OK 已向 LSPosed 请求勾选 "+p
+                    +"，请在弹出的框架确认框里确认（确认后自动复查）";
+            }catch(Throwable t){
+                return "ERROR: 请求勾选失败: "+t.getMessage();
+            }
         }
         @JavascriptInterface
         public String lsposedPluginList(){
@@ -4677,6 +4848,16 @@ public class MainActivity extends Activity {
                         PluginConfig.seqOf(readRemotePluginPrefs())+1);
                 String serialized=PluginConfig.withSeq(
                         PluginConfig.serialize(list),seq);
+                /* 落盘前按 UTF-8 字节预检 Provider 上限：超限直接
+                   拒绝、不写文件不同步，旧配置保留（写进去读端会
+                   把过大文件视为损坏，等于把旧配置盖成不可读）。 */
+                long serializedBytes=serialized.getBytes("UTF-8").length;
+                if(serializedBytes>PluginConfigProvider.MAX_CONFIG_BYTES)
+                    return "ERROR: 插件配置过大（"+serializedBytes
+                        +" 字节，超过上限 "
+                        +PluginConfigProvider.MAX_CONFIG_BYTES
+                        +" 字节），未保存、未同步，旧配置保留；"
+                        +"请删减插件或缩短名称/文字后重试。";
                 boolean fileOk=writePluginConfigVerified(serialized);
                 String verdict=syncPluginChannels(serialized,fileOk);
                 if("failed".equals(verdict))
@@ -4753,6 +4934,265 @@ public class MainActivity extends Activity {
                         + b.substring(b.length() - tail) + f;
             } catch (InterruptedException e) { return "ERROR: 已取消（命令未执行）"; }
             catch (Exception e) {
+                String m = e.getMessage();
+                return "ERROR: " + (m == null ? e.getClass().getSimpleName() : m);
+            }
+        }
+
+        /**
+         * 真沙箱 shell（v4.4.4 第5阶段）：命令在工作区隔离副本
+         * ws/.sandbox/&lt;id&gt;/work 里跑（cwd/env 指向隔离区），成功且
+         * commit 时 diff 原子提交+哈希复核，失败/超时/取消丢弃隔离区
+         * 并哈希校验原区未污染。与 runShellTimeout 同一把工作区锁、
+         * 同一次执行前快照捕获。root 时 su -c 但 cwd/env 仍隔离区
+         * （Sandbox.wrapRootCommand 显式 cd/export）。无 active 工作区
+         * 明确拒绝不静默直跑——直跑请显式走 runShellTimeout
+         * （前端 sandbox=false）。绝对路径写出隔离区不在保护内，
+         * 结果报告明示边界与原区变化清单。
+         */
+        @JavascriptInterface
+        /** 沙箱主进程正常退出后确认无后台子进程：setsid 时 pgid=主 pid，
+         *  按组查存活；有存活杀组复查，仍活/查不了登记未确认并返回
+         *  false（沙箱拒绝提交）。无 setsid 无法按组确认，不假报。 */
+        private boolean confirmSandboxTreeDead(Process p, boolean root,
+                                               int pid, String markerWork) {
+            if (!confirmSandboxGroupDead(p, root, pid)) return false;
+            return confirmSandboxMarkerDead(p, root, pid, markerWork);
+        }
+        /** 组外逃逸（setsid/disown/覆盖 trap）env 标记确认：存活杀后
+         *  复查，仍活/查不了登记未确认返回 false。正常退出拒绝提交与
+         *  超时/取消杀后确认共用（v4.4.15：钩子杀逃逸不再静默确认，
+         *  root 逃逸 environ 同 uid 扫不到，必须经 su 补查）。
+         *  非 root 命令内 su 提权派生的后台同理扫不到：workingSu 已知
+         *  （peekSu()!=null，只看已确认 su 不主动探测、不弹窗）时一律
+         *  补 suMarker 检查；su 查不了（null/仍存活）登记未确认返回
+         *  false 不假报。workingSu 未知保持同 uid 扫描原路径，清/改
+         *  标记与命令内 su 提权后台测不到的边界由 Sandbox finish
+         *  报告文案明示。 */
+        private boolean confirmSandboxMarkerDead(Process p, boolean root,
+                                                 int pid,
+                                                 String markerWork) {
+            if (markerWork == null) return true;
+            if (root || peekSu() != null) {
+                Boolean dead = suMarkerKillAndCheck(markerWork);
+                if (Boolean.TRUE.equals(dead)) return true;
+                // 标记未确认哨兵 pgid=0：组全灭不能冒充标记全灭
+                registerSandboxUnconfirmed(0);
+                return false;
+            }
+            java.util.List<Integer> marked = Sandbox.envMarkedPids(
+                    new File("/proc"), markerWork);
+            if (marked.isEmpty()) return true;
+            for (int d : marked) {
+                try { android.os.Process.killProcess(d); }
+                catch (Exception ignored) {}
+            }
+            long deadline = System.currentTimeMillis() + 2500;
+            while (System.currentTimeMillis() < deadline) {
+                if (Sandbox.envMarkedPids(new File("/proc"), markerWork)
+                        .isEmpty()) return true;
+                try { Thread.sleep(80); }
+                catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt(); break;
+                }
+            }
+            registerUnconfirmed(p, marked, root, pid);
+            return false;
+        }
+        private boolean confirmSandboxGroupDead(Process p, boolean root,
+                                                int pid) {
+            // 非 root 命令内 su 提权的后台在同组也同 uid 扫不到：
+            // workingSu 已知（peekSu 只看已确认 su，不主动探测弹窗）
+            // 时补 suGroup 检查；未知保持同 uid 原路径，边界见
+            // Sandbox finish 报告文案。
+            boolean suCheck = root || peekSu() != null;
+            if (pid <= 0) pid = processPid(p);
+            if (pid <= 0 || setsidPath() == null || !procScanOk()) {
+                registerUnconfirmed(p, null, root, pid);
+                if (suCheck) registerSandboxUnconfirmed(0);
+                return false;
+            }
+            int myPid = android.os.Process.myPid();
+            java.util.List<Integer> alive = new java.util.ArrayList<Integer>();
+            for (int d : pgidMembers(pid)) if (d != myPid) alive.add(d);
+            if (alive.isEmpty()) {
+                if (!suCheck) return true;
+                Boolean dead = suGroupKillAndCheck(pid, null);
+                if (Boolean.TRUE.equals(dead)) return true;
+                registerSandboxUnconfirmed(pid);
+                return false;
+            }
+            // 有后台存活：杀组后复查
+            killCmdAsync("kill -9 -- -" + pid + " 2>/dev/null");
+            long deadline = System.currentTimeMillis() + 2500;
+            while (System.currentTimeMillis() < deadline) {
+                boolean any = false;
+                for (int d : pgidMembers(pid))
+                    if (d != myPid && procAlive(d)) { any = true; break; }
+                if (!any) {
+                    if (!suCheck) return true;
+                    Boolean dead = suGroupKillAndCheck(pid, null);
+                    if (Boolean.TRUE.equals(dead)) return true;
+                    break;
+                }
+                try { Thread.sleep(80); }
+                catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt(); break;
+                }
+            }
+            registerUnconfirmed(p, alive, root, pid);
+            if (suCheck) registerSandboxUnconfirmed(pid);
+            return false;
+        }
+        public String runShellSandboxed(String cmd, boolean root, int sec,
+                                        boolean commit) {
+            Snapshot.Active a = activeSnap.current();
+            if (a.isEmpty())
+                return "ERROR: 无 active 工作区，无法沙箱执行（命令未执行）；"
+                        + "先打开工作区，或显式 sandbox=false 直跑";
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(a.ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待同工作区锁时取消，命令未执行）";
+            }
+            try { return runShellSandboxedLocked(cmd, root, sec, commit, a); }
+            finally { lock.unlock(); }
+        }
+        private String runShellSandboxedLocked(final String cmd,
+                final boolean root, int sec, boolean commit,
+                Snapshot.Active a) {
+            String ws = a.ws;
+            try {
+                if (cmd == null || cmd.trim().isEmpty()) return "ERROR: 命令为空";
+                checkInterrupted();
+                String snapNote = captureWorkspaceForShellBound(a);
+                final int s = Math.max(1, Math.min(3600, sec));
+                File wsFile = new File(ws);
+                File sandboxRoot = new File(wsFile, ".sandbox");
+                String id = "sb" + System.currentTimeMillis() + "-"
+                        + Integer.toHexString(
+                                (int) (Math.random() * 0x7fffffff));
+                File sandboxDir = new File(sandboxRoot, id);
+                String[] argv;
+                if (root) {
+                    String su = findSu();
+                    if (su == null)
+                        return "ERROR: 无可用 su（命令未执行）\n" + suProbeLog;
+                    argv = wrapSetsid(new String[]{su, "-c",
+                            Sandbox.wrapRootCommand(cmd,
+                                    new File(sandboxDir, "work"),
+                                    new File(sandboxDir, "home"),
+                                    new File(sandboxDir, "tmp"),
+                                    Sandbox.trapPrefixFor(new File(
+                                            sandboxDir, "tmp/.bgjobs")
+                                            .getAbsolutePath()))});
+                } else {
+                    argv = wrapSetsid(new String[]{"sh", "-c", cmd});
+                }
+                Sandbox.Options opt = new Sandbox.Options();
+                opt.id = id;
+                opt.argv = argv;
+                opt.commit = commit;
+                opt.timeoutMs = s * 1000L;
+                opt.cancel = new Sandbox.CancelCheck() {
+                    public boolean cancelled() { return isCancelledCall(); }
+                };
+                final String cid = currentCallId.get();
+                final int[] sandboxPid = new int[]{-1};
+                opt.hook = new Sandbox.ProcessHook() {
+                    public void onStart(Process p) {
+                        sandboxPid[0] = processPid(p);
+                        if (cid != null) runningProcs.put(cid, p);
+                    }
+                    public void onEnd(Process p) {
+                        if (cid != null) runningProcs.remove(cid, p);
+                    }
+                    public boolean killAndConfirm(Process p) {
+                        if (!MainActivity.this.killAndConfirm(p, 2500, root))
+                            return false;
+                        // 非 root 命令内 su 提权的同组后台 killAndConfirm
+                        // 同 uid 查不到：workingSu 已知时补 su 组确认
+                        // （peekSu 不主动探测弹窗），查不了登记未确认
+                        if (!root && peekSu() != null
+                                && !confirmSandboxGroupDead(p, root,
+                                        sandboxPid[0]))
+                            return false;
+                        // 树/组已确认不等于组外逃逸已灭：标记补查杀后
+                        // 复查，未确认登记闸门并返回 false，不静默放行
+                        return confirmSandboxMarkerDead(p, root,
+                                sandboxPid[0],
+                                new File(sandboxDir, "work")
+                                        .getAbsolutePath());
+                    }
+                    public boolean confirmTreeDead(Process p) {
+                        return confirmSandboxTreeDead(p, root, sandboxPid[0],
+                                new File(sandboxDir, "work")
+                                        .getAbsolutePath());
+                    }
+                };
+                Sandbox.Result r = Sandbox.run(wsFile, sandboxRoot, cmd, opt);
+                StringBuilder body = new StringBuilder(
+                        sanitizeStopMarker(r.stdout));
+                if (!r.stderr.trim().isEmpty())
+                    body.append("\n[stderr]\n")
+                            .append(sanitizeStopMarker(r.stderr));
+                StringBuilder footer = new StringBuilder();
+                if (r.cancelled)
+                    footer.append(r.killedConfirmed
+                            ? "\n[已停止：以上为已输出部分，进程树已确认终止]"
+                            : "\n[未确认停止：以上为已输出部分，进程树终止未确认"
+                              + "（可能仍有子进程），确认终止前不会开始下一任务]");
+                if (r.timeout)
+                    footer.append("\n[超时 ").append(s).append(" 秒，")
+                            .append(r.killedConfirmed
+                                    ? "进程树已确认终止，以上为已输出部分]"
+                                    : "未确认停止：进程树终止未确认（可能仍有子进程），"
+                                      + "以上为已输出部分，确认终止前不会开始下一任务]");
+                if (r.truncated)
+                    footer.append("\n[输出过长，保存部分已截断]");
+                footer.append("\n[exit=").append(r.exit).append("]");
+                footer.append("\n").append(sanitizeStopMarker(r.report));
+                if (snapNote != null) footer.append("\n").append(snapNote);
+                String b = body.toString(), f = footer.toString();
+                String out;
+                final int CAP = 30000;
+                if (b.length() + f.length() <= CAP) out = b + f;
+                else {
+                    int keep = Math.max(0, CAP - f.length());
+                    int head = keep * 2 / 3, tail = keep - head;
+                    out = b.substring(0, head)
+                            + "\n…(截断，共 " + b.length() + " 字，省略 "
+                            + (b.length() - keep) + " 字)…\n"
+                            + b.substring(b.length() - tail) + f;
+                }
+                if (!r.executed)
+                    return "ERROR: 沙箱拒绝执行: " + r.error + "\n" + out;
+                /* 清理残留降格 partial+ok=false，但 committed 是真值：
+                   已提交只报 PARTIAL 已提交+残留，绝不报未提交；
+                   commit=false 成功但残留同样 PARTIAL 明示未落原区。 */
+                if (r.partial && r.committed)
+                    return "PARTIAL 沙箱改动已提交（提交复核见报告），"
+                            + "但隔离区清理残留未删 "
+                            + r.cleanupResidue.size() + " 项: "
+                            + (r.cleanupResidue.isEmpty() ? ""
+                                : r.cleanupResidue.get(0))
+                            + "（全部残留路径见报告）\n" + out;
+                if (r.partial && r.cleanupFailed && !commit
+                        && r.exit == 0 && !r.timeout && !r.cancelled
+                        && r.originalChecked && r.originalUnchanged)
+                    return "PARTIAL commit=false 未落原区（只报告 diff），"
+                            + "但隔离区清理残留未删 "
+                            + r.cleanupResidue.size() + " 项: "
+                            + (r.cleanupResidue.isEmpty() ? ""
+                                : r.cleanupResidue.get(0))
+                            + "（全部残留路径见报告）\n" + out;
+                if (!r.ok)
+                    return "ERROR: 沙箱未成功/未提交: " + r.error + "\n" + out;
+                return out;
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（命令未执行）";
+            } catch (Exception e) {
                 String m = e.getMessage();
                 return "ERROR: " + (m == null ? e.getClass().getSimpleName() : m);
             }
@@ -6299,46 +6739,48 @@ public class MainActivity extends Activity {
         // ---- v3.5 任务中心桥接 ----
         /**
          * 取工作区 dex 索引（哈希缓存）：先流式算文件内容哈希，
-         * 命中直接复用；未命中才读入全部 dex 建索引，建前核对
-         * 读入字节哈希与文件哈希一致（文件在索引期间被改则报错
+         * 命中直接复用；未命中走 DexIndex.fromFiles 文件窗口源
+         * 分段读建索引（v4.4.0 大包索引，不再把全部 dex 读进
+         * 堆），建后复核文件哈希（文件在索引期间被改则报错
          * 重试，不把新内容挂到旧哈希下）。无 dex 返回 null。
          * 加载抛 Throwable（含 OOM）不缓存、原样上抛给调用方明示。
          */
-        private DexIndex dexIndexFor(String ws) throws Throwable {
+        private DexIndexCache<DexIndex>.Lease dexIndexFor(String ws) throws Throwable {
             final java.util.List<File> fs = wsDexFiles(ws);
             if (fs.isEmpty()) return null;
             checkInterrupted();
             final String hash = DexIndexCache.hashFiles(fs);
             checkInterrupted();
-            DexIndex idx = dexIndexCache.get(hash,
+            DexIndexCache<DexIndex>.Lease lease = dexIndexCache.acquire(hash,
                     new DexIndexCache.Loader<DexIndex>() {
                 public DexIndex load() throws Throwable {
                     checkInterrupted();
-                    byte[][] arr = new byte[fs.size()][];
-                    java.util.List<String> names =
-                            new ArrayList<String>();
-                    for (int i = 0; i < fs.size(); i++) {
-                        arr[i] = java.nio.file.Files.readAllBytes(
-                                fs.get(i).toPath());
-                        names.add(fs.get(i).getName());
-                        checkInterrupted();
+                    try {
+                        return DexIndex.fromFiles(fs);
+                    } catch (IllegalStateException e) {
+                        // 索引内部取消检查点抛 IllegalStateException，
+                        // 映射回 InterruptedException 走统一取消文案
+                        if (Thread.currentThread().isInterrupted())
+                            throw new InterruptedException("已取消（dex 索引中断）");
+                        throw e;
                     }
-                    if (!hash.equals(DexIndexCache.hashBytes(names, arr)))
-                        throw new java.io.IOException(
-                                "dex 文件在索引期间发生变化，请重试");
-                    return new DexIndex(arr);
                     }
                 });
             // 竞态复核：哈希计算/缓存命中与使用之间 dex 可能已被改
             // （另一工具刚落盘），拿旧索引当现内容会误报。复读哈希
             // 不一致就清缓存报错重试，不静默用过期索引。
-            checkInterrupted();
-            if (!hash.equals(DexIndexCache.hashFiles(fs))) {
-                dexIndexCache.clear();
-                throw new java.io.IOException(
-                        "dex 文件在索引期间发生变化，请重试");
+            try {
+                checkInterrupted();
+                if (!hash.equals(DexIndexCache.hashFiles(fs))) {
+                    dexIndexCache.clearIfKey(hash);
+                    throw new java.io.IOException(
+                            "dex 文件在索引期间发生变化，请重试");
+                }
+            } catch (Throwable e) {
+                lease.close(); // 取消/哈希异常不得漏租约（fd 永不释放）
+                throw e;
             }
-            return idx;
+            return lease;
         }
         private String dexError(String what, Throwable e) {
             if (e instanceof InterruptedException) return "ERROR: 已取消";
@@ -6352,30 +6794,118 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String dexIndex(String ws) {
             try {
-                DexIndex idx = dexIndexFor(ws);
-                if (idx == null) return "ERROR: 工作区无 classes*.dex";
-                return idx.indexSummary();
+                DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
+                if (lease == null) return "ERROR: 工作区无 classes*.dex";
+                try { return lease.get().indexSummary(); }
+                finally { lease.close(); }
             } catch (Throwable e) { return dexError("dex 索引", e); }
+        }
+        /**
+         * v4.4.2 统一搜索：跨 dex 类/方法/字段/字符串（哈希缓存
+         * 文件窗口索引，不整份 dex 进堆）+ 工作区文本/assets
+         * 逐行流式。结果结构化带跳转目标（smali 参数/文件行）。
+         * 无 dex 时只搜文件并明示，不假装搜过 dex。
+         */
+        public String unifiedSearch(String ws, String keyword, int limit) {
+            try {
+                if (keyword == null || keyword.trim().isEmpty())
+                    return "ERROR: 填关键词";
+                File root = new File(ws == null ? "" : ws);
+                if (!root.isDirectory())
+                    return "ERROR: 工作区目录不存在：" + ws;
+                DexIndex idx = null;
+                DexIndexCache<DexIndex>.Lease lease = null;
+                java.util.List<String> dexNames =
+                        new ArrayList<String>();
+                String dexErr = null;
+                try {
+                    lease = dexIndexFor(ws);
+                    idx = lease == null ? null : lease.get();
+                    for (File f : wsDexFiles(ws)) dexNames.add(f.getName());
+                } catch (InterruptedException e) {
+                    throw e;
+                } catch (Throwable e) {
+                    dexErr = e.getClass().getSimpleName() + ": "
+                            + e.getMessage();
+                }
+                UnifiedSearch.Result r;
+                try {
+                    r = UnifiedSearch.search(
+                        root, keyword, limit, idx, dexNames,
+                        new UnifiedSearch.CancelCheck() {
+                            public void check()
+                                    throws InterruptedException {
+                                checkInterrupted();
+                            }
+                        });
+                } finally { if (lease != null) lease.close(); }
+                if (dexErr != null)
+                    r.errors.add(0, "dex 索引失败（本次只搜了文件）: "
+                            + dexErr);
+                JSONObject o = new JSONObject();
+                o.put("total", r.total);
+                o.put("truncated", r.truncated);
+                o.put("dexCount", r.dexCount);
+                o.put("filesScanned", r.filesScanned);
+                o.put("filesSkippedBinary", r.filesSkippedBinary);
+                o.put("longLinesTruncated", r.longLinesTruncated);
+                JSONObject byKind = new JSONObject();
+                for (java.util.Map.Entry<String, Integer> e
+                        : r.totalByKind.entrySet())
+                    byKind.put(e.getKey(), e.getValue().intValue());
+                o.put("totalByKind", byKind);
+                JSONObject shownKind = new JSONObject();
+                for (java.util.Map.Entry<String, Integer> e
+                        : r.shownByKind.entrySet())
+                    shownKind.put(e.getKey(), e.getValue().intValue());
+                o.put("shownByKind", shownKind);
+                JSONArray errs = new JSONArray();
+                for (String e : r.errors) errs.put(e);
+                o.put("errors", errs);
+                JSONArray hits = new JSONArray();
+                for (UnifiedSearch.Hit h : r.hits) {
+                    JSONObject j = new JSONObject();
+                    j.put("kind", h.kind);
+                    j.put("title", h.title);
+                    j.put("detail", h.detail);
+                    j.put("dexName", h.dexName);
+                    j.put("owner", h.owner);
+                    j.put("name", h.name);
+                    j.put("signature", h.signature);
+                    j.put("defined", h.defined);
+                    j.put("path", h.path);
+                    j.put("line", h.line);
+                    hits.put(j);
+                }
+                o.put("hits", hits);
+                return o.toString();
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消";
+            } catch (Exception e) {
+                return "ERROR: " + e.getMessage();
+            }
         }
         @JavascriptInterface
         public String dexXref(String ws, String kind, String query) {
             try {
-                DexIndex idx = dexIndexFor(ws);
-                if (idx == null) return "ERROR: 工作区无 classes*.dex";
-                return idx.xrefText(kind == null ? "" : kind,
-                        query == null ? "" : query, 200);
+                DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
+                if (lease == null) return "ERROR: 工作区无 classes*.dex";
+                try { return lease.get().xrefText(kind == null ? "" : kind,
+                        query == null ? "" : query, 200); }
+                finally { lease.close(); }
             } catch (Throwable e) { return dexError("xref", e); }
         }
         @JavascriptInterface
         public String methodDetail(String ws, String cls, String method) {
             try {
-                DexIndex idx = dexIndexFor(ws);
-                if (idx == null) return "ERROR: 工作区无 classes*.dex";
-                return idx.methodDetailText(
+                DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
+                if (lease == null) return "ERROR: 工作区无 classes*.dex";
+                try { return lease.get().methodDetailText(
                         (cls == null ? "" : cls) + "->"
                         + (method == null ? "" : method))
                         + "\n注：smali 风格反汇编子集，未覆盖指令已标注；"
-                        + "Java 反编译未集成 JADX，不冒充。";
+                        + "Java 反编译未集成 JADX，不冒充。"; }
+                finally { lease.close(); }
             } catch (Throwable e) { return dexError("方法详情", e); }
         }
 
@@ -6412,11 +6942,13 @@ public class MainActivity extends Activity {
                 reason.append("工作区无 classes*.dex");
                 return null;
             }
-            DexIndex idx = dexIndexFor(ws);
-            if (idx == null) {
+            DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
+            if (lease == null) {
                 reason.append("工作区无 classes*.dex");
                 return null;
             }
+            DexIndex idx = lease.get();
+            try {
             int dexIdx = -1;
             if (method == null || method.isEmpty()) {
                 DexIndex.ClassEntry ce = idx.classEntry(cls);
@@ -6425,7 +6957,7 @@ public class MainActivity extends Activity {
                     return null;
                 }
                 dexIdx = ce.dexIndex;
-                duplicateCount[0] = Math.max(1, ce.occurrences);
+                duplicateCount[0] = Math.max(1, ce.definedCount);
             } else {
                 DexIndex.MethodDetail d = idx.methodDetail(cls, method,
                         signature == null || signature.isEmpty()
@@ -6463,6 +6995,7 @@ public class MainActivity extends Activity {
                 return null;
             }
             return f;
+            } finally { lease.close(); }
         }
 
         public String smaliExport(String ws, String cls, String method,
@@ -7185,11 +7718,9 @@ public class MainActivity extends Activity {
             finally { lock.unlock(); }
         }
         private String mergeSplitsLocked(String ws) {
-            // counts: copied, libOverwritten, conflicts, identical
-            int[] counts = new int[4];
-            StringBuilder conflictList = new StringBuilder();
-            java.util.Map<String, String> libWinner =
-                    new java.util.TreeMap<String, String>();
+            // 合并计数/明细在 SplitMerge.Result（dex 重编号、arsc/lib
+            // 冲突策略、链接/签名跳过都在 SplitMerge 明示不静默丢）
+            SplitMerge.Result mr = new SplitMerge.Result();
             try {
                 checkInterrupted();
                 File splits = new File(ws, "_splits");
@@ -7217,7 +7748,7 @@ public class MainActivity extends Activity {
                             + "\n合法消解途径：缺失文件直接再点合并即可补齐；"
                             + "不一致文件先决定保留哪版——保留 split 版就删/改名工作区冲突文件后重合并，"
                             + "保留工作区版就接受 PARTIAL（不要手写 .merged 冒充已合并）；"
-                            + "Manifest split 属性目前无自动清除途径，只能 base 与 split 一起安装或接受单 base 警告。";
+                            + "Manifest split 属性自动清除未生效时，只能 base 与 split 一起安装或接受单 base 警告。";
                 }
                 File[] dirs = splits.listFiles();
                 if (dirs == null) return "ERROR: 无法列出 _splits 目录，未合并";
@@ -7235,11 +7766,9 @@ public class MainActivity extends Activity {
                 // 合并前整区捕获一次，冲突覆盖/新增都可回滚；失败不合并
                 captureChecked(new File(ws).getAbsolutePath());
                 java.util.Collections.sort(splitDirs);
-                for (File d : splitDirs) {
-                    mergeDir(d, new File(ws), "", d.getName(), counts,
-                            conflictList, libWinner);
-                }
-                if (counts[0] == 0 && counts[3] == 0 && counts[2] == 0)
+                mr = SplitMerge.merge(new File(ws), splitDirs);
+                if (mr.copied == 0 && mr.identical == 0 && mr.conflicts == 0
+                        && mr.skippedSignatures.isEmpty())
                     return "ERROR: split 子目录里没有可合并文件，空转未合并（未写 .merged 标记）";
                 // 清 Manifest split 属性：Axml.Edit 若提供 clear/remove split 字段则用，
                 // 否则若 Manifest 确有 split 属性，如实 PARTIAL 且不写 .merged。
@@ -7269,31 +7798,35 @@ public class MainActivity extends Activity {
                     cleared = false;
                     splitAttrLeft = true;
                     splitAttrNote = "Manifest split 属性清理失败: " + e.getMessage();
-                    return finishMerge(ws, splits, counts, conflictList,
-                            libWinner, splitAttrNote, true);
+                    return finishMerge(ws, splits, mr, splitAttrNote, true);
                 }
-                if (cleared) {
-                    splitAttrNote = "Manifest split 属性已清除。";
+                if (cleared && !manifestIndicatesSplit(mf)) {
+                    splitAttrNote = "Manifest split 属性已自动清除"
+                            + "（splitName/isSplitRequired/requiredSplitTypes"
+                            + "/splitTypes/configForSplit，落盘后结构化复核无残留）。";
+                } else if (cleared) {
+                    splitAttrLeft = true;
+                    splitAttrNote = "Manifest split 属性清除后复核仍有残留"
+                            + "，未写 .merged 标记，可重合并。";
                 } else if (manifestIndicatesSplit(mf)) {
                     splitAttrLeft = true;
                     splitAttrNote = "Manifest 的 split 相关属性未自动清除"
-                            + "（Axml 尚无此能力），合并包安装可能报 "
+                            + "（清除未生效），合并包安装可能报 "
                             + "INSTALL_FAILED_MISSING_SPLIT（缺少 split 分包）；"
                             + "此为实验性合并，未写 .merged 标记，可重合并。";
                 } else {
                     splitAttrNote = "Manifest 未检出 split 属性。";
                 }
-                return finishMerge(ws, splits, counts, conflictList, libWinner,
-                        splitAttrNote, splitAttrLeft);
+                return finishMerge(ws, splits, mr, splitAttrNote, splitAttrLeft);
             } catch (InterruptedException e) {
-                return "PARTIAL 已取消：已合并文件 " + counts[0]
-                        + " 个（lib 覆盖 " + counts[1] + "，冲突跳过 "
-                        + counts[2] + "），未写 .merged 标记，可重新合并";
+                return "PARTIAL 已取消：已合并文件 " + mr.copied
+                        + " 个（lib 覆盖 " + mr.libOverwritten + "，冲突跳过 "
+                        + mr.conflicts + "），未写 .merged 标记，可重新合并";
             }
             catch (Exception e) {
-                return counts[0] > 0
+                return mr.copied > 0
                         ? "PARTIAL 合并中断：" + e.getMessage() + "（已合并 "
-                                + counts[0] + " 个文件，未写 .merged 标记，可重新合并）"
+                                + mr.copied + " 个文件，未写 .merged 标记，可重新合并）"
                         : "ERROR: " + e.getMessage();
             }
         }
@@ -7326,71 +7859,82 @@ public class MainActivity extends Activity {
             return null;
         }
 
-        /**
-         * split 名是否声明 rel 的 ABI（如 split_config.arm64_v8a 对
-         * lib/arm64-v8a/）。精确边界匹配：子串命中不算（x86_64 含
-         * x86、armeabi_v7a 含 armeabi 都不是声明该 ABI），ABI 前须
-         * 是分隔符、后须是分隔符/结尾且不能是下划线续接。
-         */
-        private boolean splitMatchesAbi(String splitName, String rel) {
-            String[] parts = rel.split("/");
-            if (parts.length < 3 || !"lib".equals(parts[0])) return false;
-            String abi = parts[1].replace('-', '_')
-                    .toLowerCase(java.util.Locale.US);
-            String name = splitName.replace('-', '_')
-                    .toLowerCase(java.util.Locale.US);
-            int from = 0;
-            while (true) {
-                int i = name.indexOf(abi, from);
-                if (i < 0) return false;
-                boolean beforeOk = i == 0
-                        || !Character.isLetterOrDigit(name.charAt(i - 1));
-                int end = i + abi.length();
-                boolean afterOk = end == name.length()
-                        || (name.charAt(end) != '_'
-                            && !Character.isLetterOrDigit(name.charAt(end)));
-                if (beforeOk && afterOk) return true;
-                from = i + 1;
-            }
-        }
-
-        private String finishMerge(String ws, File splits, int[] counts,
-                                   StringBuilder conflictList,
-                                   java.util.Map<String, String> libWinner,
+        private String finishMerge(String ws, File splits,
+                                   SplitMerge.Result mr,
                                    String splitAttrNote, boolean splitAttrLeft) {
-            boolean partial = counts[2] > 0 || splitAttrLeft;
+            boolean partial = mr.conflicts > 0 || splitAttrLeft;
             StringBuilder report = new StringBuilder();
             report.append(partial ? "PARTIAL" : "OK")
-                    .append(" 已合并 split 文件 ").append(counts[0])
-                    .append(" 个到工作区（lib 覆盖 ").append(counts[1])
-                    .append(" 个，冲突跳过 ").append(counts[2])
-                    .append(" 个，已相同跳过 ").append(counts[3]).append(" 个）。\n")
+                    .append(" 已合并 split 文件 ").append(mr.copied)
+                    .append(" 个到工作区（lib 覆盖 ").append(mr.libOverwritten)
+                    .append(" 个，冲突跳过 ").append(mr.conflicts)
+                    .append(" 个，已相同跳过 ").append(mr.identical).append(" 个）。\n")
                     .append(splitAttrNote);
-            if (!libWinner.isEmpty()) {
-                report.append("\nlib 覆盖胜者（同名 .so 以后合并的 split 为准）：");
+            if (!mr.renamedDex.isEmpty()) {
+                report.append("\ndex 重编号并入（split dex 与工作区同名不同"
+                        + "内容，不丢 dex；序号连续性打包前再校验）：");
+                for (String line : mr.renamedDex)
+                    report.append("\n  ").append(line);
+            }
+            if (!mr.mergedArsc.isEmpty()) {
+                report.append("\nresources.arsc 真合并（新 config 并入、"
+                        + "同 config 补缺失条目；冲突条目在下方冲突清单）：");
+                for (String line : mr.mergedArsc)
+                    report.append("\n  ").append(line);
+            }
+            if (!mr.libWinner.isEmpty()) {
+                report.append("\nlib 覆盖胜者（同名 .so 以声明该 ABI 的"
+                        + " split 为准，未声明者不覆盖已有 split 版）：");
                 int shown = 0;
-                for (java.util.Map.Entry<String, String> e : libWinner.entrySet()) {
+                for (java.util.Map.Entry<String, String> e
+                        : mr.libWinner.entrySet()) {
                     if (++shown > 50) {
-                        report.append("\n  …共 ").append(libWinner.size()).append(" 个");
+                        report.append("\n  …共 ").append(mr.libWinner.size())
+                                .append(" 个");
                         break;
                     }
                     report.append("\n  ").append(e.getKey())
                             .append(" <- ").append(e.getValue());
                 }
             }
-            if (counts[2] > 0)
-                report.append("\n冲突（保留 base 版本，dex/arsc/res 冲突可能导致资源 id 不一致）：\n")
-                        .append(conflictList);
+            if (!mr.skippedSignatures.isEmpty()) {
+                report.append("\n跳过 split 旧签名文件 ")
+                        .append(mr.skippedSignatures.size())
+                        .append(" 个（重签名时本就去除，不进工作区）：");
+                for (int i = 0; i < Math.min(10, mr.skippedSignatures.size()); i++)
+                    report.append("\n  ").append(mr.skippedSignatures.get(i));
+            }
+            if (mr.conflicts > 0)
+                report.append("\n冲突（保留工作区版本，dex 已重编号不算冲突；"
+                        + "arsc/res 冲突可能导致资源 id 不一致）：\n")
+                        .append(mr.conflictList);
             else report.append("\n无文件冲突。");
+            if (!partial) {
+                // 写 .merged 前真复核：合并计数好看但文件缺失/不一致
+                // （含 Manifest split 属性残留）不写标记冒充已合并。
+                java.util.List<String> problems =
+                        verifyMergedSplits(new File(ws));
+                if (!problems.isEmpty()) {
+                    StringBuilder pb = new StringBuilder();
+                    for (String pr : problems) pb.append("\n- ").append(pr);
+                    return "PARTIAL 合并后复核未通过，未写 .merged 标记："
+                            + pb + "\n" + report.substring(3)
+                            + "\n合法消解途径：缺失文件再点合并补齐；"
+                            + "不一致文件先决定保留哪版（保留 split 版删/改名"
+                            + "工作区冲突文件后重合并，保留工作区版接受 PARTIAL）；"
+                            + "不要手写 .merged 冒充已合并。";
+                }
+            }
             if (partial) {
-                // 有冲突/属性未清：不写 .merged，打包仍提示未合并，可解决后重合并
                 report.append("\n未写 _splits/.merged 标记（未完全合并），可重新合并。");
                 report.append("\n合法消解途径：");
-                if (counts[2] > 0)
+                if (mr.conflicts > 0)
                     report.append("冲突文件先决定保留哪版——保留 split 版就删/改名工作区冲突文件后"
-                            + "再点合并（已相同文件不会冲突），保留 base 版就接受 PARTIAL；");
+                            + "再点合并（已相同文件不会冲突，dex 冲突已自动重编号，"
+                            + "resources.arsc 已自动真合并、冲突时保留 base 并明示），"
+                            + "保留工作区版就接受 PARTIAL；");
                 if (splitAttrLeft)
-                    report.append("Manifest split 属性目前无自动清除途径，只能 base 与 split "
+                    report.append("Manifest split 属性自动清除未生效，只能 base 与 split "
                             + "一起安装，或接受单 base 包的安装警告；");
                 report.append("不要手写 _splits/.merged 标记冒充已合并，复核会抓出来。");
                 return report.toString();
@@ -7401,79 +7945,10 @@ public class MainActivity extends Activity {
                 report.append("\n已写 _splits/.merged 标记，打包不再提示未合并；_splits 保留备查（不打入包）。");
             } catch (Exception e) {
                 report.append("\n警告：.merged 标记写入失败: ").append(e.getMessage())
-                        .append("（文件已合并，可重新合并，相同文件不会冲突）");
+                        .append("（文件已合并且复核通过，可重新合并，相同文件不会冲突）");
                 return "PARTIAL " + report.substring(3);
             }
             return report.toString();
-        }
-
-
-        private void mergeDir(File src, File dstRoot, String relPrefix,
-                              String splitName, int[] counts,
-                              StringBuilder conflictList,
-                              java.util.Map<String, String> libWinner) throws Exception {
-            checkInterrupted();
-            File[] fs = src.listFiles();
-            if (fs == null) throw new java.io.IOException(
-                    "无法列出 split 目录，合并中止: " + src);
-            java.util.Arrays.sort(fs);
-            for (File f : fs) {
-                checkInterrupted();
-                String rel = relPrefix.isEmpty() ? f.getName()
-                        : relPrefix + "/" + f.getName();
-                if (rel.equals("AndroidManifest.xml") || rel.equals(".opened")) continue;
-                File dst = new File(dstRoot, rel);
-                if (f.isDirectory() && !isSymlink(f)) {
-                    if (lexists(dst) && !dst.isDirectory()) {
-                        counts[2]++;
-                        if (counts[2] <= 50)
-                            conflictList.append("  ").append(splitName).append(": ")
-                                    .append(rel).append("（目标是文件、split 是目录）\n");
-                        continue;
-                    }
-                    dst.mkdirs();
-                    mergeDir(f, dstRoot, rel, splitName, counts, conflictList, libWinner);
-                } else if (!lexists(dst)) {
-                    if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
-                    copyRec(f, dst);
-                    counts[0]++;
-                    if (rel.startsWith("lib/") && rel.endsWith(".so"))
-                        libWinner.put(rel, splitName);
-                } else if (dst.isDirectory() && !isSymlink(dst)) {
-                    counts[2]++;
-                    if (counts[2] <= 50)
-                        conflictList.append("  ").append(splitName).append(": ")
-                                .append(rel).append("（目标是目录、split 是文件）\n");
-                } else if (!isSymlink(f) && !isSymlink(dst)
-                        && f.length() == dst.length()
-                        && sha256(f).equals(sha256(dst))) {
-                    counts[3]++; // 已相同（含重合并已合并文件），不算冲突
-                } else if (rel.startsWith("lib/") && rel.endsWith(".so")) {
-                    String prevWinner = libWinner.get(rel);
-                    if (prevWinner != null
-                            && !splitMatchesAbi(splitName, rel)) {
-                        // 已有 split 的 .so 且本 split 不声明该 ABI：
-                        // 不按名字母序后者覆盖，记冲突保留先到者
-                        counts[2]++;
-                        if (counts[2] <= 50)
-                            conflictList.append("  ").append(splitName)
-                                    .append(": ").append(rel)
-                                    .append("（与 ").append(prevWinner)
-                                    .append(" 的 .so 不同，未覆盖）\n");
-                        continue;
-                    }
-                    copyRec(f, dst);
-                    counts[0]++; counts[1]++;
-                    libWinner.put(rel, splitName + "（覆盖 "
-                            + (prevWinner != null ? prevWinner : "base")
-                            + "）");
-                } else {
-                    counts[2]++;
-                    if (counts[2] <= 50)
-                        conflictList.append("  ").append(splitName).append(": ")
-                                .append(rel).append('\n');
-                }
-            }
         }
 
 
@@ -7507,7 +7982,7 @@ public class MainActivity extends Activity {
             for (File f : fs) {
                 if (hits.length() >= 200) return;
                 String n = f.getName();
-                if (n.equals(".snapshots") || n.equals("out") || n.equals("_splits")) continue;
+                if (n.equals(".snapshots") || n.equals("out") || n.equals(".sandbox") || n.equals("_splits")) continue;
                 if (isSymlink(f)) continue;
                 if (f.isDirectory()) { searchDirEx(f, kw, pat, extSet, hits); continue; }
                 if (f.length() > 2 * 1024 * 1024) continue;

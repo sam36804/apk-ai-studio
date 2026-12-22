@@ -28,15 +28,17 @@ import java.util.regex.Pattern;
  *
  * <p><b>补丁的硬边界（超出直接拒绝，绝不假成功）：</b></p>
  * <ul>
- *   <li>新指令不长于原 insnsSize 时原地补丁（短了 nop 填充）；更长时走
- *       code_item 重定位加长（v4.3.0）：新 code_item 与一份更新了 code_off 的
- *       class_data 副本追加到 dex data 区尾部，class_def 指向新 class_data，
- *       同步 header file_size/data_size 与 map_list 的 code/class_data 计数，
- *       旧 code_item/class_data 留作孤儿不回收。data 区不在文件尾、目标
- *       class_data 定位失败时明确拒绝，不假成功。</li>
+ *   <li>新指令不长于原 insnsSize 时原地补丁（短了 nop 填充）；更长时：
+ *       带 map_list 的真实 dex 走 data 区重建（DexRebuild 整文件重排、
+ *       目标 code_item 原位扩容、全偏移与 map_list 修正、条目数不变，
+ *       v4.4.1 第2阶段）；无 map_list 的合成 dex 走旧重定位追加。
+ *       重建不支持的结构（link_data/hiddenapi/未知 section/不平铺/
+ *       偏移不指向已知条目）明确拒绝，不假成功。</li>
  *   <li>引用（字符串/类型/字段/方法）必须已存在于该 dex 的 id 池中；不新增 id 条目
  *       （新增需重排 id 表并修正全 dex 索引）。</li>
- *   <li>含 try/catch（triesSize&gt;0）的方法拒绝补丁（handler 表不会被同步更新）。</li>
+ *   <li>try/catch 支持嵌套（拆片段）/相邻子集：.catch/.catchall {:start .. :end} :handler
+ *       解析、导出与 handler 表编码（同范围多 catch 合并一个 try_item）；
+ *       move-exception 只允许在 handler 入口。部分重叠（交叉）try 拒绝（不假成功）。</li>
  *   <li>switch / fill-array-data payload、invoke-custom、invoke-polymorphic、
  *       const-method-handle/type 不支持汇编；导出时以
  *       {@code SMALI-EXPORT-UNSUPPORTED} 注释标出，含该标记的文本拒绝补丁，
@@ -66,7 +68,7 @@ public class SmaliEngine {
     /** 支持汇编的指令范围（桥接层应原样透传，避免误以为完整 smali）。 */
     public static final String SUPPORTED_NOTE =
             "smali 补丁汇编支持子集：nop/move 全族(含 /from16、/16)/move-result 全族/"
-            + "move-exception/return 全族/const/4、const/16、const、const/high16、"
+            + "return 全族/const/4、const/16、const、const/high16、"
             + "const-wide/16、const-wide/32、const-wide、const-wide/high16/"
             + "const-string、const-string/jumbo、const-class/monitor-enter/exit/"
             + "check-cast/instance-of/array-length/new-instance/new-array/"
@@ -74,10 +76,11 @@ public class SmaliEngine {
             + "aget/aput 全族/iget/iput/sget/sput 全族/invoke-virtual/super/direct/"
             + "static/interface 及 /range/一元运算(0x7b-0x8f)/二元运算(0x90-0xaf)/"
             + "二元 /2addr(0xb0-0xcf)/lit16(0xd0-0xd7)/lit8(0xd8-0xe2)。"
+            + "try/catch 嵌套/相邻子集：.catch/.catchall {:start .. :end} :handler，"
+            + "move-exception 只在 handler 入口。"
             + "不支持：packed/sparse-switch、fill-array-data、invoke-custom(/range)、"
             + "invoke-polymorphic(/range)、const-method-handle、const-method-type、"
-            + "注解/.catch 等指令外结构。引用须已存在于 dex id 池；新代码更长时仅无 map_list 的 dex 可重定位加长，带 map_list 的真实 dex 明确拒绝（ART 按 map 计数平铺校验 data 区，尾部追加会被拒载，data 区重建未实现）；"
-            + "含 try/catch 的方法拒绝补丁。";
+            + "注解等指令外结构、部分重叠 try。引用须已存在于 dex id 池；新代码更长或含 try/catch 时带 map_list 的真实 dex 走 data 区重建（整文件重排+全偏移修正，link_data/hiddenapi/未知 section 明确拒绝），无 map_list 走重定位追加。";
 
     /** 导出文本中标记未覆盖指令的注释关键字；含此标记的文本拒绝补丁。 */
     public static final String UNSUPPORTED_MARKER = "SMALI-EXPORT-UNSUPPORTED";
@@ -252,11 +255,13 @@ public class SmaliEngine {
             return sb.toString();
         }
         sb.append("    .registers ").append(d.registersSize).append('\n');
-        if (d.triesSize > 0) {
+        if (d.triesSize > 0 && !d.tryParseComplete) {
             sb.append("    # ").append(UNSUPPORTED_MARKER)
-              .append(": method has ").append(d.triesSize)
-              .append(" try block(s); patching such methods is refused\n");
-            for (String h : d.handlers) sb.append("    # ").append(h).append('\n');
+              .append(": try/catch incomplete parse (tries=")
+              .append(d.triesSize).append("), patching refused")
+              .append(" to avoid silently dropping try blocks\n");
+            for (String w : d.warnings)
+                sb.append("    # warning: ").append(w).append('\n');
         }
         // 第一遍收集分支目标 pc，生成标签。只看分支指令行：
         // const-string 的字符串内容里出现 "-> @123" 不是分支目标。
@@ -279,6 +284,11 @@ public class SmaliEngine {
             Matcher m = branchPat.matcher(rest);
             if (m.find()) targets.add(Integer.parseInt(m.group(1)));
         }
+        for (DexIndex.TryCatch tc : d.tryCatches) {
+            targets.add(tc.startAddr);
+            targets.add(tc.endAddr);
+            targets.add(tc.handlerAddr);
+        }
         for (String line : d.disassembly) {
             int colon = line.indexOf(": ");
             int pc = -1;
@@ -294,9 +304,71 @@ public class SmaliEngine {
             if (pc >= 0 && targets.contains(pc)) {
                 sb.append("    :L").append(String.format(Locale.ROOT, "%04x", pc)).append('\n');
             }
-            sb.append("    ").append(convertDisasmLine(rest, insnPcs)).append('\n');
+            sb.append("    ").append(paramRegText(
+                    convertDisasmLine(rest, insnPcs),
+                    d.registersSize, d.insSize)).append('\n');
+        }
+        if (targets.contains(d.insnsSize)) {
+            sb.append("    :L").append(String.format(Locale.ROOT, "%04x",
+                    d.insnsSize)).append('\n');
+        }
+        for (DexIndex.TryCatch tc : d.tryCatches) {
+            sb.append("    ");
+            if (tc.type == null) sb.append(".catchall");
+            else sb.append(".catch ").append(tc.type);
+            sb.append(" {:L").append(String.format(Locale.ROOT, "%04x", tc.startAddr))
+              .append(" .. :L").append(String.format(Locale.ROOT, "%04x", tc.endAddr))
+              .append("} :L").append(String.format(Locale.ROOT, "%04x", tc.handlerAddr))
+              .append('\n');
         }
         sb.append(".end method\n");
+        return sb.toString();
+    }
+
+    /**
+     * 参数区寄存器渲染为 pN（baksmali 口径）：v(registers-ins .. registers-1)
+     * -> p0..p(ins-1)，如 <init> 的 invoke-direct {v2}（registers=4,ins=2
+     * 时 v2 即 this）导出为 {p0}。回贴时 pN 按新 .registers 换算，
+     * 用户改寄存器数后参数引用仍指向参数区，不静默错位。只改引号外
+     * 文本，const-string 内容里的 vN 字样不动；range 形式 {vA .. vB}
+     * 两端分别换算。ins/registers 畸形（ins>registers 等）原样返回。
+     */
+    private static String paramRegText(String line, int registers, int ins) {
+        if (ins <= 0 || registers <= 0 || ins > registers) return line;
+        int base = registers - ins;
+        StringBuilder sb = new StringBuilder();
+        boolean inString = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (inString) {
+                sb.append(c);
+                if (c == '\\' && i + 1 < line.length()) sb.append(line.charAt(++i));
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') { inString = true; sb.append(c); continue; }
+            if (c == 'v' && i + 1 < line.length()
+                    && Character.isDigit(line.charAt(i + 1))
+                    && (i == 0 || !(Character.isLetterOrDigit(line.charAt(i - 1))
+                            || line.charAt(i - 1) == '_' || line.charAt(i - 1) == '-'
+                            || line.charAt(i - 1) == '>' || line.charAt(i - 1) == '.'))) {
+                int j = i + 1;
+                while (j < line.length() && Character.isDigit(line.charAt(j))) j++;
+                int n = Integer.parseInt(line.substring(i + 1, j));
+                boolean memberName = j < line.length()
+                        && (line.charAt(j) == ':' || line.charAt(j) == '('
+                                || Character.isLetter(line.charAt(j))
+                                || line.charAt(j) == '_');
+                if (!memberName && n >= base && n < registers) {
+                    sb.append('p').append(n - base);
+                } else {
+                    sb.append(line, i, j);
+                }
+                i = j - 1;
+                continue;
+            }
+            sb.append(c);
+        }
         return sb.toString();
     }
 
@@ -655,8 +727,15 @@ public class SmaliEngine {
         int locals = -1;      // .locals 原始声明；无头时 registers 无法推导，补丁时按目标 ins 推导
         int localsLine;
         List<Insn> insns = new ArrayList<Insn>();
+        List<CatchDecl> catches = new ArrayList<CatchDecl>();
         Map<String, Integer> labels = new LinkedHashMap<String, Integer>(); // 名 -> insn 下标
         Map<String, Integer> labelLines = new HashMap<String, Integer>();
+    }
+
+    private static class CatchDecl {
+        int line;
+        String type; // null = catch-all
+        String startLabel, endLabel, handlerLabel;
     }
 
     private static class AsmError extends Exception {
@@ -806,10 +885,8 @@ public class SmaliEngine {
                             ".annotation ignored by patcher (annotations are not modified)"));
                     i = end + 1;
                 } else if (directive.equals(".catch") || directive.equals(".catchall")) {
-                    // 不能警告后静默丢弃 handler：校验与补丁都拒绝
-                    issues.add(new Issue(lineNo, true,
-                            directive + " is not supported by the patcher "
-                            + "(try/catch is refused, not silently dropped)"));
+                    CatchDecl cd = parseCatchDecl(t, directive, lineNo, issues);
+                    if (cd != null) pm.catches.add(cd);
                 } else {
                     issues.add(new Issue(lineNo, true,
                             "unknown directive in method: " + directive));
@@ -876,6 +953,43 @@ public class SmaliEngine {
                     ".registers too large: " + pm.registers));
         }
         return pm;
+    }
+
+    /** .catch Ltype; {:start .. :end} :handler / .catchall {:start .. :end} :handler */
+    private static CatchDecl parseCatchDecl(String t, String directive, int lineNo,
+                                            List<Issue> issues) {
+        String rest = t.substring(directive.length()).trim();
+        CatchDecl cd = new CatchDecl();
+        cd.line = lineNo;
+        if (directive.equals(".catch")) {
+            int sp = indexOfWhitespace(rest);
+            if (sp < 0) {
+                issues.add(new Issue(lineNo, true,
+                        ".catch expects: .catch Ltype; {:start .. :end} :handler"));
+                return null;
+            }
+            cd.type = rest.substring(0, sp).trim();
+            rest = rest.substring(sp).trim();
+            String err = DexTools.typeDescriptorError(cd.type);
+            if (err != null || !cd.type.startsWith("L")) {
+                issues.add(new Issue(lineNo, true,
+                        ".catch type must be a class descriptor, got: " + cd.type
+                        + (err != null ? " (" + err + ")" : "")));
+                return null;
+            }
+        }
+        Matcher m = Pattern.compile(
+                "^\\{\\s*:([A-Za-z0-9_$-]+)\\s+\\.\\.\\s+:([A-Za-z0-9_$-]+)\\s*\\}"
+                + "\\s+:([A-Za-z0-9_$-]+)$").matcher(rest);
+        if (!m.matches()) {
+            issues.add(new Issue(lineNo, true,
+                    directive + " expects {:start .. :end} :handler, got: " + rest));
+            return null;
+        }
+        cd.startLabel = m.group(1);
+        cd.endLabel = m.group(2);
+        cd.handlerLabel = m.group(3);
+        return cd;
     }
 
     private static boolean isPrimitiveReturn(String nameSig) {
@@ -1176,6 +1290,9 @@ public class SmaliEngine {
         int[] units;
         int outsRequired;
         int registers;
+        int triesSize;
+        /** insns 之后字节：对齐填充 + try_items + encoded_catch_handler_list。 */
+        byte[] tail = new byte[0];
     }
 
     /**
@@ -1270,7 +1387,12 @@ public class SmaliEngine {
         // 语义校验在编码之后：引用不在 id 池等编码错误先报，
         // 语义错误（返回类型/invoke 字数/wide 对/分支到末尾等）随后拦截
         semanticCheck(pm, registers, insWords, methodSig, completeMethod,
-                labelPc, pcs[pm.insns.size()], issues, collectErrors);
+                labelPc, pcs, issues, collectErrors);
+        for (CatchDecl cd : pm.catches) {
+            usedLabels.add(cd.startLabel);
+            usedLabels.add(cd.endLabel);
+            usedLabels.add(cd.handlerLabel);
+        }
         for (Map.Entry<String, Integer> e : pm.labels.entrySet()) {
             if (!usedLabels.contains(e.getKey())) {
                 issues.add(new Issue(pm.labelLines.get(e.getKey()), false,
@@ -1278,11 +1400,244 @@ public class SmaliEngine {
             }
         }
         Assembled a = new Assembled();
+        encodeCatches(pm, labelPc, pcs[pm.insns.size()], refs, a, issues,
+                collectErrors);
         a.units = new int[units.size()];
         for (int i = 0; i < units.size(); i++) a.units[i] = units.get(i) & 0xffff;
         a.outsRequired = outsRequired;
         a.registers = registers;
         return a;
+    }
+
+
+    /**
+     * 编码 try_items + encoded_catch_handler_list 到 a.tail。
+     * 同 (start,end) 多 catch 合并；层叠嵌套拆成不重叠片段
+     * （dex try_items 不许重叠），部分重叠拒绝；
+     * handler 须指向指令（< total），try 范围 start<end<=total。
+     * refs=null（校验）时 type_idx 填 0 只查结构。
+     */
+    private static void encodeCatches(ParsedMethod pm, Map<String, Integer> labelPc,
+                                      int totalUnits, DexRefs refs, Assembled a,
+                                      List<Issue> issues, boolean collectErrors)
+            throws AsmError {
+        if (pm.catches.isEmpty()) return;
+        // 分组保序
+        Map<String, List<CatchDecl>> groups =
+                new LinkedHashMap<String, List<CatchDecl>>();
+        Map<String, int[]> ranges = new HashMap<String, int[]>();
+        for (CatchDecl cd : pm.catches) {
+            Integer st = labelPc.get(cd.startLabel);
+            Integer en = labelPc.get(cd.endLabel);
+            Integer hd = labelPc.get(cd.handlerLabel);
+            String err = null;
+            if (st == null) err = ".catch/.catchall undefined try-start label :" + cd.startLabel;
+            else if (en == null) err = ".catch/.catchall undefined try-end label :" + cd.endLabel;
+            else if (hd == null) err = ".catch/.catchall undefined handler label :" + cd.handlerLabel;
+            else if (st >= en) err = "try range empty: :" + cd.startLabel
+                    + " (" + st + ") .. :" + cd.endLabel + " (" + en + ")";
+            else if (en > totalUnits) err = "try end beyond method: " + en;
+            else if (hd >= totalUnits) err = "catch handler at end of method (no instruction): :"
+                    + cd.handlerLabel;
+            else if (en - st > 0xffff) err = "try range too large (>65535 units): "
+                    + (en - st);
+            if (err != null) {
+                if (!collectErrors) throw new AsmError(cd.line, err);
+                issues.add(new Issue(cd.line, true, err));
+                continue;
+            }
+            String key = st + ".." + en;
+            List<CatchDecl> g = groups.get(key);
+            if (g == null) {
+                g = new ArrayList<CatchDecl>();
+                groups.put(key, g);
+                ranges.put(key, new int[]{st, en});
+            }
+            g.add(cd);
+        }
+        List<String> keys = new ArrayList<String>(groups.keySet());
+        java.util.Collections.sort(keys, new java.util.Comparator<String>() {
+            public int compare(String x, String y) {
+                int[] rx = ranges.get(x), ry = ranges.get(y);
+                return rx[0] != ry[0] ? rx[0] - ry[0] : ry[1] - rx[1];
+            }
+        });
+        java.util.ArrayDeque<Integer> tryEnds =
+                new java.util.ArrayDeque<Integer>();
+        for (String k : keys) {
+            int[] r = ranges.get(k);
+            while (!tryEnds.isEmpty() && tryEnds.peek() <= r[0])
+                tryEnds.pop();
+            if (!tryEnds.isEmpty() && r[1] > tryEnds.peek()) {
+                String err = "partially overlapping try ranges not "
+                        + "supported: " + k + " crosses enclosing try "
+                        + "ending at " + tryEnds.peek();
+                int line = groups.get(k).get(0).line;
+                if (!collectErrors) throw new AsmError(line, err);
+                issues.add(new Issue(line, true, err));
+            }
+            tryEnds.push(Integer.valueOf(r[1]));
+            // 组内重复 type / 多 catchall
+            Set<String> seenTypes = new HashSet<String>();
+            int catchalls = 0;
+            for (CatchDecl cd : groups.get(k)) {
+                if (cd.type == null) catchalls++;
+                else if (!seenTypes.add(cd.type)) {
+                    String err = "duplicate .catch " + cd.type + " for try " + k;
+                    if (!collectErrors) throw new AsmError(cd.line, err);
+                    issues.add(new Issue(cd.line, true, err));
+                }
+            }
+            if (catchalls > 1) {
+                String err = "multiple .catchall for try " + k;
+                int line = groups.get(k).get(0).line;
+                if (!collectErrors) throw new AsmError(line, err);
+                issues.add(new Issue(line, true, err));
+            }
+        }
+        // dex try_items 不许重叠：层叠嵌套拆成不重叠基本片段，
+        // 每片段 handler = 内层到外层依次合并（同 type 内层优先，
+        // 遇 catchall 截断其后外层），相邻同 handler 片段再合并。
+        java.util.TreeSet<Integer> bounds = new java.util.TreeSet<Integer>();
+        for (String k : keys) {
+            bounds.add(Integer.valueOf(ranges.get(k)[0]));
+            bounds.add(Integer.valueOf(ranges.get(k)[1]));
+        }
+        List<Integer> pts = new ArrayList<Integer>(bounds);
+        List<int[]> segRanges = new ArrayList<int[]>();
+        List<List<CatchDecl>> segDecls = new ArrayList<List<CatchDecl>>();
+        for (int i = 0; i + 1 < pts.size(); i++) {
+            int st = pts.get(i).intValue(), en = pts.get(i + 1).intValue();
+            List<String> active = new ArrayList<String>();
+            for (String k : keys) {
+                int[] r = ranges.get(k);
+                if (r[0] <= st && r[1] >= en) active.add(k);
+            }
+            if (active.isEmpty()) continue;
+            java.util.Collections.sort(active,
+                    new java.util.Comparator<String>() {
+                public int compare(String x, String y) {
+                    int[] rx = ranges.get(x), ry = ranges.get(y);
+                    int lx = rx[1] - rx[0], ly = ry[1] - ry[0];
+                    return lx != ly ? lx - ly : ry[0] - rx[0];
+                }
+            });
+            List<CatchDecl> merged = new ArrayList<CatchDecl>();
+            Set<String> seen = new HashSet<String>();
+            boolean stop = false;
+            for (String k : active) {
+                if (stop) break;
+                for (CatchDecl cd : groups.get(k)) {
+                    if (cd.type == null) {
+                        merged.add(cd);
+                        stop = true;
+                        break;
+                    }
+                    if (seen.add(cd.type)) merged.add(cd);
+                }
+            }
+            int last = segRanges.size() - 1;
+            if (last >= 0 && segRanges.get(last)[1] == st
+                    && sameDecls(segDecls.get(last), merged, labelPc)) {
+                segRanges.get(last)[1] = en;
+            } else {
+                segRanges.add(new int[]{st, en});
+                segDecls.add(merged);
+            }
+        }
+        if (segRanges.size() > 0xffff) {
+            throw new AsmError(0, "too many try blocks: "
+                    + segRanges.size());
+        }
+        // handler list 先编码以得 handler_off
+        java.io.ByteArrayOutputStream list = new java.io.ByteArrayOutputStream();
+        writeUlebTo(list, segRanges.size());
+        int[] handlerOffs = new int[segRanges.size()];
+        for (int gi = 0; gi < segRanges.size(); gi++) {
+            handlerOffs[gi] = list.size();
+            if (handlerOffs[gi] > 0xffff) {
+                throw new AsmError(0, "catch handler list too large");
+            }
+            List<CatchDecl> g = segDecls.get(gi);
+            List<CatchDecl> pairs = new ArrayList<CatchDecl>();
+            CatchDecl all = null;
+            for (CatchDecl cd : g) {
+                if (cd.type == null) all = cd; else pairs.add(cd);
+            }
+            writeSlebTo(list, all != null ? -pairs.size() : pairs.size());
+            for (CatchDecl cd : pairs) {
+                int typeIdx = 0;
+                if (refs != null) {
+                    Insn fake = new Insn();
+                    fake.line = cd.line;
+                    fake.mnemonic = ".catch";
+                    typeIdx = refs.typeIndex(cd.type, fake);
+                }
+                writeUlebTo(list, typeIdx);
+                writeUlebTo(list, labelPc.get(cd.handlerLabel));
+            }
+            if (all != null) writeUlebTo(list, labelPc.get(all.handlerLabel));
+        }
+        java.io.ByteArrayOutputStream tail = new java.io.ByteArrayOutputStream();
+        if (totalUnits % 2 != 0) { tail.write(0); tail.write(0); }
+        for (int gi = 0; gi < segRanges.size(); gi++) {
+            int[] r = segRanges.get(gi);
+            write32To(tail, r[0]);
+            tail.write((r[1] - r[0]) & 0xff);
+            tail.write(((r[1] - r[0]) >> 8) & 0xff);
+            tail.write(handlerOffs[gi] & 0xff);
+            tail.write((handlerOffs[gi] >> 8) & 0xff);
+        }
+        byte[] listBytes = list.toByteArray();
+        tail.write(listBytes, 0, listBytes.length);
+        a.triesSize = segRanges.size();
+        a.tail = tail.toByteArray();
+    }
+
+    private static boolean sameDecls(List<CatchDecl> a,
+                                     List<CatchDecl> b,
+                                     Map<String, Integer> labelPc) {
+        if (a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            CatchDecl x = a.get(i), y = b.get(i);
+            if (x.type == null ? y.type != null : !x.type.equals(y.type))
+                return false;
+            Integer hx = labelPc.get(x.handlerLabel);
+            Integer hy = labelPc.get(y.handlerLabel);
+            if (hx == null ? hy != null : !hx.equals(hy)) return false;
+        }
+        return true;
+    }
+
+    private static void writeUlebTo(java.io.ByteArrayOutputStream out, int v) {
+        int x = v;
+        do {
+            int b = x & 0x7f;
+            x >>>= 7;
+            out.write(x != 0 ? b | 0x80 : b);
+        } while (x != 0);
+    }
+
+    private static void writeSlebTo(java.io.ByteArrayOutputStream out, int v) {
+        int x = v;
+        boolean more = true;
+        while (more) {
+            int b = x & 0x7f;
+            x >>= 7;
+            if ((x == 0 && (b & 0x40) == 0) || (x == -1 && (b & 0x40) != 0)) {
+                more = false;
+            } else {
+                b |= 0x80;
+            }
+            out.write(b);
+        }
+    }
+
+    private static void write32To(java.io.ByteArrayOutputStream out, int v) {
+        out.write(v & 0xff);
+        out.write((v >> 8) & 0xff);
+        out.write((v >> 16) & 0xff);
+        out.write((v >> 24) & 0xff);
     }
 
     private static int unsupportedWidth(String m) {
@@ -1296,19 +1651,26 @@ public class SmaliEngine {
      * 不符、invoke 寄存器字数与签名不符/wide 参数不成对、check-cast 等
      * 对基本类型、wide 寄存器对越出帧、分支到方法末尾、完整方法末尾
      * 无终止指令、move-result 与前一条 invoke 返回类别不符、字段访问
-     * 类别与字段类型不符、不支持指令的操作数形状畸形。
+     * 类别与字段类型不符、不支持指令的操作数形状畸形、move-exception
+     * 不在 handler 入口。
      * 操作数本身畸形时跳过对应检查（encode 阶段会报具体错误）。
      */
     private static void semanticCheck(ParsedMethod pm, int registers,
                                       int insWords, String methodSig,
                                       boolean completeMethod,
                                       Map<String, Integer> labelPc,
-                                      int totalUnits, List<Issue> issues,
+                                      int[] pcs, List<Issue> issues,
                                       boolean collectErrors) throws AsmError {
         List<Issue> errs = new ArrayList<Issue>();
         String returnType = null;
         if (methodSig != null && signatureError(methodSig) == null) {
             returnType = methodSig.substring(methodSig.indexOf(')') + 1);
+        }
+        int totalUnits = pcs[pm.insns.size()];
+        Set<Integer> handlerPcs = new HashSet<Integer>();
+        for (CatchDecl cd : pm.catches) {
+            Integer hp = labelPc.get(cd.handlerLabel);
+            if (hp != null) handlerPcs.add(hp);
         }
         for (int idx = 0; idx < pm.insns.size(); idx++) {
             Insn insn = pm.insns.get(idx);
@@ -1319,6 +1681,15 @@ public class SmaliEngine {
                 continue;
             }
             if (!OPS.containsKey(m)) continue; // encode 报未知指令
+            // move-exception 只能出现在 catch handler 入口第一条
+            if ("move-exception".equals(m)) {
+                if (!handlerPcs.contains(pcs[idx])) {
+                    errs.add(new Issue(insn.line, true,
+                            "move-exception is only legal at a catch handler "
+                            + "entry (declare .catch/.catchall pointing here)"));
+                }
+                continue;
+            }
             // 返回类型
             if (returnType != null && m.startsWith("return")) {
                 String want = "V".equals(returnType) ? "return-void"
@@ -1899,7 +2270,8 @@ public class SmaliEngine {
                 int g = regs.length == 5 ? regs[4] : 0;
                 int cdef = 0;
                 for (int k = 0; k < regs.length && k < 4; k++) cdef |= regs[k] << (4 * k);
-                units.add(op.opcode | (regs.length << 8) | (g << 12));
+                // 35c A|G|op：寄存器数在高 nibble，G 在低 nibble
+                units.add(op.opcode | (g << 8) | (regs.length << 12));
                 units.add(idx);
                 units.add(cdef);
                 return regs.length;
@@ -2506,7 +2878,7 @@ public class SmaliEngine {
      * name+signature 必须与目标一致；访问标志差异只警告不应用。</p>
      *
      * <p>成功条件全部满足才返回 ok：文本校验通过、指令在支持子集内、引用都在
-     * id 池中、目标方法无 try/catch、补丁后
+     * id 池中、try/catch 嵌套/相邻子集、补丁后
      * {@link DexTools#validateError} 为 null。任一不满足返回 ok=false 与原因，
      * newDex=null。成功时已更新 SHA-1/Adler32（DexTools.fixChecksums）；
      * 新代码短于原长时尾部 nop 填充；长度变化时 debug_info_off 清零并警告。</p>
@@ -2520,12 +2892,8 @@ public class SmaliEngine {
             r.error = "null argument";
             return r;
         }
-        if (hasUnsupportedMarker(smaliMethodText)) {
-            r.error = "smali text contains " + UNSUPPORTED_MARKER
-                    + " (exported instruction(s) the patcher cannot reassemble); "
-                    + "remove/replace them consciously before patching";
-            return r;
-        }
+        // UNSUPPORTED 标记只查目标方法块内（整类文本先抽块再查，见下方）：
+        // 类里其他方法的标记不误杀本次补丁；抽块失败保持原抽块错误。
         String preErr = DexTools.validateError(dex);
         if (preErr != null) {
             r.error = "input dex does not validate, refusing to patch: " + preErr;
@@ -2546,11 +2914,6 @@ public class SmaliEngine {
         if (!detail.defined || !detail.hasCode) {
             r.error = "method has no code to patch (defined=" + detail.defined
                     + ", hasCode=" + detail.hasCode + "): " + detail.full;
-            return r;
-        }
-        if (detail.triesSize > 0) {
-            r.error = "method has " + detail.triesSize
-                    + " try block(s); patching refused (handler table would not be updated)";
             return r;
         }
         String sharedErr = sharedCodeError(dex, detail);
@@ -2601,6 +2964,14 @@ public class SmaliEngine {
             }
             blockStart = span[0];
             block = lines.subList(span[0], span[1] + 1);
+        }
+        // 只查目标方法块（非整类文本时 block 即全文，口径不变）；
+        // 上面任一抽块失败已按原错误返回，不会被标记错误盖掉
+        if (hasUnsupportedMarker(block)) {
+            r.error = "target method block contains " + UNSUPPORTED_MARKER
+                    + " (exported instruction(s) the patcher cannot reassemble); "
+                    + "remove/replace them consciously before patching";
+            return r;
         }
         boolean hasHeader = false;
         for (String raw : block) {
@@ -2679,7 +3050,13 @@ public class SmaliEngine {
             r.error = "new code is empty";
             return r;
         }
-        if (assembled.units.length > detail.insnsSize) {
+        if (detail.triesSize > 0 && pm.catches.isEmpty()) {
+            r.warnings.add("original method had " + detail.triesSize
+                    + " try block(s) but text declares no .catch/.catchall; "
+                    + "try/catch will be removed");
+        }
+        if (assembled.units.length > detail.insnsSize
+                || assembled.triesSize > 0 || detail.triesSize > 0) {
             return relocateLonger(dex, detail, pm, assembled, insWords, r);
         }
         byte[] out = dex.clone();
@@ -2725,8 +3102,8 @@ public class SmaliEngine {
 
 
     /**
-     * code_item 重定位加长：新 code_item（4 字节对齐）与更新 code_off 的
-     * class_data 副本追加到 data 区尾部。边界：try/catch 已在调用方拒绝；
+     * code_item 重定位/重建：新 code_item（4 字节对齐，含 tries/handlers）与更新 code_off 的
+     * class_data 副本追加到 data 区尾部。边界：try/catch 嵌套/相邻子集；
      * debug_info 清零；引用仍须在 id 池；data 区须正好结束于文件尾；
      * map_list 存在时 code_item(0x2001)/class_data_item(0x2000) 计数各 +1
      * （旧项成孤儿仍在文件内，计数含孤儿与实际条目数一致），offset 不变
@@ -2735,21 +3112,44 @@ public class SmaliEngine {
     private static PatchResult relocateLonger(byte[] dex, DexIndex.MethodDetail detail,
                                               ParsedMethod pm, Assembled assembled,
                                               int insWords, PatchResult r) {
-        // v4.3.1 Eva 门控：带 map_list 的真实 dex（d8 产物）禁止尾部追加重定位。
-        // ART DexFileVerifier 按 map_list 各类型计数顺序平铺校验 data 区：
-        // 新 code_item/class_data 追加到 map_list 之后、计数 +1 会让校验器把
-        // 下一区域误读为 code_item（本机 dexdump 实测拒绝，DexTools.validate
-        // 查不出）；重复 map 类型条目同样被拒。真修复须重建 data 区把新项并入
-        // 各自类型区域并修正全部偏移，未做前明确拒绝，不产出 ART 拒载的 dex。
+        // v4.4.1 第2阶段：带 map_list 的真实 dex 走 data 区重建
+        // （DexRebuild 整文件重排+全偏移修正，条目数不变），不再尾部追加
+        // （ART 按 map 计数平铺校验，追加会被拒载，v4.3.1 门控原因）。
+        // 重建不支持的结构（link_data/hiddenapi/未知 section/不平铺）
+        // 明确拒绝，不产出 ART 拒载的 dex。无 map_list 仍走下方旧重定位。
         if (DexTools.u32(dex, 52) != 0) {
-            r.error = "cannot relocate longer code: dex has a map_list; "
-                    + "appending code_item/class_data after it is rejected by "
-                    + "ART DexFileVerifier (data section is tiled by map counts), "
-                    + "and a data-section rebuild is not implemented yet; "
-                    + "keep new code <= original insnsSize "
-                    + detail.insnsSize + " units";
-            r.newDex = null;
-            return r;
+            try {
+                byte[] out = DexRebuild.rebuildWithCodeItem(dex, detail.codeOff,
+                        codeItemBytes(pm, assembled, insWords));
+                String postErr = DexTools.validateError(out);
+                if (postErr != null) {
+                    r.error = "rebuilt dex failed DexTools.validate, discarding: "
+                            + postErr;
+                    r.newDex = null;
+                    return r;
+                }
+                if (detail.debugInfoOff != 0) {
+                    r.warnings.add("code lengthened via data rebuild; "
+                            + "debug_info_off cleared "
+                            + "(old line/local table no longer matches)");
+                }
+                r.ok = true;
+                r.relocated = true;
+                r.newCodeOff = detail.codeOff;
+                r.newDex = out;
+                r.note = "data-section rebuild: code_item expanded in place (insns "
+                        + detail.insnsSize + "->" + assembled.units.length
+                        + "), all offsets/map_list fixed, item counts unchanged; "
+                        + "SHA-1/Adler32 updated; DexTools.validate passed "
+                        + "(structure/reference indexes, not bytecode semantics or "
+                        + "ART verification)";
+                return r;
+            } catch (RuntimeException e) {
+                r.error = "cannot rebuild code_item via data rebuild: "
+                        + e.getMessage();
+                r.newDex = null;
+                return r;
+            }
         }
         try {
             long dataSize = DexTools.u32(dex, 104);
@@ -2814,7 +3214,8 @@ public class SmaliEngine {
                 return r;
             }
             int newCodeOff = (dex.length + 3) & ~3;
-            int codeBytes = 16 + assembled.units.length * 2;
+            byte[] newItem = codeItemBytes(pm, assembled, insWords);
+            int codeBytes = newItem.length;
             int newClassDataOff = (newCodeOff + codeBytes + 3) & ~3;
             byte[] newCodeOffUleb = writeUleb(newCodeOff);
             int newClassDataLen = (classDataEnd - classDataOff)
@@ -2822,16 +3223,8 @@ public class SmaliEngine {
             int newLen = newClassDataOff + newClassDataLen;
             byte[] out = new byte[newLen];
             System.arraycopy(dex, 0, out, 0, dex.length);
-            // 新 code_item：tries=0（调用方已拒绝 try 方法），debug_info 清零
-            put16(out, newCodeOff, pm.registers);
-            put16(out, newCodeOff + 2, insWords);
-            put16(out, newCodeOff + 4, assembled.outsRequired);
-            put16(out, newCodeOff + 6, 0);
-            put32(out, newCodeOff + 8, 0);
-            put32(out, newCodeOff + 12, assembled.units.length);
-            for (int i = 0; i < assembled.units.length; i++) {
-                put16(out, newCodeOff + 16 + i * 2, assembled.units[i]);
-            }
+            // 新 code_item：含 tries/handlers，debug_info 清零
+            System.arraycopy(newItem, 0, out, newCodeOff, newItem.length);
             // class_data 副本：只替换目标 code_off uleb，其余字节原样
             int dst = newClassDataOff;
             int headLen = codeOffUlebStart - classDataOff;
@@ -2891,6 +3284,24 @@ public class SmaliEngine {
             r.newDex = null;
             return r;
         }
+    }
+
+    private static byte[] codeItemBytes(ParsedMethod pm, Assembled assembled,
+                                        int insWords) {
+        byte[] item = new byte[16 + assembled.units.length * 2
+                + assembled.tail.length];
+        put16(item, 0, pm.registers);
+        put16(item, 2, insWords);
+        put16(item, 4, assembled.outsRequired);
+        put16(item, 6, assembled.triesSize);
+        put32(item, 8, 0);
+        put32(item, 12, assembled.units.length);
+        for (int i = 0; i < assembled.units.length; i++) {
+            put16(item, 16 + i * 2, assembled.units[i]);
+        }
+        System.arraycopy(assembled.tail, 0, item,
+                16 + assembled.units.length * 2, assembled.tail.length);
+        return item;
     }
 
     private static byte[] writeUleb(int v) {
@@ -2987,8 +3398,8 @@ public class SmaliEngine {
      * 导出未覆盖标记只认注释行：const-string 的字符串内容恰好含
      * SMALI-EXPORT-UNSUPPORTED 字样不是标记，不能因此拒绝补丁。
      */
-    private static boolean hasUnsupportedMarker(String text) {
-        for (String raw : splitLines(text)) {
+    private static boolean hasUnsupportedMarker(List<String> lines) {
+        for (String raw : lines) {
             String t = raw.trim();
             if (t.startsWith("#") && t.contains(UNSUPPORTED_MARKER)) {
                 return true;

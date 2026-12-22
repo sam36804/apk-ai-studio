@@ -35,8 +35,51 @@ public final class DexIndexCache<T> {
         T load() throws Throwable;
     }
 
+    /** 租约：持有期间淘汰/clear 不会 close 底层文件窗口；用完 close 释放。 */
+    public final class Lease implements AutoCloseable {
+        private T leased;
+        private Lease(T v) { leased = v; }
+        public T get() { return leased; }
+        public void close() {
+            T v;
+            synchronized (DexIndexCache.this) {
+                v = leased; leased = null;
+                if (v == null) return;
+                if (v == value && !retired) {
+                    if (refs > 0) refs--;
+                    return;
+                }
+                Integer n = retiredRefs.get(v);
+                if (n != null) {
+                    if (n.intValue() <= 1) retiredRefs.remove(v);
+                    else { retiredRefs.put(v, n.intValue() - 1); return; }
+                }
+            }
+            closeQuietly(v);
+        }
+    }
+    private static void closeQuietly(Object v) {
+        if (v instanceof AutoCloseable) {
+            try { ((AutoCloseable) v).close(); } catch (Throwable ignored) {}
+        }
+    }
+    /** 退役当前值：无租约立即 close，有租约等最后释放。调用方持锁。 */
+    private void retireCurrentLocked() {
+        if (value == null) return;
+        T old = value; value = null; key = null;
+        if (refs > 0) retiredRefs.put(old, refs);
+        else closeQuietly(old);
+        refs = 0; retired = false;
+    }
+
     private String key;
     private T value;
+    /** 当前缓存条目租约引用数；淘汰/clear 时 >0 只标记退役，最后释放才 close。 */
+    private int refs;
+    private boolean retired;
+    /** 已退役但仍有租约的旧值（释放到 0 时 close 并移除）。 */
+    private final java.util.Map<T,Integer> retiredRefs =
+            new java.util.IdentityHashMap<T,Integer>();
     private int hits;
     private int misses;
     /** 正在加载的键；null 表示无人加载。 */
@@ -45,30 +88,27 @@ public final class DexIndexCache<T> {
     /** clear 代次：加载开始时记下，完成时变了就不回填。 */
     private long generation;
 
-    /** 取缓存；未命中同步加载（并发同键只建一次，其余可中断等待复用）。 */
-    public T get(String cacheKey, Loader<T> loader) throws Throwable {
+    /** 取租约；未命中同步加载（并发同键只建一次，其余可中断等待复用）。 */
+    public Lease acquire(String cacheKey, Loader<T> loader) throws Throwable {
         if (cacheKey == null || cacheKey.isEmpty())
             throw new IllegalArgumentException("dex cache key empty");
         long gen;
         synchronized (this) {
             while (true) {
                 if (value != null && cacheKey.equals(key)) {
-                    hits++;
-                    return value;
+                    hits++; refs++;
+                    return new Lease(value);
                 }
                 if (loadingKey == null) break;
                 if (loadingThread == Thread.currentThread())
                     throw new IllegalStateException(
                             "dex index loader reentered cache.get");
-                // 有人在加载（同键或异键）：等它完成再复查。
-                // wait 可中断：工具取消时立即抛 InterruptedException，
-                // 不卡在 monitor 上等别人建完大索引。
                 wait();
             }
             misses++;
-            // 先释放旧索引再建新的：两份大索引同时存活正是 OOM 来源之一。
-            key = null;
-            value = null;
+            // 先退役旧索引再建新的：无租约立即 close 文件窗口释放 fd，
+            // 有租约只标记退役不关正在用的窗口（旧版淘汰不 close 泄漏 fd）。
+            retireCurrentLocked();
             loadingKey = cacheKey;
             loadingThread = Thread.currentThread();
             gen = generation;
@@ -78,29 +118,42 @@ public final class DexIndexCache<T> {
             loaded = loader.load();
         } catch (Throwable e) {
             synchronized (this) {
-                loadingKey = null;
-                loadingThread = null;
-                notifyAll();
+                loadingKey = null; loadingThread = null; notifyAll();
             }
             throw e;
         }
+        if (loaded == null) {
+            synchronized (this) {
+                loadingKey = null; loadingThread = null; notifyAll();
+            }
+            throw new IllegalStateException("dex index loader returned null");
+        }
         synchronized (this) {
-            loadingKey = null;
-            loadingThread = null;
-            if (loaded != null && gen == generation) {
-                key = cacheKey;
-                value = loaded;
+            loadingKey = null; loadingThread = null;
+            if (gen == generation) {
+                key = cacheKey; value = loaded; refs = 1; retired = false;
+            } else {
+                // clear 后不回填：租约独占，释放时 close
+                retiredRefs.put(loaded, 1);
             }
             notifyAll();
         }
-        if (loaded == null)
-            throw new IllegalStateException("dex index loader returned null");
-        return loaded;
+        return new Lease(loaded);
     }
 
+    /** 兼容旧调用：取后立即释放租约（缓存仍持有，淘汰时 close）。 */
+    public T get(String cacheKey, Loader<T> loader) throws Throwable {
+        Lease lease = acquire(cacheKey, loader);
+        try { return lease.get(); } finally { lease.close(); }
+    }
+
+    /** 只清指定键条目（另一线程已换新条目时不误清）。 */
+    public synchronized boolean clearIfKey(String k) {
+        if (k == null || !k.equals(key) || value == null) return false;
+        retireCurrentLocked(); generation++; return true;
+    }
     public synchronized void clear() {
-        key = null;
-        value = null;
+        retireCurrentLocked();
         generation++;
         // 不清 loadingKey：正在加载者完成时凭代次判断不回填；
         // 等待者继续等它结束，避免并发第二份加载。

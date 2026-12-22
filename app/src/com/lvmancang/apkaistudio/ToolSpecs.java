@@ -1,6 +1,8 @@
 package com.lvmancang.apkaistudio;
 import java.util.*;
-/** v4.0 工具单一规格（与 app/web/core.js TOOL_SPECS 同表，测试校验一致）。 */
+/** v4.0 工具单一规格（与 app/web/core.js TOOL_SPECS 同表，测试校验一致）。
+ * run_command(v4.4.4)：默认 sandbox=true 走桥 runShellSandboxed（隔离副本
+ * +commit），sandbox=false 显式直跑 runShellTimeout；规格行不变。 */
 final class ToolSpecs {
     static final class Spec { final String name,category; final boolean readOnly,confirm,injectBlocked; final int timeoutSec;
         Spec(String n,String c,boolean r,int t,boolean cf,boolean ib){name=n;category=c;readOnly=r;timeoutSec=t;confirm=cf;injectBlocked=ib;} }
@@ -14,6 +16,7 @@ final class ToolSpecs {
         put("read_file", "apk", true, 60, false, false);
         put("search_workspace", "apk", true, 120, false, false);
         put("dex_search", "apk", true, 120, false, false);
+        put("unified_search", "apk", true, 300, false, false);
         put("write_file", "apk", false, 60, true, true);
         put("replace_text", "apk", false, 60, true, true);
         put("run_command", "shell", false, 60, true, false);

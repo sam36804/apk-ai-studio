@@ -475,7 +475,7 @@ public class SmaliEngineTest {
             public Code gen(Idx idx) {
                 // invoke-direct {v0}, Object.<init> ; return-void
                 return new Code(1, 1, 1, new int[]{
-                        u(0x70, 0x01), idx.method(OBJECT + "-><init>()V"), 0x0000, 0x0e});
+                        u(0x70, 0x10), idx.method(OBJECT + "-><init>()V"), 0x0000, 0x0e});
             }
         }));
         main.methods.add(new Member(MAIN + "->calc(I)I", 0x1, new CodeGen() {
@@ -495,7 +495,7 @@ public class SmaliEngineTest {
                 // const-string v0, "hello dex" ; invoke-static {v0}, Util.log ; return-void
                 return new Code(2, 1, 1, new int[]{
                         u(0x1a, 0), idx.string("hello dex"),
-                        u(0x71, 0x01), idx.method(UTIL + "->log(" + STRING + ")V"), 0x0000,
+                        u(0x71, 0x10), idx.method(UTIL + "->log(" + STRING + ")V"), 0x0000,
                         0x0e});
             }
         }));
@@ -547,12 +547,12 @@ public class SmaliEngineTest {
             assertContains(smali, ".field public count:I", "field");
             assertContains(smali, ".method public calc(I)I", "method");
             assertContains(smali, ".registers 3", "registers");
-            assertContains(smali, "add-int v0, v0, v2", "add-int 反汇编");
+            assertContains(smali, "add-int v0, v0, p1", "add-int 反汇编（参数区 v2 渲染 p1）");
             assertContains(smali, ":L0002", "loop 标签");
             assertContains(smali, "if-lt v0, v1, :L0002", "分支转标签");
             assertContains(smali, "const-string v0, \"hello dex\"", "const-string");
             SmaliEngine.ValidationResult v = SmaliEngine.validateSmali(smali);
-            // risky 含 try 标记注释行不影响校验；其余应无 error
+            // risky 含 .catch 导出，整类校验应无 error
             assertTrue(v.ok, "导出类文本校验应通过: " + v.summary());
             assertTrue("class".equals(v.kind), "kind=class");
         });
@@ -564,6 +564,34 @@ public class SmaliEngineTest {
             assertTrue(v.ok, v.summary());
             assertTrue(v.insnsSize == 4, "insnsSize=4 实际 " + v.insnsSize);
             assertTrue(v.registers == 3, "registers=3");
+        });
+
+        test("exportMethod <init> invoke-direct {p0} 往返（35c 真实编码）", () -> {
+            // 真实 dex 35c A|G|op：寄存器数在第二字节高 nibble。
+            // 旧版读反导出 invoke-direct {}、汇编也写反，合成 dex
+            // 用同一错误口径构造故往返假绿；本样本已改真实编码
+            // （u(0x70,0x10)），导出须 {p0} 且回贴成功、复导出一致。
+            String smali = SmaliEngine.exportMethod(dex, MAIN, "<init>", "()V");
+            assertContains(smali, "invoke-direct {p0}, " + OBJECT + "-><init>()V",
+                    "<init> 导出寄存器表");
+            assertTrue(!smali.contains("{}"), "不应导出空寄存器表:\n" + smali);
+            SmaliEngine.ValidationResult v = SmaliEngine.validateSmali(smali);
+            assertTrue(v.ok, v.summary());
+            SmaliEngine.PatchResult r = SmaliEngine.patchMethod(
+                    dex, MAIN, "<init>", "()V", smali);
+            assertTrue(r.ok, "导出回贴应成功: " + r.summary());
+            String re = SmaliEngine.exportMethod(r.newDex, MAIN, "<init>", "()V");
+            assertContains(re, "invoke-direct {p0}, " + OBJECT + "-><init>()V",
+                    "回贴后复导出");
+            // invoke-static {v0} 同样走 35c：导出/回贴/复导出不丢寄存器
+            String run = SmaliEngine.exportMethod(dex, MAIN, "run", "()V");
+            assertContains(run, "invoke-static {v0}, " + UTIL + "->log("
+                    + STRING + ")V", "run 导出寄存器表");
+            SmaliEngine.PatchResult r2 = SmaliEngine.patchMethod(
+                    dex, MAIN, "run", "()V", run);
+            assertTrue(r2.ok, r2.summary());
+            assertContains(SmaliEngine.exportMethod(r2.newDex, MAIN, "run", "()V"),
+                    "invoke-static {v0},", "run 回贴后复导出");
         });
 
         test("validate 错误带行号（寄存器越界/未知指令/未定义标签/重复标签）", () -> {
@@ -685,7 +713,7 @@ public class SmaliEngineTest {
             assertContains(re, "add-int/lit8", "复导出新指令");
             // 同类其它方法经新 class_data 仍可读（code_off 未被误改）
             assertContains(SmaliEngine.exportMethod(r.newDex, MAIN, "calc", "(I)I"),
-                    "add-int v0, v0, v2", "calc 不变");
+                    "add-int v0, v0, p1", "calc 不变");
             // 重定位后的 dex 可再补丁：再加长一档
             String edited2 = ".registers 2\n"
                     + "    const/4 v0, 2\n"
@@ -720,9 +748,9 @@ public class SmaliEngineTest {
             assertContains(re, "if-lt v0, v1, :L", "分支标签复导出:\n" + re);
         });
 
-        test("patch 加长拒绝：带 map_list 的 dex（ART 平铺校验，v4.3.1 门控）", () -> {
+        test("patch 加长拒绝：map_list 不完整/不平铺的 dex（重建明确拒绝）", () -> {
             // 给合成 dex 尾部拼一个最小 map_list（仅 map 自身条目），
-            // 模拟 d8 真实 dex；加长必须拒绝且不产出 newDex。
+            // map 只含自身、其余 section 不在 map 内，重建无法定位目标 code_item，必须拒绝且不产出 newDex（真实完整 map 走 V441JavaTest 重建）。
             byte[] mapped = Arrays.copyOf(dex, dex.length + 16);
             int mapOff = dex.length;
             put32(mapped, mapOff, 1);
@@ -741,21 +769,30 @@ public class SmaliEngineTest {
                     + "    add-int/lit8 v0, v0, 3\n    return v0\n";
             SmaliEngine.PatchResult r =
                     SmaliEngine.patchMethod(mapped, MAIN, "answer", "()I", edited);
-            assertTrue(!r.ok && r.newDex == null, "带 map_list 加长应拒绝: " + r.summary());
-            assertContains(r.error, "map_list", "原因");
+            assertTrue(!r.ok && r.newDex == null, "不完整 map 加长应拒绝: " + r.summary());
+            assertContains(r.error, "data rebuild", "原因");
         });
 
-        test("patch 拒绝：含 try/catch 的方法", () -> {
+        test("patch try/catch：导出 .catch 往返+改代码保 handler", () -> {
             String exported = SmaliEngine.exportMethod(dex, MAIN, "risky", "()V");
-            assertContains(exported, SmaliEngine.UNSUPPORTED_MARKER, "导出标记 try");
+            assertTrue(!exported.contains(SmaliEngine.UNSUPPORTED_MARKER),
+                    "try 导出不应再标记 unsupported:\n" + exported);
+            assertContains(exported, ".catch Ljava/lang/Exception;", "导出 .catch");
+            SmaliEngine.ValidationResult v = SmaliEngine.validateSmali(exported);
+            assertTrue(v.ok, "导出 try 文本校验: " + v.summary());
             SmaliEngine.PatchResult r =
-                    SmaliEngine.patchMethod(dex, MAIN, "risky", "()V",
-                            ".registers 2\n    return-void\n");
-            assertTrue(!r.ok, "应拒绝");
-            assertContains(r.error, "try block", "原因");
-            SmaliEngine.PatchResult r2 =
                     SmaliEngine.patchMethod(dex, MAIN, "risky", "()V", exported);
-            assertTrue(!r2.ok, "含标记文本应拒绝");
+            assertTrue(r.ok, "try 往返补丁: " + r.summary());
+            String re = SmaliEngine.exportMethod(r.newDex, MAIN, "risky", "()V");
+            assertContains(re, ".catch Ljava/lang/Exception;", "往返后 handler 仍在");
+            // 改 try 内指令值，handler 表同步重编码
+            String edited = exported.replace("const/4 v0, 1", "const/4 v0, 2");
+            SmaliEngine.PatchResult r2 =
+                    SmaliEngine.patchMethod(dex, MAIN, "risky", "()V", edited);
+            assertTrue(r2.ok, r2.summary());
+            assertContains(SmaliEngine.exportMethod(r2.newDex, MAIN, "risky", "()V"),
+                    "const/4 v0, 2", "try 内改动生效");
+            assertTrue(DexTools.validateError(r2.newDex) == null, "补丁后 dex 校验");
         });
 
         test("patch body + .locals + p 寄存器", () -> {
@@ -767,7 +804,7 @@ public class SmaliEngineTest {
             assertTrue(r.ok, r.summary());
             assertTrue(r.newRegisters == 3, "locals1+ins2=3");
             assertContains(SmaliEngine.exportMethod(r.newDex, MAIN, "calc", "(I)I"),
-                    "move v0, v2", "p1 换算为 v2");
+                    "move v0, p1", "p1 换算为 v2 后复导出渲染 p1");
         });
 
         test("patch invoke 与 outs 重算", () -> {
@@ -827,10 +864,10 @@ public class SmaliEngineTest {
         test("patch 整类文本抽取目标方法", () -> {
             String classText = SmaliEngine.exportClass(dex, MAIN)
                     .replace("const/4 v0, 1", "const/4 v0, 5");
-            // 整类含 risky 的 UNSUPPORTED 标记，整体应被拒（防静默丢 try）
+            // v4416: 标记在非目标方法 risky 不误杀 calc（只查目标块）
             SmaliEngine.PatchResult r =
                     SmaliEngine.patchMethod(dex, MAIN, "calc", "(I)I", classText);
-            assertTrue(!r.ok, "含标记的整类文本应拒绝: " + r.summary());
+            assertTrue(r.ok, "标记在非目标方法应放行: " + r.summary());
             String clean = classText.replaceAll("(?m)^.*"
                     + SmaliEngine.UNSUPPORTED_MARKER + ".*\n", "");
             SmaliEngine.PatchResult r2 =

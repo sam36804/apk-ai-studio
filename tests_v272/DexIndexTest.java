@@ -486,7 +486,8 @@ public class DexIndexTest {
         int g = regs.length == 5 ? regs[4] : 0;
         int cdef = 0;
         for (int i = 0; i < regs.length && i < 4; i++) cdef |= regs[i] << (i * 4);
-        return new int[]{u(op, regs.length | (g << 4)), methodIdx, cdef};
+        // 35c A|G|op：第二字节高 nibble=寄存器数，低 nibble=G
+        return new int[]{u(op, g | (regs.length << 4)), methodIdx, cdef};
     }
 
     static CodeGen ctorGen(final String superCtor) {

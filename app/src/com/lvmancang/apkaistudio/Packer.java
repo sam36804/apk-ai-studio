@@ -495,7 +495,7 @@ public class Packer {
 
     /**
      * 不打进 base 包的路径：
-     * 顶层：.opened、.orig_hashes、out/、.snapshots/、_splits/、.git/、report.md、
+     * 顶层：.opened、.orig_hashes、out/、.snapshots/、.sandbox/、_splits/、.git/、report.md、
      * terminal-output.txt、chat-export.md（工坊导出的终端/聊天记录，不进包）；
      * 任意层级：.git 目录、本工具临时文件（*.tmp-<数字> 等）、.DS_Store。
      * （assets/report.md、assets/*.tmp 等正常资源不受影响。）
@@ -505,6 +505,7 @@ public class Packer {
         String top = slash < 0 ? rel : rel.substring(0, slash);
         if (top.equals(".opened") || top.equals(".orig_hashes")
                 || top.equals("out") || top.equals(".snapshots")
+                || top.equals(".sandbox")
                 || top.equals("_splits") || top.equals(".git")) return true;
         if (rel.equals("report.md") || rel.equals("terminal-output.txt")
                 || rel.equals("chat-export.md")) return true;
@@ -518,6 +519,7 @@ public class Packer {
                 || lower.contains(".copy-tmp-")
                 || lower.contains(".snap-tmp-")
                 || lower.startsWith(".zip-tmp-")
+                || lower.startsWith(".sandbox-tmp-")
                 || lower.startsWith(".unsigned-")
                 || lower.startsWith(".signed-")) return true;
         return false;
@@ -531,12 +533,13 @@ public class Packer {
         // out/ 不无条件例行：里面可能有用户文件，须看内容判定
         // （见 outDirDowngradeReason），否则静默丢文件还报 verified。
         if (top.equals(".opened") || top.equals(".orig_hashes")
-                || top.equals(".snapshots")
+                || top.equals(".snapshots") || top.equals(".sandbox")
                 || top.equals("_splits")) return true;
         String name = slash < 0 ? rel
                 : rel.substring(rel.lastIndexOf('/') + 1);
         String lower = name.toLowerCase(Locale.US);
         return lower.startsWith(".zip-tmp-")
+                || lower.startsWith(".sandbox-tmp-")
                 || lower.startsWith(".unsigned-")
                 || lower.startsWith(".signed-");
     }

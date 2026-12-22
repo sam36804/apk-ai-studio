@@ -688,19 +688,43 @@ public class DexTools {
         return null;
     }
 
-    /** code_item 全范围：头/insns/tries/handlers/debug 偏移。 */
+    /**
+     * code_item 全范围：帧大小（registers>=ins、有 code 时 insns
+     * 非空；outs 不查上限——它是 invoke 参数字数，同一寄存器可
+     * 重复作多个参数，合法 dex 中 outs>registers 常见，如
+     * invoke {v1,v0,v0} 时 registers=2/outs=3，查了误杀）/
+     * insns/tries/handlers/debug 偏移。
+     * try_items 须按 start_addr 升序且不重叠、start<end、起止落在
+     * 指令边界上；handler 地址须在 insns 内且落在指令边界上
+     * （不能指向 payload/指令中间）。均为 dex 格式硬约束，
+     * 合法产物（d8/dx）恒满足，不做签名级推导以免误杀。
+     */
     private static String validateCodeItem(byte[] data, Dex dex, int off) {
         if (off + 16 > data.length) return "code_item header out of bounds";
+        int registersSize = u16(data, off);
+        int insSize = u16(data, off + 2);
         int triesSize = u16(data, off + 6);
         long debugOff = u32(data, off + 8);
         long insnsSize = u32(data, off + 12);
+        if (registersSize < insSize)
+            return "code_item registers_size " + registersSize
+                    + " < ins_size " + insSize;
+        if (insnsSize == 0)
+            return "code_item insns_size is 0 (method with code has no "
+                    + "instructions)";
         long insnsOff = (long) off + 16;
         long insnsEnd = insnsOff + insnsSize * 2;
         if (insnsEnd > data.length)
             return "code_item insns out of bounds: size=" + insnsSize;
         if (debugOff != 0 && debugOff >= data.length)
             return "code_item debug_info_off out of bounds: " + debugOff;
-        String insnErr = validateInsns(data, dex, (int) insnsOff, insnsSize);
+        // 有 try/handler 时才收集指令边界（大方法无 try 时不占内存）
+        java.util.Set<Integer> boundaries = triesSize > 0
+                ? new java.util.HashSet<Integer>() : null;
+        java.util.Set<Integer> payloadStarts = triesSize > 0
+                ? new java.util.HashSet<Integer>() : null;
+        String insnErr = validateInsns(data, dex, (int) insnsOff, insnsSize,
+                boundaries, payloadStarts);
         if (insnErr != null) return insnErr;
         if (triesSize == 0) return null;
         long triesOff = insnsEnd + ((insnsSize % 2 != 0) ? 2 : 0);
@@ -731,21 +755,51 @@ public class DexTools {
                     int addr = readUleb128(data, cur);
                     if (addr >= insnsSize)
                         return "catch handler addr out of bounds: " + addr;
+                    if (!boundaries.contains(Integer.valueOf(addr))
+                            || payloadStarts.contains(Integer.valueOf(addr)))
+                        return "catch handler addr not at an instruction "
+                                + "boundary: " + addr;
                 }
                 if (size <= 0) {
                     int catchAll = readUleb128(data, cur);
                     if (catchAll >= insnsSize)
                         return "catch_all addr out of bounds: " + catchAll;
+                    if (!boundaries.contains(Integer.valueOf(catchAll))
+                            || payloadStarts.contains(
+                                    Integer.valueOf(catchAll)))
+                        return "catch_all addr not at an instruction "
+                                + "boundary: " + catchAll;
                 }
             }
+            long prevStart = -1;
+            long prevEnd = 0;
             for (int k = 0; k < triesSize; k++) {
                 long tryOff = triesOff + (long) k * 8;
                 long startAddr = u32(data, (int) tryOff);
                 int insnCount = u16(data, (int) tryOff + 4);
                 int handlerOff = u16(data, (int) tryOff + 6);
-                if (startAddr >= insnsSize
-                        || startAddr + insnCount > insnsSize)
+                long endAddr = startAddr + insnCount;
+                if (insnCount <= 0 || startAddr >= endAddr)
+                    return "try_item empty range at " + k + ": start="
+                            + startAddr + " insn_count=" + insnCount;
+                if (startAddr >= insnsSize || endAddr > insnsSize)
                     return "try_item range out of bounds at " + k;
+                if (!boundaries.contains(
+                            Integer.valueOf((int) startAddr))
+                        || (endAddr < insnsSize && !boundaries.contains(
+                                Integer.valueOf((int) endAddr))))
+                    return "try_item range not at instruction boundaries "
+                            + "at " + k + ": " + startAddr + ".." + endAddr;
+                // 格式要求按 start_addr 升序且互不重叠（嵌套 try
+                // 由编译器拆成不重叠片段，dex 内不出现重叠 try_item）
+                if (startAddr < prevStart)
+                    return "try_items not sorted by start_addr at " + k
+                            + ": " + startAddr + " after " + prevStart;
+                if (startAddr < prevEnd)
+                    return "try_items overlap at " + k + ": start="
+                            + startAddr + " < previous end " + prevEnd;
+                prevStart = startAddr;
+                prevEnd = endAddr;
                 if (!handlerStarts.contains(Integer.valueOf(handlerOff)))
                     return "try_item handler_off not a handler start at "
                             + k + ": " + handlerOff;
@@ -757,15 +811,22 @@ public class DexTools {
     }
 
     /** 指令流解码 + 指令内引用索引校验（string/type/field/method/proto/
-     *  call_site/method_handle）。未知/截断指令报失败，不假绿。 */
-    private static String validateInsns(byte[] d, Dex dex, int insnsOff, long insnsSizeL) {
+     *  call_site/method_handle）。未知/截断指令报失败，不假绿。
+     *  boundaries/payloadStarts 非 null 时收集每条指令/payload 的起始 pc
+     *  （供 try/handler 边界校验）。 */
+    private static String validateInsns(byte[] d, Dex dex, int insnsOff,
+            long insnsSizeL, java.util.Set<Integer> boundaries,
+            java.util.Set<Integer> payloadStarts) {
         if (insnsSizeL > Integer.MAX_VALUE) return "insns too large";
         int insnsSize = (int) insnsSizeL;
         int pc = 0;
         while (pc < insnsSize) {
             int unit = u16(d, insnsOff + pc * 2);
             int op = unit & 0xff;
+            if (boundaries != null) boundaries.add(Integer.valueOf(pc));
             if (unit == 0x0100 || unit == 0x0200 || unit == 0x0300) {
+                if (payloadStarts != null)
+                    payloadStarts.add(Integer.valueOf(pc));
                 int w = payloadWidth(d, insnsOff, insnsSize, pc, unit);
                 if (w <= 0 || pc + w > insnsSize) return "payload out of bounds at pc=" + pc;
                 pc += w; continue;

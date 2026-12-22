@@ -9,7 +9,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
+import android.widget.TextView;
 import android.widget.Toast;
+import android.view.View;
+import android.view.ViewGroup;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -66,11 +69,18 @@ public class HookEntry extends XposedModule {
     /** 已弹过/已排程的 toast 身份键（改文字=新身份，可再弹一次） */
     private final java.util.Set<String> toastShown =
             new java.util.HashSet<String>();
+    /** 已跑 ui_probe 的身份+Activity（每进程每界面只探一次防刷屏） */
+    private final java.util.Set<String> uiProbeDone =
+            new java.util.HashSet<String>();
     /** 已应用配置守卫：seq|pkg|内容哈希（同内容两路只应用一次；
      *  同 seq 不同内容仍应用，远端旧配置盖不过文件新配置） */
     private final java.util.Set<String> appliedConfigs =
             new java.util.HashSet<String>();
-    /** 已 hook 成功的方法日志身份键（改类/方法=新身份，重新 hook） */
+    /** 已 hook 成功的插件身份键（全部重载都成功才记） */
+    private final java.util.Set<String> hookedPluginKeys =
+            new java.util.HashSet<String>();
+    /** 已 hook 成功的单个重载键（身份|类.方法+签名）：部分失败
+     *  重试时跳过已成功重载，不重复装拦截器。 */
     private final java.util.Set<String> hookedMethodKeys =
             new java.util.HashSet<String>();
     private String processName = "";
@@ -247,8 +257,8 @@ public class HookEntry extends XposedModule {
                             + p.name + " id=" + p.id + " pkg=" + pkg
                             + " pid=" + Process.myPid());
                 } else if (hookMethodLog(p, pkg, cl)) {
-                    synchronized (hookedMethodKeys) {
-                        hookedMethodKeys.add(key);
+                    synchronized (hookedPluginKeys) {
+                        hookedPluginKeys.add(key);
                     }
                     anyEffective = true;
                     log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
@@ -257,6 +267,11 @@ public class HookEntry extends XposedModule {
                 } else {
                     anyFailed = true;
                 }
+            } else if (PluginConfig.TYPE_UI_PROBE.equals(p.type)) {
+                anyEffective = true;
+                log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
+                        + " id=" + p.id + " type=ui_probe pkg=" + pkg
+                        + " pid=" + Process.myPid());
             } else if (PluginConfig.TYPE_TOAST.equals(p.type)) {
                 anyEffective = true;
                 log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
@@ -270,7 +285,7 @@ public class HookEntry extends XposedModule {
                         + " pid=" + Process.myPid());
             }
         }
-        if (anyEffective) hookActivityOnce(pkg);
+        if (anyEffective && !hookActivityOnce(pkg)) anyFailed = true;
         if (anyFailed) {
             // 有插件没 hook 上（如 packageReady 时目标类未就绪）：
             // 撤守卫，attach 兜底同内容可重试；已成功的靠身份
@@ -304,8 +319,8 @@ public class HookEntry extends XposedModule {
     }
 
     private boolean isHooked(String key) {
-        synchronized (hookedMethodKeys) {
-            return hookedMethodKeys.contains(key);
+        synchronized (hookedPluginKeys) {
+            return hookedPluginKeys.contains(key);
         }
     }
 
@@ -345,8 +360,8 @@ public class HookEntry extends XposedModule {
         }
     }
 
-    private synchronized void hookActivityOnce(final String pkg) {
-        if (activityHooked) return;
+    private synchronized boolean hookActivityOnce(final String pkg) {
+        if (activityHooked) return true;
         activityHooked = true;
         try {
             // onResume 而非 onCreate：窗口已显示后再延迟弹 Toast，
@@ -355,23 +370,129 @@ public class HookEntry extends XposedModule {
             hook(onResume).intercept(chain -> {
                 Object result = chain.proceed();
                 try {
-                    // 当前清单已空（插件全关/配置缺失）：旧 Hook
-                    // 不再打日志、不弹 Toast。
-                    if (!hasCurrent(pkg)) return result;
                     Object self = chain.getThisObject();
-                    log("[LSPilot] BRIDGE_OK Activity onResume pkg=" + pkg
-                            + " activity=" + self.getClass().getName()
-                            + " pid=" + Process.myPid());
-                    if (self instanceof Activity)
-                        showToasts((Activity) self, pkg);
+                    // 按包分发：同进程多包都处理，不只首个 pkg
+                    java.util.List<String> pkgs;
+                    synchronized (currentByPkg) {
+                        pkgs = new java.util.ArrayList<String>(
+                                currentByPkg.keySet());
+                    }
+                    for (String curPkg : pkgs) {
+                        if (!hasCurrent(curPkg)) continue;
+                        log("[LSPilot] BRIDGE_OK Activity onResume pkg="
+                                + curPkg + " activity="
+                                + self.getClass().getName()
+                                + " pid=" + Process.myPid());
+                        if (self instanceof Activity) {
+                            showToasts((Activity) self, curPkg);
+                            runUiProbes((Activity) self, curPkg);
+                        }
+                    }
                 } catch (Throwable ignored) {}
                 return result;
             });
+            return true;
         } catch (Throwable t) {
             activityHooked = false;
             log("[LSPilot] HOOK_FAIL hook Activity failed pkg=" + pkg
                     + " err=" + t);
+            return false;
         }
+    }
+
+
+    /** 运行时探针（v4.4.3 第4阶段）：onResume 后延迟 600ms 只读
+     *  采集控件树（封顶节点/深度、文本限长）+性能快照，分片写
+     *  BRIDGE_OK 日志；每身份每 Activity 类每进程只跑一次，
+     *  排程前与执行前都查当前清单，关掉的旧排程不跑。
+     *  无悬浮窗、无截图、不改目标数据。 */
+    private void runUiProbes(final Activity act, final String pkg) {
+        List<PluginConfig.Plugin> cur;
+        synchronized (currentByPkg) { cur = currentByPkg.get(pkg); }
+        if (cur == null) return;
+        for (final PluginConfig.Plugin p :
+                new java.util.ArrayList<PluginConfig.Plugin>(cur)) {
+            if (!PluginConfig.TYPE_UI_PROBE.equals(p.type)) continue;
+            if (!isCurrent(pkg, p)) continue;
+            final String key = pkg + "|" + PluginConfig.identityKey(p)
+                    + "|" + act.getClass().getName();
+            synchronized (uiProbeDone) {
+                if (uiProbeDone.contains(key)) continue;
+                uiProbeDone.add(key);
+            }
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (!isCurrent(pkg, p)) return;
+                        if (act.isFinishing()) return;
+                        View root = act.getWindow() == null ? null
+                                : act.getWindow().getDecorView();
+                        java.util.List<RuntimeProbe.Node> nodes =
+                                new java.util.ArrayList<RuntimeProbe.Node>();
+                        int[] seen = new int[1];
+                        if (root != null)
+                            collectView(root, 0, nodes, seen);
+                        Runtime rt = Runtime.getRuntime();
+                        String body = "[LSPilot] BRIDGE_OK ui_probe id="
+                                + p.id + " pkg=" + pkg + " activity="
+                                + act.getClass().getName()
+                                + " pid=" + Process.myPid() + " "
+                                + RuntimeProbe.formatPerf(
+                                        rt.totalMemory() - rt.freeMemory(),
+                                        rt.maxMemory(),
+                                        Thread.activeCount(),
+                                        android.os.SystemClock.uptimeMillis())
+                                + "\n" + RuntimeProbe.formatTree(
+                                        nodes, seen[0]);
+                        java.util.List<String> parts =
+                                RuntimeProbe.chunk(body, 3500);
+                        for (int i = 0; i < parts.size(); i++)
+                            log(parts.get(i) + "[ui_probe part "
+                                    + (i + 1) + "/" + parts.size() + "]");
+                    } catch (Throwable t) {
+                        synchronized (uiProbeDone) {
+                            uiProbeDone.remove(key);
+                        }
+                        log("[LSPilot] HOOK_FAIL ui_probe id=" + p.id
+                                + " pkg=" + pkg + " err=" + t);
+                    }
+                }
+            }, 600L);
+        }
+    }
+
+    private void collectView(View v, int depth,
+            java.util.List<RuntimeProbe.Node> out, int[] seen) {
+        seen[0]++;
+        if (out.size() >= RuntimeProbe.MAX_NODES
+                || depth > RuntimeProbe.MAX_DEPTH) return;
+        RuntimeProbe.Node n = new RuntimeProbe.Node();
+        n.depth = depth;
+        n.cls = v.getClass().getName();
+        try {
+            if (v.getId() != View.NO_ID)
+                n.idName = v.getResources().getResourceEntryName(v.getId());
+        } catch (Throwable ignored) {}
+        int[] loc = new int[2];
+        try { v.getLocationOnScreen(loc); } catch (Throwable ignored) {}
+        n.left = loc[0]; n.top = loc[1];
+        n.right = loc[0] + v.getWidth();
+        n.bottom = loc[1] + v.getHeight();
+        n.visible = v.getVisibility() == View.VISIBLE;
+        n.clickable = v.isClickable();
+        if (v instanceof TextView) {
+            CharSequence t = ((TextView) v).getText();
+            n.text = t == null ? "" : t.toString();
+        }
+        CharSequence d = v.getContentDescription();
+        n.desc = d == null ? "" : d.toString();
+        int kids = v instanceof ViewGroup
+                ? ((ViewGroup) v).getChildCount() : 0;
+        n.childCount = kids;
+        out.add(n);
+        for (int i = 0; i < kids; i++)
+            collectView(((ViewGroup) v).getChildAt(i), depth + 1, out, seen);
     }
 
     /** 屏幕提示：onResume 后延迟 600ms 用 applicationContext 弹；
@@ -388,7 +509,7 @@ public class HookEntry extends XposedModule {
         }
         for (final PluginConfig.Plugin p : list) {
             if (!PluginConfig.TYPE_TOAST.equals(p.type)) continue;
-            final String key = PluginConfig.identityKey(p);
+            final String key = pkg + "|" + PluginConfig.identityKey(p);
             synchronized (toastShown) {
                 if (toastShown.contains(key)) continue;
                 toastShown.add(key);
@@ -434,11 +555,47 @@ public class HookEntry extends XposedModule {
     private boolean hookMethodLog(final PluginConfig.Plugin p,
                                   final String pkg, ClassLoader cl) {
         try {
+            if (PluginConfig.signatureError(p.signature) != null) {
+                log("[LSPilot] HOOK_FAIL bad signature plugin=" + p.name
+                        + " signature=" + p.signature + " pkg=" + pkg);
+                return false;
+            }
             Class<?> clazz = Class.forName(p.cls, false, cl);
             int count = 0;
+            int failed = 0;
+            int skipped = 0;
             for (Method m : clazz.getDeclaredMethods()) {
                 if (!p.method.equals(m.getName())) continue;
+                if (!PluginConfig.signatureMatches(p.signature, m))
+                    continue;
+                if (m.isSynthetic() || m.isBridge()) continue;
+                count++;
+                if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)
+                        && p.returnSpec != null
+                        && !p.returnSpec.trim().isEmpty()) {
+                    try {
+                        PluginConfig.convertReturn(p.returnSpec,
+                                m.getReturnType());
+                    } catch (Throwable t) {
+                        skipped++;
+                        log("[LSPilot] HOOK_FAIL returnSpec incompatible"
+                                + " skipped plugin=" + p.name + " "
+                                + p.cls + "." + p.method
+                                + PluginConfig.methodSignature(m)
+                                + " spec=" + p.returnSpec
+                                + " err=" + t + " pkg=" + pkg);
+                        continue;
+                    }
+                }
+                String overloadKey = pkg + "|" + PluginConfig.identityKey(p) + "|"
+                        + p.cls + "." + p.method
+                        + PluginConfig.methodSignature(m);
+                synchronized (hookedMethodKeys) {
+                    if (hookedMethodKeys.contains(overloadKey))
+                        continue;
+                }
                 final Method fm=m;
+                try {
                 hook(m).intercept(chain -> {
                     if (!isCurrent(pkg, p)) return chain.proceed();
                     Object[] argv=chain.getArgs().toArray();
@@ -469,12 +626,36 @@ public class HookEntry extends XposedModule {
                         + PluginConfig.formatValue(result) + " pkg=" + pkg);
                     return result;
                 });
-                count++;
+                synchronized (hookedMethodKeys) {
+                    hookedMethodKeys.add(overloadKey);
+                }
+                } catch (Throwable t) {
+                    failed++;
+                    log("[LSPilot] HOOK_FAIL hook overload failed plugin="
+                            + p.name + " " + p.cls + "." + p.method
+                            + PluginConfig.methodSignature(m)
+                            + " err=" + t + " pkg=" + pkg);
+                }
             }
             if (count == 0) {
                 log("[LSPilot] HOOK_FAIL hook method failed plugin=" + p.name
                         + " " + p.cls + "." + p.method
-                        + "（类里无此方法）");
+                        + (p.signature == null || p.signature.isEmpty()
+                            ? "（类里无此方法）"
+                            : "（无匹配签名 " + p.signature + " 的重载）"));
+                return false;
+            }
+            if (count > 0 && skipped >= count) {
+                log("[LSPilot] HOOK_FAIL no hookable overload plugin="
+                        + p.name + " matched=" + count
+                        + " skipped=" + skipped + " pkg=" + pkg);
+                return false;
+            }
+            if (failed > 0) {
+                log("[LSPilot] HOOK_FAIL hook partial plugin=" + p.name
+                        + " matched=" + count + " failed=" + failed
+                        + "（已成功重载不重复装，守卫释放待重试） pkg="
+                        + pkg);
                 return false;
             }
             return true;

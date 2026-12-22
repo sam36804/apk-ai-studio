@@ -14,7 +14,8 @@ import java.util.regex.Pattern;
  * 前端已按任务 workMode 过滤工具表并在执行前拦截；这里是第二道：
  * 前端 bridgeCall 把任务级 workMode + 工作区路径经 callAsyncMode 传给
  * Java，dispatch 在执行任何桥方法前先过本判定。改包/写文件类桥方法
- * 直接拒绝；runShell/runShellTimeout 逐命令判定，只放行只读命令。
+ * 直接拒绝；runShell/runShellTimeout/runShellSandboxed 逐命令判定，
+ * 只放行只读命令（沙箱桥另在 dispatch 强制 commit=false）。
  *
  * 边界明示：shell 判定是启发式（与前端 injectShellBlockReason 一致
  * 或更严），不是沙箱。变量拼接命令名、编码后解码执行等复杂构造仍
@@ -76,7 +77,8 @@ public final class InjectGuard {
                         + "（注入模式只放行 forceStop/launch 重启目标）";
             return "";
         }
-        if ("runShell".equals(m) || "runShellTimeout".equals(m)) {
+        if ("runShell".equals(m) || "runShellTimeout".equals(m)
+                || "runShellSandboxed".equals(m)) {
             String cmd = args != null && args.length > 0 ? args[0] : "";
             String r = shellBlockReason(cmd, ws);
             if (!r.isEmpty())

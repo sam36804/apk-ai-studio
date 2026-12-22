@@ -274,6 +274,9 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
     const groups = sb.pluginGroups(sb.lsposedPlugins);
     eq(groups.map(g => g.label), ['com.a', 'com.b', '所有作用域'], '按目标包分组排序');
     ok(/已打开 3/.test(els.lpStats.textContent), '统计行显示');
+    /* 两级视图：默认 App 网格，点进 com.a 详情再搜 */
+    ok(/lp-app-grid/.test(els.lsposedList.innerHTML), '默认 App 图标网格');
+    sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g => g.target === 'com.a'));
     /* 搜索只命中 p1，整组关闭仍作用于 com.a 全组 p1+p2 */
     els.lpSearch.value = '探针A';
     sb.lsposedRender();
@@ -346,7 +349,10 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
     let r = sb.lsposedAiSave({ action: 'create', name: '新探针', target: 'com.c' });
     ok(/unverified/.test(r) && sb.lpParse(saved).some(p => p.name === '新探针'),
       'AI create 落盘');
-    ok(/新探针/.test(els.lsposedList.innerHTML), 'AI 改动同步刷新插件中心 UI');
+    ok(/com\.c/.test(els.lsposedList.innerHTML), 'AI 改动同步刷新插件中心 UI（网格新 App tile）');
+    sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g => g.target === 'com.c'));
+    ok(/新探针/.test(els.lsposedList.innerHTML), 'AI 改动同步刷新插件中心 UI（详情插件行）');
+    sb.lpBackApps();
     r = sb.lsposedAiSave({ action: 'disable', name: '新探针' });
     ok(sb.lpParse(saved).find(p => p.name === '新探针').enabled === false,
       'AI disable 按名定位');
@@ -615,6 +621,7 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
     eq(sb.lpName({name:'',type:'probe',target:'com.example.app'}), '探针插件（com.example.app）', '空名兜底带目标');
     sb.lsposedPlugins = sb.lpParse('p1\t1\tcom.example.app\tmethod_log\t\\\\u65e5\\\\u5fd7�\tcom.example.Main\tonCreate\np2\t0\t\tprobe\t\t\t\n');
     sb.lsposedSaved = true; sb.lsposedRender();
+    sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g => g.target === 'com.example.app'));
     const html = sb.document.getElementById('lsposedList').innerHTML;
     ok(html.indexOf('目标应用：com.example.app') >= 0, '分组标明目标应用');
     ok(html.indexOf('1. 日志') >= 0 && html.indexOf('管理目标：com.example.app') >= 0, '行标明序号名与管理目标');
@@ -646,7 +653,9 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
     ];
     sb.lsposedSaved = true;
     let crashed = false;
-    try { sb.lsposedRender(); } catch (e) { crashed = true; }
+    try { sb.lsposedRender();
+      sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g => g.target === '__proto__'));
+    } catch (e) { crashed = true; }
     ok(!crashed && els.lsposedList.innerHTML.indexOf('甲') >= 0,
       'v382 特殊目标名分组渲染不崩溃');
     eq(sb.pluginCenterStats().groups, 2, 'v382 特殊目标名分组计数正确');
@@ -697,8 +706,10 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
     const tp = rows.find(p => p.type === 'toast');
     ok(tp && tp.text === '注入成功' && /unverified/.test(r),
       'v391 AI 创建 toast 默认注入成功');
+    sb.lpOpenApp(sb.pluginGroupsCache.findIndex(g => g.target === 'io.github.hypercar'));
     ok(/屏幕提示/.test(els.lsposedList.innerHTML) && /注入成功/.test(els.lsposedList.innerHTML),
       'v391 插件中心显示 toast 类型与文字');
+    sb.lpBackApps();
     ok(/type=toast text=注入成功/.test(sb.lsposedAiList()),
       'v391 AI list 显示 toast 文字');
     const r2 = sb.lsposedAiSave({ action: 'update', name: '开屏提示',
