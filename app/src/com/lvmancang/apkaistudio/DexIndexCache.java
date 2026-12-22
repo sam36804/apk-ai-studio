@@ -16,6 +16,17 @@ import java.util.List;
  * 避免新旧两份索引同时占内存。只缓存一份：多工作区来回切换会重建，
  * 但内存上限可控，不让缓存本身把大 APK 顶爆。
  *
+ * 并发纪律（竞态修复）：
+ * - 加载不在锁内执行：旧实现 synchronized get 全程持锁加载，
+ *   等待者连中断都响应不了（取消工具时线程卡在 monitor 上），
+ *   clear() 也被堵到加载结束才生效、随后又被刚加载的结果覆盖。
+ * - 同一时刻只允许一个加载（避免两份大索引同时存活 OOM），
+ *   其余调用方在锁上 wait 等待（可中断，取消能立即退出）；
+ *   加载完成后同键直接复用，不同键再轮流加载。
+ * - clear() 递增代次：清除前开始的加载完成后不回填缓存
+ *   （结果仍返回给它自己的调用方，那是它请求的内容），
+ *   不把已被清除的旧索引复活。
+ *
  * 加载抛任何 Throwable（含 OutOfMemoryError 等 Error）都不缓存、
  * 原样上抛，由桥层捕获后回调错误，绝不吞掉让调用方等超时。
  */
@@ -28,31 +39,71 @@ public final class DexIndexCache<T> {
     private T value;
     private int hits;
     private int misses;
+    /** 正在加载的键；null 表示无人加载。 */
+    private String loadingKey;
+    private Thread loadingThread;
+    /** clear 代次：加载开始时记下，完成时变了就不回填。 */
+    private long generation;
 
-    /** 取缓存；未命中同步加载（并发同键只建一次，其余等待复用）。 */
-    public synchronized T get(String cacheKey, Loader<T> loader)
-            throws Throwable {
+    /** 取缓存；未命中同步加载（并发同键只建一次，其余可中断等待复用）。 */
+    public T get(String cacheKey, Loader<T> loader) throws Throwable {
         if (cacheKey == null || cacheKey.isEmpty())
             throw new IllegalArgumentException("dex cache key empty");
-        if (value != null && cacheKey.equals(key)) {
-            hits++;
-            return value;
+        long gen;
+        synchronized (this) {
+            while (true) {
+                if (value != null && cacheKey.equals(key)) {
+                    hits++;
+                    return value;
+                }
+                if (loadingKey == null) break;
+                if (loadingThread == Thread.currentThread())
+                    throw new IllegalStateException(
+                            "dex index loader reentered cache.get");
+                // 有人在加载（同键或异键）：等它完成再复查。
+                // wait 可中断：工具取消时立即抛 InterruptedException，
+                // 不卡在 monitor 上等别人建完大索引。
+                wait();
+            }
+            misses++;
+            // 先释放旧索引再建新的：两份大索引同时存活正是 OOM 来源之一。
+            key = null;
+            value = null;
+            loadingKey = cacheKey;
+            loadingThread = Thread.currentThread();
+            gen = generation;
         }
-        misses++;
-        // 先释放旧索引再建新的：两份大索引同时存活正是 OOM 来源之一。
-        key = null;
-        value = null;
-        T loaded = loader.load();
+        T loaded;
+        try {
+            loaded = loader.load();
+        } catch (Throwable e) {
+            synchronized (this) {
+                loadingKey = null;
+                loadingThread = null;
+                notifyAll();
+            }
+            throw e;
+        }
+        synchronized (this) {
+            loadingKey = null;
+            loadingThread = null;
+            if (loaded != null && gen == generation) {
+                key = cacheKey;
+                value = loaded;
+            }
+            notifyAll();
+        }
         if (loaded == null)
             throw new IllegalStateException("dex index loader returned null");
-        key = cacheKey;
-        value = loaded;
         return loaded;
     }
 
     public synchronized void clear() {
         key = null;
         value = null;
+        generation++;
+        // 不清 loadingKey：正在加载者完成时凭代次判断不回填；
+        // 等待者继续等它结束，避免并发第二份加载。
     }
 
     public synchronized int hits() { return hits; }
@@ -64,6 +115,7 @@ public final class DexIndexCache<T> {
     /**
      * 文件组内容哈希：文件名+长度+内容逐个喂 SHA-256，流式读、
      * 不整份进内存。顺序敏感（dex 顺序影响索引结果）。
+     * 中途中断抛 InterruptedException（取消检查点）。
      */
     public static String hashFiles(List<File> files) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -73,7 +125,14 @@ public final class DexIndexCache<T> {
             InputStream in = new FileInputStream(f);
             try {
                 int n;
-                while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+                long read = 0;
+                while ((n = in.read(buf)) > 0) {
+                    md.update(buf, 0, n);
+                    read += n;
+                    if ((read & 0x3fffff) < 65536
+                            && Thread.currentThread().isInterrupted())
+                        throw new InterruptedException("已取消（哈希 dex 时中断）");
+                }
             } finally { in.close(); }
             md.update((byte) 0);
         }

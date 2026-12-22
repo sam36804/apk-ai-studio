@@ -20,8 +20,9 @@ return '改包任务按 修改→校验(manifest_info)→pack_apk→' +
 '任一环 failed 读原因修复后重跑整环，自动修复最多 ' + MAX_REPAIR_ROUNDS +
 ' 轮，到上限停并保留现场给失败报告，不无限重试、不自动回滚。' +
 '签名冲突不擅自卸载清数据，先问用户。安装/启动非 verified 或包名未知只能报 partial/未验证。' +
-'多角色分工（Planner/Analyst/Developer/Builder/Tester/Reviewer）是同一模型的串行分工：' +
-'先 todo_write 列角色步骤，Developer 是唯一写角色，同一文件写串行。' +
+'多 Agent 开启时 Planner/Reviewer 是独立模型调用（独立上下文，Planner 计划在任务消息中给出，' +
+'Reviewer 在你答完后审查）；未开启时按单 Agent 串行分工。无论哪种，你是唯一写角色，' +
+'写操作经串行锁逐个执行，先 todo_write/task_plan 列步骤并逐步更新共享状态。' +
 LOOP_TOOLCHAIN_NOTE;
 }
 

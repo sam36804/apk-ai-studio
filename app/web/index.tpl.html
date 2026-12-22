@@ -50,10 +50,10 @@
     <button onclick="openPicker()" id="targetBtn">选择应用</button>
     <button class="ghost" id="targetClear" onclick="clearTarget()" style="display:none">清除</button>
   </div>
-  <div class="card" style="margin:8px 12px;padding:10px 12px">
-    <div class="row" style="margin:0">
-      <button class="ghost grow" id="wmPack" onclick="setWorkMode('pack')">📦 改包模式</button>
-      <button class="ghost grow" id="wmInject" onclick="setWorkMode('inject')">🪝 插件注入模式</button>
+  <div class="segmented-wrap">
+    <div class="segmented" role="tablist" aria-label="工作模式">
+      <button id="wmPack" onclick="setWorkMode('pack')">📦 改包模式</button>
+      <button id="wmInject" onclick="setWorkMode('inject')">🪝 插件注入模式</button>
     </div>
     <div class="small" id="wmDesc" style="margin-top:6px"></div>
     <div id="wmInjectQuick" style="display:none;margin-top:6px">
@@ -65,6 +65,7 @@
   <div class="modebar">
     <select id="skillSel" style="flex:1;padding:9px;border-radius:20px;margin:6px 0"><option value="">技能：无</option><option value="ad">技能：广告定位</option><option value="crash">技能：崩溃分析</option><option value="packer">技能：加固判断</option><option value="perm">技能：权限审计</option><option value="hook">技能：Hook 方案</option></select>
     <span class="chip" id="agentChip" onclick="toggleAgent()">🤖 Agent 工具</span>
+    <span class="chip" id="multiAgentChip" onclick="toggleMultiAgent()">🧑‍🤝‍🧑 多 Agent</span>
     <input type="checkbox" id="agentMode" style="display:none">
   </div>
   <div id="todoList" style="padding:0 12px"></div>
@@ -104,7 +105,7 @@
   <div class="card"><div class="label">📂 我的工作区</div>
     <div id="projectList" class="small">暂无项目，从下面选一个应用开始</div></div>
   <div class="card"><div class="label">选择应用打开工作区</div>
-    <input type="search" id="appSearch" placeholder="搜应用名或包名">
+    <div class="sticky-search"><input type="search" id="appSearch" placeholder="搜应用名或包名"></div>
     <div id="appList" class="small">加载中…</div></div>
   <div class="card"><div class="label">从系统文件管理器选择</div>
     <button onclick="pickFromSystem()" style="width:100%;padding:15px;font-size:16px">📂 打开系统文件管理器选 APK</button>
@@ -154,7 +155,10 @@
       <input type="number" id="repairRounds" min="0" max="20" style="width:80px;margin:0" onchange="saveAgentModeSel()">
       <label class="small">单工具超时秒</label>
       <input type="number" id="toolTimeoutSec" min="10" max="3600" style="width:90px;margin:0" onchange="saveAgentModeSel()"></div>
-    <div class="small" id="agentModeHint"></div></div>
+    <div class="small" id="agentModeHint"></div>
+    <div class="row" style="margin-top:8px"><select id="plannerProfileSel" style="flex:1;margin:0" onchange="saveRoleProfile('planner')"></select>
+    <select id="reviewerProfileSel" style="flex:1;margin:0" onchange="saveRoleProfile('reviewer')"></select></div>
+    <div class="small">多 Agent（对话页开关）：Planner 独立规划 → 主 Agent 执行 → Reviewer 独立审查，三角色串行（非并行）；主 Agent 同批连续只读工具真并行（上限随模式 3/2/1），写工具 FIFO 串行锁、等待可取消。Planner 计划校验（重复 id/依赖环拒绝）且保存成功才宣称已写入；Reviewer 判 issues 时不显示完成。角色模型可选多模型配置，未选则用当前模型独立调用；指定配置失效会明示失败、不静默换模型，保存失败会明示并回滚选择。</div></div>
   <div class="card"><div class="label">📋 当前任务计划</div>
     <div id="taskPlanOut" class="small">暂无结构化计划（Agent 用 task_plan 工具创建）</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="renderTaskCenter()">刷新</button>
@@ -199,7 +203,7 @@
     <div class="row" style="margin:8px 0"><input type="search" id="findText" placeholder="在当前文件查找" style="margin:0">
       <button class="ghost" onclick="findInFile()">查找</button><button class="ghost" onclick="toggleWrap()">换行</button>
       <button class="ghost" onclick="fontStep(1)">A+</button><button class="ghost" onclick="fontStep(-1)">A-</button></div>
-    <div class="row" style="align-items:stretch;gap:0"><pre id="editorGutter" aria-hidden="true" style="margin:0;padding:8px 6px;text-align:right;opacity:.55;overflow:hidden;flex:none;min-width:38px"></pre><textarea id="editor" spellcheck="false" wrap="off" style="flex:1" oninput="syncEditorGutter()" onscroll="syncEditorGutter()"></textarea></div>
+    <div class="row editor-row"><pre id="editorGutter" aria-hidden="true"></pre><div class="editor-wrap"><pre id="editorHl" aria-hidden="true"><code id="editorHlCode"></code></pre><textarea id="editor" spellcheck="false" wrap="off" oninput="syncEditorGutter()" onscroll="syncEditorGutter()"></textarea></div></div>
     <div id="imgPreview"></div>
     <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
     <div class="small" id="editorHint"></div></div>
@@ -302,7 +306,7 @@
   <div class="card"><div class="label">插件中心 · 写在工坊里的插件都在这里管</div>
     <div class="small">按目标包分组，右边开关打开/关闭单个插件，也可整组全部打开/关闭（搜索时整组开关仍作用于全组）。开关即时保存到插件配置，<b>重启目标应用后生效</b>；状态以带时间的日志 BRIDGE_OK 为准。AI 用 lsposed_plugin_save 改的插件也会同步显示在这里，你改的开关 AI 用 lsposed_plugin_list 能读到。</div>
     <div class="small" id="lpStats" style="margin-top:8px">点刷新加载插件</div>
-    <input type="search" id="lpSearch" placeholder="搜插件名 / 目标包 / 类名 / 方法名" oninput="lsposedRender()">
+    <div class="sticky-search"><input type="search" id="lpSearch" placeholder="搜插件名 / 目标包 / 类名 / 方法名" oninput="lsposedRender()"></div>
     <div id="lsposedList" class="small" style="margin-top:4px">点刷新加载</div>
     <pre id="lsposedLog" style="display:none"></pre></div>
   <div class="card"><div class="label">🪝 工坊本身就是 LSPosed 模块（合一）</div>
@@ -378,7 +382,7 @@
 
 <!-- 我的 / 设置 -->
 <section class="page" id="page-me">
-  <div class="card"><div class="label">🤖 模型服务商</div>
+  <div class="card settings-group"><div class="label">🤖 模型服务商</div>
     <input type="text" id="aiBaseUrl" placeholder="接口地址，如 https://api.example.com/v1">
     <input type="text" id="aiModel" placeholder="模型名">
     <input type="password" id="aiKey" placeholder="API Key（只存本机）">
@@ -386,28 +390,28 @@
     <div class="row" style="margin-top:8px"><input type="text" id="profileName" placeholder="配置名（多模型切换）" style="margin:0"><button class="ghost" onclick="saveProfile()">存为配置</button></div>
     <div id="profileList" class="small"></div>
     <div class="small" id="aiStatus"></div></div>
-  <div class="card"><div class="label">🎓 技能与提示词</div>
+  <div class="card settings-group"><div class="label">🎓 技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认，自动保存到本机）">
     <button class="ghost" onclick="saveSysPrompt()">保存提示词</button></div>
-  <div class="card"><div class="label">⚡ Agent 执行</div>
+  <div class="card settings-group"><div class="label">⚡ Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
     <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
     <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
-  <div class="card"><div class="label">🔄 软件更新</div>
+  <div class="card settings-group"><div class="label">🔄 软件更新</div>
     <div class="small">当前版本 <span class="appVer"></span> · 从 GitHub（sam36804/apk-ai-studio）检测新版本，下载后校验签名再安装。</div>
     <div class="row" style="margin-top:10px"><button onclick="checkUpdate(true)">检查更新</button>
     <button class="ghost" onclick="openWebUrl('https://github.com/sam36804/apk-ai-studio/releases')">看 Releases</button></div>
     <div class="small" id="updateStatus" style="margin-top:8px"></div><div class="row" style="margin-top:8px"><button class="ghost" id="updateOpenBtn" style="display:none" onclick="showUpdate()">查看更新 / 安装已下载包</button></div></div>
-  <div class="card"><div class="label">🎨 外观</div>
+  <div class="card settings-group"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
-  <div class="card"><div class="label">💾 存储</div>
+  <div class="card settings-group"><div class="label">💾 存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
-  <div class="card small"><b>APK AI 工坊 <span class="appVer"></span></b><br>
+  <div class="card small settings-group"><b>APK AI 工坊 <span class="appVer"></span></b><br>
     <span class="appVer"></span>：前端修复：改名状态同步、手工/Agent 互斥、编辑器版本校验、工具参数校验、队列/在途任务恢复、流式看门狗、快照列表回滚入口等。Agent 快照/停止等 Java 真实确认不假停止、编辑器分段加载防重复拼接、特殊文件名回滚反转义、arsc/dex 总数与整串精确匹配明示、Manifest warnings 显示、MCP session 轮换/400 自愈、hex 翻页；Agent 工具后台执行可停止、Manifest/arsc/Dex 字符串改包、图标替换（实验）、打包安装启动闭环、快照回滚、MCP 工具调用、split 清单与合并（实验，不合并 arsc/dex）。<br>
     边界：原包不覆盖；AI 跑命令/写文件默认直接执行不弹窗（我的→Agent 执行可开回确认）；Key 只存本机；测试签名与原版不同，装打包产物前先卸载原版。<br>
     历史：v2.6 Agent 后台可停止/Manifest·arsc·Dex 改包/图标/split 合并；v1.5 Agent 工具/Dex 搜索/终端；v1.1 流式聊天/思考展示/中途插入；v1.0 root 实测/打包对齐；v0.6 工作区/加固识别/分析/AI/日志。</div>
@@ -423,7 +427,7 @@
 <div id="pickerScrim" onclick="closePicker()"></div>
 <div id="picker">
   <div class="row"><b class="grow" style="font-size:17px">选择要分析的应用</b><button class="ghost" onclick="closePicker()">关闭</button></div>
-  <input type="search" id="pickerSearch" placeholder="搜应用名或包名">
+  <div class="sticky-search"><input type="search" id="pickerSearch" placeholder="搜应用名或包名"></div>
   <div class="row"><button class="grow" onclick="pickerPickFile()">📂 从文件管理器选 APK</button></div>
   <div class="row"><input type="text" id="pickerPath" placeholder="/sdcard/Download/xxx.apk" style="margin:0"><button class="ghost" onclick="pickerOpenPath()">按路径打开</button></div>
   <div class="sect" style="margin-left:0">已有工作区</div>

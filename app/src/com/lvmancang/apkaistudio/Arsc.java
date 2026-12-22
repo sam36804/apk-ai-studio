@@ -3,7 +3,9 @@ package com.lvmancang.apkaistudio;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -26,6 +28,10 @@ public class Arsc {
         public boolean utf8;
         /** 顶层子 chunk 概览，形如 "0x0001@12 size=840"。 */
         public List<String> chunks = new ArrayList<String>();
+        /** 全局池 style 条数（0 表示无样式）。 */
+        public int globalStyleCount;
+        /** 全局池是否带 SORTED 标志（flags bit0）。 */
+        public boolean sortedFlag;
     }
 
     public static class Entry {
@@ -52,6 +58,8 @@ public class Arsc {
         info.globalStringCount = t.pool.strings.size();
         info.utf8 = t.pool.utf8;
         info.chunks = t.chunkDesc;
+        info.globalStyleCount = t.pool.styleCount;
+        info.sortedFlag = (t.pool.flags & 1) != 0;
         return info;
     }
 
@@ -220,6 +228,9 @@ public class Arsc {
         /** 池 chunk 结束位置（绝对）：字符串不得越过它写进下一个 chunk。 */
         int poolEnd() { return poolChunkOff + poolChunkSize; }
         List<String> chunkDesc = new ArrayList<String>();
+        List<Integer> chunkOffs = new ArrayList<Integer>();
+        List<Integer> chunkTypes = new ArrayList<Integer>();
+        List<Integer> chunkSizes = new ArrayList<Integer>();
 
         static Table parse(byte[] data) {
             if (data == null || data.length < 12) {
@@ -256,6 +267,9 @@ public class Arsc {
                             + Integer.toHexString(ct) + " size=" + cs);
                 }
                 t.chunkDesc.add("0x" + Integer.toHexString(ct) + "@" + off + " size=" + cs);
+                t.chunkOffs.add(off);
+                t.chunkTypes.add(ct);
+                t.chunkSizes.add((int) cs);
                 if (ct == CHUNK_STRING_POOL && t.pool == null) {
                     byte[] chunk = new byte[(int) cs];
                     System.arraycopy(data, off, chunk, 0, (int) cs);
@@ -377,4 +391,1151 @@ public class Arsc {
             return p + ((v & 0x80) != 0 ? 2 : 1);
         }
     }
+
+    // ------------------------------------------------------------------ 任意长度编辑 / 条目级编辑 / 一致性
+    //
+    // 以下为 v420 迭代新增。原理：全局字符串池整池重建（复用 Axml.Pool.build，
+    // 保留 styles、超长字符串自动转 UTF-16 池、追加时清 SORTED 标志），
+    // 新池 chunk 拼回 table 并修正 table size，其余 chunk 原样平移。
+    // 所有编辑都工作在副本上、输入数组不修改；重建后跑 checkConsistency 复检，
+    // 不通过抛 IllegalArgumentException 且不产出结果（文件版因此不落盘）。
+    //
+    // 边界（明示，不假装）：只编辑已有条目的字符串值与全局池内容；
+    // 新增资源条目（扩大 type spec/type 的 entryCount 并在所有 config 中
+    // 插入 entry）结构风险高，未实现——addString 只是往全局池追加字符串，
+    // 不产生可被 @string/... 引用的资源条目。
+
+    /** 任意长度/条目级编辑的范围说明（桥接层应原样透传）。 */
+    public static final String EDIT_NOTE =
+            "Arsc 任意长度编辑基于全局字符串池整池重建（保留 styles，超长自动转 UTF-16 池）；"
+            + "可改已有字符串条目的值（任意长度）、按索引/整串替换池字符串、往池中追加字符串。"
+            + "追加池字符串本身不产生资源条目（无 package/type/entry 引用它）；"
+            + "新增资源条目（扩大 entryCount）未实现。复杂条目（bag/样式）与非字符串值拒绝改值。";
+
+    private static final int CHUNK_PACKAGE = 0x0200;
+    private static final int CHUNK_TYPE = 0x0201;
+    private static final int CHUNK_TYPE_SPEC = 0x0202;
+    private static final int VALUE_STRING = 0x03;
+    private static final int VALUE_REFERENCE = 0x01;
+    private static final int VALUE_ATTRIBUTE = 0x02;
+    private static final int VALUE_DYNAMIC_REFERENCE = 0x07;
+    private static final int VALUE_DYNAMIC_ATTRIBUTE = 0x08;
+
+    private static boolean isReferenceType(int dataType) {
+        return dataType == VALUE_REFERENCE || dataType == VALUE_ATTRIBUTE
+                || dataType == VALUE_DYNAMIC_REFERENCE
+                || dataType == VALUE_DYNAMIC_ATTRIBUTE;
+    }
+    private static final int ENTRY_COMPLEX = 0x0001;
+    /** compact entry：8 字节 {u16 key, u16 flags(低字节标志/高字节 dataType), u32 data}。 */
+    private static final int ENTRY_COMPACT = 0x0008;
+    private static final int TYPE_FLAG_SPARSE = 0x01;
+    private static final int TYPE_FLAG_OFFSET16 = 0x02;
+
+    /** 任意长度/条目级编辑结果。data 为新字节（输入不修改）；无改动时 data=null。 */
+    public static class EditResult {
+        public byte[] data;
+        /** 受影响条目数（replace=命中池条目；setEntry=改值的 config 条目数）。 */
+        public int entries;
+        /** addString/setEntry 指向的新池索引；无则 -1。 */
+        public int newIndex = -1;
+        /** setEntry 原池索引（多 config 时为第一个）；无则 -1。 */
+        public int oldIndex = -1;
+        /** 是否往池中追加了新字符串。 */
+        public boolean appended;
+        /** 文件版成功写回时的写前快照路径。 */
+        public String snapshotPath;
+        public List<String> warnings = new ArrayList<String>();
+        public String note = "";
+    }
+
+    /** checkConsistency 结果。ok = 无 problem（warning 不影响 ok）。 */
+    public static class ConsistencyReport {
+        public boolean ok;
+        public List<String> problems = new ArrayList<String>();
+        public List<String> warnings = new ArrayList<String>();
+        public int packageCount;
+        public int packagesParsed;
+        public int globalStringCount;
+        public int typeChunks;
+        public int totalEntries;
+        /** 简单条目中字符串值个数。 */
+        public int stringEntryValues;
+        /** 被条目/bag/style 引用的最大全局池索引；无引用为 -1。 */
+        public int maxReferencedStringIndex = -1;
+
+        public String summary() {
+            StringBuilder sb = new StringBuilder();
+            sb.append(ok ? "ARSC_OK" : "ARSC_PROBLEMS")
+              .append(" packages=").append(packagesParsed).append('/').append(packageCount)
+              .append(" globalStrings=").append(globalStringCount)
+              .append(" typeChunks=").append(typeChunks)
+              .append(" entries=").append(totalEntries)
+              .append(" stringValues=").append(stringEntryValues)
+              .append(" maxRefStringIdx=").append(maxReferencedStringIndex);
+            for (String p : problems) sb.append("\nproblem: ").append(p);
+            for (String w : warnings) sb.append("\nwarning: ").append(w);
+            return sb.toString();
+        }
+    }
+
+    /** 一个简单字符串值资源条目（listStringEntries 的元素）。 */
+    public static class StringEntry {
+        public int resId;
+        public int packageId;
+        public String packageName = "";
+        public int typeId;
+        public String typeName = "";
+        public int entryIndex;
+        public String key = "";
+        /** 同 typeId 的 type chunk 序号（0 起，文件顺序），区分不同 config。 */
+        public int configIndex;
+        public int stringIndex;
+        public String value = "";
+
+        public String resIdText() {
+            return String.format(Locale.ROOT, "0x%08x", resId);
+        }
+
+        @Override public String toString() {
+            return resIdText() + " " + packageName + ":" + typeName + "/" + key
+                    + " cfg" + configIndex + " = \"" + value + "\"";
+        }
+    }
+
+    /**
+     * 任意长度整串替换：所有与 oldString 整串精确相等的全局池条目改为 newString
+     * （长度不限，整池重建）。未命中 entries=0、data=null。输入不修改。
+     */
+    public static EditResult replaceStringAnyLength(byte[] data, String oldString,
+                                                    String newString) {
+        if (oldString == null || newString == null) {
+            throw new IllegalArgumentException("old/new string is null");
+        }
+        Table t = Table.parse(data);
+        List<String> strings = new ArrayList<String>(t.pool.strings);
+        int hits = 0;
+        for (int i = 0; i < strings.size(); i++) {
+            if (oldString.equals(strings.get(i))) {
+                strings.set(i, newString);
+                hits++;
+            }
+        }
+        EditResult r = new EditResult();
+        r.entries = hits;
+        if (hits == 0) {
+            r.note = "整串精确匹配未命中，未修改";
+            return r;
+        }
+        r.data = rebuildGlobalPool(data, t, strings, r.warnings);
+        r.note = "任意长度整串替换（整池重建）：命中 " + hits + " 条池条目";
+        return r;
+    }
+
+    /**
+     * 按索引任意长度替换一条池字符串。重建后每条 entry 各有独立副本，
+     * 原先共享 offset 的其它 entry 保持原值（与等长版 replaceStringAt 的
+     * “共享一并变化”不同，note 会明示共享数）。输入不修改。
+     */
+    public static EditResult replaceStringAtAnyLength(byte[] data, int index,
+                                                      String newString) {
+        if (newString == null) throw new IllegalArgumentException("new string is null");
+        Table t = Table.parse(data);
+        if (index < 0 || index >= t.pool.strings.size()) {
+            throw new IllegalArgumentException("string index out of bounds: " + index
+                    + " count=" + t.pool.strings.size());
+        }
+        long off = t.entryOffset(data, index);
+        int sharing = 0;
+        for (int i = 0; i < t.pool.strings.size(); i++) {
+            if (t.entryOffset(data, i) == off) sharing++;
+        }
+        List<String> strings = new ArrayList<String>(t.pool.strings);
+        strings.set(index, newString);
+        EditResult r = new EditResult();
+        r.entries = 1;
+        r.newIndex = index;
+        r.oldIndex = index;
+        r.data = rebuildGlobalPool(data, t, strings, r.warnings);
+        r.note = "按索引任意长度替换（整池重建）；原共享 offset 的 " + sharing
+                + " 条 entry 中仅本条变化，其余保持原值";
+        return r;
+    }
+
+    /**
+     * 往全局池追加字符串（任意长度）。已存在同值时复用其索引、data 为原样副本、
+     * appended=false。注意：池中多一条字符串不等于新增资源条目（见 EDIT_NOTE）。
+     */
+    public static EditResult addString(byte[] data, String newString) {
+        if (newString == null) throw new IllegalArgumentException("new string is null");
+        Table t = Table.parse(data);
+        EditResult r = new EditResult();
+        int existing = t.pool.strings.indexOf(newString);
+        if (existing >= 0) {
+            r.newIndex = existing;
+            r.appended = false;
+            r.data = data.clone();
+            r.note = "字符串已存在于全局池 index=" + existing + "，复用（未追加）";
+            return r;
+        }
+        List<String> strings = new ArrayList<String>(t.pool.strings);
+        strings.add(newString);
+        r.newIndex = strings.size() - 1;
+        r.appended = true;
+        r.entries = 1;
+        r.data = rebuildGlobalPool(data, t, strings, r.warnings);
+        r.note = "已追加到全局池 index=" + r.newIndex
+                + "；尚无资源条目引用它（不是新增 @string 资源）";
+        r.warnings.add("orphan pool string: no package/type/entry references index "
+                + r.newIndex + " until an entry value is pointed at it");
+        return r;
+    }
+
+    /** 列出简单字符串值条目（跨 package/config）。limit&lt;=0 默认 500。 */
+    public static List<StringEntry> listStringEntries(byte[] data, int limit) {
+        return listStringEntries(data, 0, limit);
+    }
+
+    /**
+     * 分页列出简单字符串值条目：跳过前 offset 条（offset&lt;0 按 0），
+     * 最多返回 limit 条（limit&lt;=0 默认 500）。总数用 countStringEntries。
+     */
+    public static List<StringEntry> listStringEntries(byte[] data, int offset,
+                                                      int limit) {
+        if (limit <= 0) limit = 500;
+        if (offset < 0) offset = 0;
+        List<StringEntry> out = new ArrayList<StringEntry>();
+        int seen = 0;
+        for (LocatedEntry e : locateEntries(data, null)) {
+            if (e.dataType != VALUE_STRING || e.complex) continue;
+            if (seen++ < offset) continue;
+            out.add(e.toStringEntry());
+            if (out.size() >= limit) break;
+        }
+        return out;
+    }
+
+    /** 简单字符串值条目总数（分页用）。 */
+    public static int countStringEntries(byte[] data) {
+        int n = 0;
+        for (LocatedEntry e : locateEntries(data, null))
+            if (e.dataType == VALUE_STRING && !e.complex) n++;
+        return n;
+    }
+
+    /**
+     * 解析 resId 文本（十进制无符号或 0x 十六进制）为 int（按无符号 32 位）。
+     * 超出 0..0xffffffff、负数、空、带符号/小数点一律拒绝，绝不截断成
+     * 另一个 resId 去改错条目（如 0x17f010000 截断成 0x7f010000）。
+     */
+    public static int parseResId(String text) {
+        if (text == null) throw new IllegalArgumentException("resId 为空");
+        String t = text.trim();
+        if (t.isEmpty()) throw new IllegalArgumentException("resId 为空");
+        long v;
+        try {
+            if (t.length() > 2 && (t.startsWith("0x") || t.startsWith("0X"))) {
+                String hex = t.substring(2);
+                if (!hex.matches("[0-9a-fA-F]+"))
+                    throw new NumberFormatException(hex);
+                v = Long.parseLong(hex, 16);
+            } else {
+                if (!t.matches("[0-9]+")) throw new NumberFormatException(t);
+                v = Long.parseLong(t, 10);
+            }
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "resId 须为十进制或 0x 十六进制无符号整数: " + text);
+        }
+        if (v < 0 || v > 0xffffffffL)
+            throw new IllegalArgumentException(
+                    "resId 超出 32 位无符号范围，拒绝截断: " + text);
+        int packageId = (int) (v >>> 24) & 0xff;
+        int typeId = (int) (v >>> 16) & 0xff;
+        if (packageId == 0 || typeId == 0)
+            throw new IllegalArgumentException(
+                    "resId 的 packageId/typeId 不能为 0: " + text);
+        return (int) v;
+    }
+
+    /**
+     * 条目级改值：把 resId（0xPPTTEEEE）对应条目在所有 config 中的字符串值
+     * 改为 newValue（任意长度；池中无此串时追加）。某 config 中条目缺失或
+     * 非字符串/复杂条目时跳过并记 warning；全部 config 都不可改时抛
+     * IllegalArgumentException。输入不修改，失败不产出 data。
+     */
+    public static EditResult setStringEntryValue(byte[] data, int resId, String newValue) {
+        int packageId = (resId >>> 24) & 0xff;
+        int typeId = (resId >>> 16) & 0xff;
+        int entryIndex = resId & 0xffff;
+        return setStringEntryValue(data, packageId, typeId, entryIndex, -1, newValue);
+    }
+
+    /**
+     * 同上但只改指定 config（configIndex 为同 typeId 的 type chunk 序号，0 起；
+     * -1 表示所有 config）。指定 config 中条目不可改时抛 IllegalArgumentException。
+     */
+    public static EditResult setStringEntryValue(byte[] data, int packageId, int typeId,
+                                                 int entryIndex, int configIndex,
+                                                 String newValue) {
+        if (newValue == null) throw new IllegalArgumentException("new value is null");
+        if (packageId < 1 || packageId > 0xff || typeId < 1 || typeId > 0xff
+                || entryIndex < 0 || entryIndex > 0xffff || configIndex < -1)
+            throw new IllegalArgumentException("resId 分量越界（拒绝截断）: packageId="
+                    + packageId + " typeId=" + typeId + " entryIndex="
+                    + entryIndex + " configIndex=" + configIndex);
+        Table t = Table.parse(data);
+        List<LocatedEntry> allEntries = locateEntries(data, t);
+        List<LocatedEntry> targets = new ArrayList<LocatedEntry>();
+        List<String> skipped = new ArrayList<String>();
+        for (LocatedEntry e : allEntries) {
+            if (e.packageId != packageId || e.typeId != typeId
+                    || e.entryIndex != entryIndex) {
+                continue;
+            }
+            if (configIndex >= 0 && e.configIndex != configIndex) continue;
+            if (e.complex) {
+                skipped.add("cfg" + e.configIndex + ": complex (bag) entry");
+            } else if (e.dataType != VALUE_STRING) {
+                skipped.add("cfg" + e.configIndex + ": value type 0x"
+                        + Integer.toHexString(e.dataType) + " is not string");
+            } else {
+                targets.add(e);
+            }
+        }
+        if (targets.isEmpty()) {
+            throw new IllegalArgumentException("no editable string entry for packageId=0x"
+                    + Integer.toHexString(packageId) + " typeId=" + typeId
+                    + " entryIndex=" + entryIndex
+                    + (configIndex >= 0 ? " configIndex=" + configIndex : "")
+                    + (skipped.isEmpty() ? " (entry not found)"
+                                         : " (skipped: " + skipped + ")"));
+        }
+        // 条目别名：目标 entry 与非目标条目共享同一 entry offset 时，
+        // 改值字段会连带改掉别名条目（误改）。无法在此拆分 entry，
+        // 明示拒绝，不假装只改了目标。
+        for (LocatedEntry target : targets) {
+            for (LocatedEntry other : allEntries) {
+                if (other == target || targets.contains(other)) continue;
+                if (other.entryAt >= 0 && other.entryAt == target.entryAt) {
+                    throw new IllegalArgumentException(
+                            "entry alias/shared offset: target "
+                            + target.describe() + " shares entry offset "
+                            + target.entryAt + " with " + other.describe()
+                            + "; editing would also change the alias "
+                            + "entry, refusing");
+                }
+            }
+        }
+        EditResult r = new EditResult();
+        r.oldIndex = (int) targets.get(0).dataValue;
+        r.warnings.addAll(skipped);
+        int existing = t.pool.strings.indexOf(newValue);
+        byte[] out;
+        if (existing >= 0) {
+            r.newIndex = existing;
+            r.appended = false;
+            out = data.clone();
+        } else {
+            List<String> strings = new ArrayList<String>(t.pool.strings);
+            strings.add(newValue);
+            r.newIndex = strings.size() - 1;
+            r.appended = true;
+            out = rebuildGlobalPool(data, t, strings, r.warnings);
+        }
+        // 池重建会平移后续 chunk，必须在新字节上重新定位条目再改值字段
+        int patched = 0;
+        for (LocatedEntry e : locateEntries(out, null)) {
+            if (e.packageId != packageId || e.typeId != typeId
+                    || e.entryIndex != entryIndex || e.complex
+                    || e.dataType != VALUE_STRING) {
+                continue;
+            }
+            if (configIndex >= 0 && e.configIndex != configIndex) continue;
+            Axml.put32(out, e.valueDataOff, r.newIndex);
+            patched++;
+        }
+        if (patched != targets.size()) {
+            throw new IllegalArgumentException("entry relocation mismatch: expected "
+                    + targets.size() + " patched " + patched + "; discarding");
+        }
+        ConsistencyReport report = checkConsistency(out);
+        if (!report.ok) {
+            throw new IllegalArgumentException(
+                    "edited arsc failed consistency check, discarding: " + report.problems);
+        }
+        for (String w : report.warnings)
+            if (!r.warnings.contains(w)) r.warnings.add(w);
+        // 复读确认：改后条目值确实等于 newValue（防假成功）
+        for (StringEntry se : listStringEntries(out, Integer.MAX_VALUE)) {
+            if (se.packageId == packageId && se.typeId == typeId
+                    && se.entryIndex == entryIndex
+                    && (configIndex < 0 || se.configIndex == configIndex)
+                    && !newValue.equals(se.value)) {
+                throw new IllegalArgumentException(
+                        "reread mismatch at cfg" + se.configIndex + ": " + se.value);
+            }
+        }
+        r.entries = patched;
+        r.data = out;
+        r.note = "条目级改值：packageId=0x" + Integer.toHexString(packageId)
+                + " typeId=" + typeId + " entryIndex=" + entryIndex
+                + " 共 " + patched + " 个 config，池索引 " + r.oldIndex + "->" + r.newIndex
+                + (r.appended ? "（新串已追加进池）" : "（复用池中已有串）");
+        return r;
+    }
+
+    /** 文件版任意长度整串替换：未命中不写文件；命中则快照+原子写。 */
+    public static EditResult replaceStringAnyLengthFile(java.io.File file, String oldString,
+                                                        String newString)
+            throws java.io.IOException {
+        byte[] data = Axml.readAll(file);
+        EditResult r = replaceStringAnyLength(data, oldString, newString);
+        if (r.data == null || r.entries == 0) return r;
+        r.snapshotPath = SmaliEngine.writeBackWithSnapshot(file, r.data);
+        return r;
+    }
+
+    /** 文件版条目级改值：失败抛异常且不落盘；成功快照+原子写。 */
+    public static EditResult setStringEntryValueFile(java.io.File file, int resId,
+                                                     String newValue)
+            throws java.io.IOException {
+        byte[] data = Axml.readAll(file);
+        EditResult r = setStringEntryValue(data, resId, newValue);
+        r.snapshotPath = SmaliEngine.writeBackWithSnapshot(file, r.data);
+        return r;
+    }
+
+    /**
+     * 只读引用一致性检查：table/chunk 结构、package/type/key 池、type spec 与
+     * type entryCount 对齐、entry offset/key 索引/字符串值索引/style 引用
+     * 是否越界。畸形输入不抛异常，问题收进 report.problems。
+     */
+    public static ConsistencyReport checkConsistency(byte[] data) {
+        ConsistencyReport report = new ConsistencyReport();
+        Table t;
+        try {
+            t = Table.parse(data);
+        } catch (RuntimeException e) {
+            report.problems.add(String.valueOf(e.getMessage()));
+            report.ok = false;
+            return report;
+        }
+        report.packageCount = t.packageCount;
+        report.globalStringCount = t.pool.strings.size();
+        int chunkEnd = t.chunkOffs.isEmpty() ? Axml.u16(data, 2)
+                : t.chunkOffs.get(t.chunkOffs.size() - 1)
+                        + t.chunkSizes.get(t.chunkSizes.size() - 1);
+        if (chunkEnd != t.tableSize) {
+            report.problems.add("top-level chunks end at " + chunkEnd
+                    + " but table size is " + t.tableSize);
+        }
+        if (data.length > t.tableSize) {
+            report.warnings.add((data.length - t.tableSize)
+                    + " trailing byte(s) after table");
+        }
+        for (int i = 0; i < t.chunkOffs.size(); i++) {
+            int co = t.chunkOffs.get(i);
+            int cs = t.chunkSizes.get(i);
+            if ((co & 3) != 0 || (cs & 3) != 0)
+                report.warnings.add("chunk 0x"
+                        + Integer.toHexString(t.chunkTypes.get(i)) + "@" + co
+                        + " size=" + cs + " 未 4 字节对齐（package/pool chunk "
+                        + "应对齐，系统解析可能拒绝或错位）");
+        }
+        if ((t.pool.flags & 1) != 0 && !isSorted(t.pool.strings)) {
+            report.warnings.add("global pool SORTED flag set but strings are not in "
+                    + "sorted order; binary-search lookups may miss entries");
+        }
+        checkStyles(t, report);
+        try {
+            List<LocatedEntry> entries = locateEntries(data, t, report);
+            report.totalEntries = entries.size();
+            // 悬空引用：引用指向本 table 内 package 却不存在的
+            // type/entry（任一 config 有定义即算存在）；指向 table 外
+            // package（如 android 0x01 框架资源）是外部引用不误报。
+            // C2: 只记 warning 不阻断——split/overlay 包合法引用
+            // base 包同 packageId 条目，本 table 内不存在属正常，
+            // 判 problem 会阻断打包与改值；与 duplicate config 同口径。
+            Set<Integer> presentPackages = new HashSet<Integer>();
+            Set<Long> presentResIds = new HashSet<Long>();
+            for (LocatedEntry e : entries) {
+                presentPackages.add(e.packageId);
+                presentResIds.add(((long) e.packageId << 24)
+                        | ((long) e.typeId << 16) | e.entryIndex);
+            }
+            for (LocatedEntry e : entries) {
+                if (!e.complex && e.dataType == VALUE_STRING) {
+                    report.stringEntryValues++;
+                    if (e.dataValue >= t.pool.strings.size()) {
+                        report.problems.add("string entry " + e.describe()
+                                + " references pool index " + e.dataValue
+                                + " >= count " + t.pool.strings.size());
+                    } else {
+                        report.maxReferencedStringIndex = Math.max(
+                                report.maxReferencedStringIndex, (int) e.dataValue);
+                    }
+                }
+                if (!e.complex && e.dataType == VALUE_REFERENCE && e.dataValue == 0) {
+                    report.warnings.add("reference entry " + e.describe()
+                            + " has resId 0");
+                }
+                for (long ref : e.references) {
+                    if (ref == 0) continue;
+                    int refPackage = (int) (ref >>> 24) & 0xff;
+                    if (presentPackages.contains(refPackage)
+                            && !presentResIds.contains(ref)) {
+                        report.warnings.add("dangling reference in "
+                                + e.describe() + ": reference target 0x"
+                                + String.format(Locale.ROOT, "%08x", ref)
+                                + " is not defined in any config"
+                                + " (split/overlay 可能引用 base 包条目，"
+                                + "仅警告不阻断打包/改值)");
+                    }
+                }
+                for (long bagStringIdx : e.bagStringIndexes) {
+                    if (bagStringIdx >= t.pool.strings.size()) {
+                        report.problems.add("bag value in " + e.describe()
+                                + " references pool index " + bagStringIdx
+                                + " >= count " + t.pool.strings.size());
+                    } else {
+                        report.maxReferencedStringIndex = Math.max(
+                                report.maxReferencedStringIndex, (int) bagStringIdx);
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // 畸形输入不抛：任何解析异常都收进 problems
+            report.problems.add(String.valueOf(e.getMessage()));
+        }
+        report.ok = report.problems.isEmpty();
+        return report;
+    }
+
+    private static boolean isSorted(List<String> strings) {
+        for (int i = 1; i < strings.size(); i++) {
+            if (strings.get(i - 1).compareTo(strings.get(i)) > 0) return false;
+        }
+        return true;
+    }
+
+    /**
+     * style 校验：畸形（offset 负数/越界、span 截断、name 索引越界、
+     * first/last 范围非法）只记 problem/warning，绝不抛异常——
+     * checkConsistency 的契约是畸形输入不抛。style i 对应 strings[i]，
+     * span 的 firstChar/lastChar（含）须落在该字符串长度内。
+     */
+    private static void checkStyles(Table t, ConsistencyReport report) {
+        Axml.Pool pool = t.pool;
+        if (pool.styleCount > pool.strings.size()) {
+            report.warnings.add("styleCount=" + pool.styleCount
+                    + " > stringCount=" + pool.strings.size()
+                    + "，多出的 style 无对应字符串");
+        }
+        for (int i = 0; i < pool.styleCount; i++) {
+            if (i >= pool.styleOffsets.length) {
+                report.problems.add("style " + i + " 缺 style offset 表项");
+                break;
+            }
+            long off = pool.styleOffsets[i] & 0xffffffffL;
+            if (off >= pool.styleData.length) {
+                // 指向 style 数据之外（含负数 cast 的大值）：畸形，不读
+                report.problems.add("style " + i + " offset=" + off
+                        + " 超出 style 数据长度 " + pool.styleData.length);
+                continue;
+            }
+            int pos = (int) off;
+            boolean terminated = false;
+            boolean malformed = false;
+            // style = 若干 (nameIdx, firstChar, lastChar) 三元组，nameIdx=0xffffffff 结束
+            while (pos + 4 <= pool.styleData.length) {
+                long nameIdx = Axml.u32(pool.styleData, pos);
+                if (nameIdx == 0xffffffffL) {
+                    terminated = true;
+                    break;
+                }
+                if (pos + 12 > pool.styleData.length) {
+                    report.problems.add("style " + i
+                            + " span 截断（缺 firstChar/lastChar）@" + pos);
+                    malformed = true;
+                    break;
+                }
+                long first = Axml.u32(pool.styleData, pos + 4);
+                long last = Axml.u32(pool.styleData, pos + 8);
+                if (nameIdx >= pool.strings.size()) {
+                    report.problems.add("style " + i + " references pool index "
+                            + nameIdx + " >= count " + pool.strings.size());
+                    malformed = true;
+                    break;
+                }
+                report.maxReferencedStringIndex = Math.max(
+                        report.maxReferencedStringIndex, (int) nameIdx);
+                // span 范围校验：first<=last 且 last 在 strings[i] 长度内。
+                // 等长/任意长度改串后 span 可能越界，记 warning 明示，
+                // 不吞掉（调用方据此降档）。
+                if (first > last) {
+                    report.warnings.add("style " + i + " span firstChar="
+                            + first + " > lastChar=" + last + "，范围非法");
+                } else if (i < pool.strings.size()) {
+                    int len = pool.strings.get(i).length();
+                    if (last >= len) {
+                        report.warnings.add("style " + i + " span lastChar="
+                                + last + " 超出字符串长度 " + len
+                                + "（改串后 span 未同步，渲染可能越界/截断）");
+                    }
+                }
+                pos += 12;
+            }
+            if (!terminated && !malformed) {
+                report.warnings.add("style " + i + " not terminated within style data");
+            }
+        }
+    }
+
+    /**
+     * 整池重建并拼回；重建后一致性复检不过抛异常（不产出坏数据）。
+     * 复检 warnings（如 style span 越界）并入 warningsOut，不吞掉——
+     * 调用方据此降档，不得仍报 verified。
+     */
+    private static byte[] rebuildGlobalPool(byte[] data, Table t,
+                                            List<String> newStrings,
+                                            List<String> warningsOut) {
+        byte[] newPool = t.pool.build(newStrings);
+        // 同条数替换可能破坏排序而 build 保留 SORTED 标志：清掉它（只损优化不损正确性）
+        if ((Axml.u32(newPool, 16) & 1) != 0 && !isSorted(newStrings)) {
+            Axml.put32(newPool, 16, (int) Axml.u32(newPool, 16) & ~1);
+        }
+        int poolOff = t.poolChunkOff;
+        int oldPoolEnd = poolOff + t.poolChunkSize;
+        int newTableSize = t.tableSize - t.poolChunkSize + newPool.length;
+        byte[] out = new byte[data.length - t.poolChunkSize + newPool.length];
+        System.arraycopy(data, 0, out, 0, poolOff);
+        System.arraycopy(newPool, 0, out, poolOff, newPool.length);
+        System.arraycopy(data, oldPoolEnd, out, poolOff + newPool.length,
+                data.length - oldPoolEnd);
+        Axml.put32(out, 4, newTableSize);
+        ConsistencyReport report = checkConsistency(out);
+        if (!report.ok) {
+            throw new IllegalArgumentException(
+                    "rebuilt arsc failed consistency check, discarding: " + report.problems);
+        }
+        if (warningsOut != null) {
+            for (String w : report.warnings)
+                if (!warningsOut.contains(w)) warningsOut.add(w);
+        }
+        // 复读：池内容必须与目标逐条一致
+        List<Entry> reread = listStrings(out, null, Integer.MAX_VALUE);
+        if (reread.size() != newStrings.size()) {
+            throw new IllegalArgumentException("pool reread count mismatch: "
+                    + reread.size() + " vs " + newStrings.size());
+        }
+        for (int i = 0; i < newStrings.size(); i++) {
+            if (!newStrings.get(i).equals(reread.get(i).value)) {
+                throw new IllegalArgumentException("pool reread mismatch at index " + i);
+            }
+        }
+        return out;
+    }
+
+    // ------------------------------------------------------------------ package/type/entry 定位
+
+    private static class LocatedEntry {
+        int packageId;
+        String packageName = "";
+        int typeId;
+        String typeName = "";
+        int entryIndex;
+        String key = "";
+        int configIndex;
+        boolean complex;
+        int dataType = -1;
+        long dataValue;
+        int valueDataOff = -1; // 简单值 data 字段的绝对偏移
+        int entryAt = -1;      // entry 头绝对偏移（别名判定：多条目共享）
+        String value = "";     // 字符串值（索引合法时回填）
+        List<Long> bagStringIndexes = new ArrayList<Long>();
+        /** 引用的 resId（简单引用/属性/bag map 名与值/parent），悬空校验用。 */
+        List<Long> references = new ArrayList<Long>();
+
+        String describe() {
+            return String.format(Locale.ROOT, "0x%02x%02x%04x",
+                    packageId, typeId, entryIndex)
+                    + " " + typeName + "/" + key + " cfg" + configIndex;
+        }
+
+        StringEntry toStringEntry() {
+            StringEntry se = new StringEntry();
+            se.resId = (packageId << 24) | (typeId << 16) | entryIndex;
+            se.packageId = packageId;
+            se.packageName = packageName;
+            se.typeId = typeId;
+            se.typeName = typeName;
+            se.entryIndex = entryIndex;
+            se.key = key;
+            se.configIndex = configIndex;
+            se.stringIndex = (int) dataValue;
+            se.value = value;
+            return se;
+        }
+    }
+
+    private static List<LocatedEntry> locateEntries(byte[] data, Table known) {
+        return locateEntries(data, known, null);
+    }
+
+    /**
+     * 遍历所有 package 的 type chunk，定位每个存在的 entry。
+     * report 非 null 时把结构问题记入 report（并尽量继续）；为 null 时畸形抛异常。
+     * StringEntry.value 在此回填（需要全局池）。
+     */
+    private static List<LocatedEntry> locateEntries(byte[] data, Table known,
+                                                    ConsistencyReport report) {
+        Table t = known != null ? known : Table.parse(data);
+        List<LocatedEntry> out = new ArrayList<LocatedEntry>();
+        int packages = 0;
+        Set<Integer> seenPackageIds = new HashSet<Integer>();
+        for (int c = 0; c < t.chunkOffs.size(); c++) {
+            if (t.chunkTypes.get(c) != CHUNK_PACKAGE) continue;
+            packages++;
+            int pkgOff = t.chunkOffs.get(c);
+            int pkgSize = t.chunkSizes.get(c);
+            int pkgHeader = Axml.u16(data, pkgOff + 2);
+            if (pkgHeader < 288 || pkgOff + pkgSize > data.length) {
+                problem(report, "package chunk at " + pkgOff
+                        + " headerSize=" + pkgHeader + " size=" + pkgSize);
+                continue;
+            }
+            long packageIdRaw = Axml.u32(data, pkgOff + 8);
+            if (packageIdRaw < 1 || packageIdRaw > 0xff) {
+                // resId 只容 8 位 packageId，超限会别名截断到别的包
+                problem(report, "packageId=" + packageIdRaw
+                        + " out of range 1..255 (resId alias/truncation)"
+                        + " at package chunk " + pkgOff);
+                continue;
+            }
+            int packageId = (int) packageIdRaw;
+            if (!seenPackageIds.add(packageId)) {
+                problem(report, "duplicate packageId=0x"
+                        + Integer.toHexString(packageId)
+                        + " (multiple package chunks share one resId space)");
+            }
+            String packageName = readPackageName(data, pkgOff + 12);
+            // typeIdOffset（package 头 +284）：有效 typeId = 原始 id +
+            // offset。忽略它会把条目定位到错误 resId，必须计入。
+            long typeIdOffsetRaw = Axml.u32(data, pkgOff + 284);
+            if (typeIdOffsetRaw > 0xfe) {
+                problem(report, "typeIdOffset=" + typeIdOffsetRaw
+                        + " out of range in package " + packageName);
+                continue;
+            }
+            int typeIdOffset = (int) typeIdOffsetRaw;
+            Axml.Pool typePool = subPool(data, pkgOff, pkgSize,
+                    (int) Axml.u32(data, pkgOff + 268), "type", report);
+            Axml.Pool keyPool = subPool(data, pkgOff, pkgSize,
+                    (int) Axml.u32(data, pkgOff + 276), "key", report);
+            // 第一遍收集子 chunk 与 type spec（spec 可在 type 之后，
+            // 不能因顺序而绕过 entryCount 对齐校验；缺 spec 同样报）
+            List<int[]> subChunks = new ArrayList<int[]>();
+            Map<Integer, Integer> specEntryCounts =
+                    new HashMap<Integer, Integer>();
+            int off = pkgOff + pkgHeader;
+            int pkgEnd = pkgOff + pkgSize;
+            while (off + 8 <= pkgEnd) {
+                if (Thread.currentThread().isInterrupted())
+                    throw new IllegalArgumentException("已取消（中断）");
+                int ct = Axml.u16(data, off);
+                int chs = Axml.u16(data, off + 2);
+                long cs = Axml.u32(data, off + 4);
+                if (report != null && ((off & 3) != 0 || (cs & 3) != 0)
+                        && cs >= 8 && off + cs <= pkgEnd) {
+                    report.warnings.add("package 子 chunk 0x"
+                            + Integer.toHexString(ct) + "@" + off + " size="
+                            + cs + " 未 4 字节对齐（系统按对齐偏移解析"
+                            + "可能错位）");
+                }
+                if (cs < 8 || chs < 8 || cs < chs || off + cs > pkgEnd) {
+                    problem(report, "bad package sub-chunk at " + off
+                            + " type=0x" + Integer.toHexString(ct)
+                            + " size=" + cs);
+                    break;
+                }
+                subChunks.add(new int[]{off, (int) cs, chs, ct});
+                if (ct == CHUNK_TYPE_SPEC) {
+                    if (chs < 16 || cs < 16) {
+                        problem(report, "type spec chunk at " + off
+                                + " truncated: headerSize=" + chs
+                                + " size=" + cs + " (need >= 16)");
+                    } else {
+                        int id = data[off + 8] & 0xff;
+                        long entryCount = Axml.u32(data, off + 12);
+                        if (id < 1 || id + typeIdOffset > 0xff) {
+                            problem(report, "type spec typeId=" + id
+                                    + " (+typeIdOffset " + typeIdOffset
+                                    + ") out of range 1..255");
+                        } else if (entryCount > 0x10000) {
+                            // entryIndex 只容 16 位，超限别名截断
+                            problem(report, "type spec id=" + id
+                                    + " entryCount=" + entryCount
+                                    + " > 0x10000 (entryIndex alias)");
+                        } else if (cs < 16 + entryCount * 4) {
+                            problem(report, "type spec id=" + id
+                                    + " truncated: entryCount=" + entryCount
+                                    + " needs " + (16 + entryCount * 4)
+                                    + " bytes, chunk size=" + cs);
+                        } else if (specEntryCounts.containsKey(id)) {
+                            problem(report, "duplicate type spec id=" + id
+                                    + " in package " + packageName);
+                        } else {
+                            specEntryCounts.put(id, (int) entryCount);
+                        }
+                    }
+                }
+                off += (int) cs;
+            }
+            if (off != pkgEnd && report != null && off < pkgEnd
+                    && pkgEnd - off >= 8) {
+                // 子 chunk 链未走完已在上面报 bad sub-chunk；尾部不足
+                // 8 字节的残余同样明示
+                report.warnings.add("package " + packageName
+                        + " sub-chunks end at " + off
+                        + " but package ends at " + pkgEnd);
+            }
+            // 第二遍按文件顺序解析 type chunk（configIndex 顺序不变）
+            Map<Integer, Integer> configCounters =
+                    new HashMap<Integer, Integer>();
+            Set<String> seenConfigs = new HashSet<String>();
+            for (int[] sub : subChunks) {
+                if (sub[3] != CHUNK_TYPE) continue;
+                if (report != null) report.typeChunks++;
+                parseTypeChunk(data, t, sub[0], sub[1], sub[2], packageId,
+                        packageName, typeIdOffset, typePool, keyPool,
+                        specEntryCounts, configCounters, seenConfigs,
+                        out, report);
+            }
+        }
+        if (report != null) {
+            report.packagesParsed = packages;
+            if (packages != t.packageCount) {
+                report.problems.add("header packageCount=" + t.packageCount
+                        + " but found " + packages + " package chunk(s)");
+            }
+        }
+        // 回填字符串值（索引越界时留空，由 checkConsistency 报告）
+        for (LocatedEntry e : out) {
+            if (!e.complex && e.dataType == VALUE_STRING
+                    && e.dataValue < t.pool.strings.size()) {
+                e.value = t.pool.strings.get((int) e.dataValue);
+            }
+        }
+        return out;
+    }
+
+    private static void problem(ConsistencyReport report, String msg) {
+        if (report != null) report.problems.add(msg);
+        else throw new IllegalArgumentException(msg);
+    }
+
+    private static String readPackageName(byte[] data, int off) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 128 && off + i * 2 + 2 <= data.length; i++) {
+            int ch = Axml.u16(data, off + i * 2);
+            if (ch == 0) break;
+            sb.append((char) ch);
+        }
+        return sb.toString();
+    }
+
+    private static Axml.Pool subPool(byte[] data, int pkgOff, int pkgSize,
+                                     int relOff, String what,
+                                     ConsistencyReport report) {
+        if (relOff <= 0 || relOff >= pkgSize) {
+            problem(report, what + " string pool "
+                    + (relOff == 0 ? "missing (offset 0)"
+                            : "offset out of package: " + relOff));
+            return null;
+        }
+        int at = pkgOff + relOff;
+        if (at + 8 > pkgOff + pkgSize
+                || Axml.u16(data, at) != CHUNK_STRING_POOL) {
+            problem(report, what + " string pool chunk type is not "
+                    + "ResStringPool at package offset " + relOff);
+            return null;
+        }
+        long size = Axml.u32(data, at + 4);
+        if (size < 28 || relOff + size > pkgSize) {
+            problem(report, what + " string pool chunk malformed size=" + size);
+            return null;
+        }
+        byte[] chunk = new byte[(int) size];
+        System.arraycopy(data, at, chunk, 0, (int) size);
+        try {
+            return Axml.Pool.parse(chunk);
+        } catch (IllegalArgumentException e) {
+            problem(report, what + " string pool parse failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    private static void parseTypeChunk(byte[] data, Table t, int off, int size,
+                                       int headerSize, int packageId, String packageName,
+                                       int typeIdOffset,
+                                       Axml.Pool typePool, Axml.Pool keyPool,
+                                       Map<Integer, Integer> specEntryCounts,
+                                       Map<Integer, Integer> configCounters,
+                                       Set<String> seenConfigs,
+                                       List<LocatedEntry> out,
+                                       ConsistencyReport report) {
+        if (headerSize < 20 || off + headerSize > off + size) {
+            problem(report, "type chunk at " + off + " headerSize=" + headerSize);
+            return;
+        }
+        int rawTypeId = data[off + 8] & 0xff;
+        int typeId = rawTypeId + typeIdOffset;
+        if (rawTypeId < 1 || typeId > 0xff) {
+            problem(report, "type chunk typeId=" + rawTypeId
+                    + " (+typeIdOffset " + typeIdOffset
+                    + ") out of range 1..255 at " + off);
+            return;
+        }
+        int flags = data[off + 9] & 0xff;
+        long entryCountL = Axml.u32(data, off + 12);
+        long entriesStartL = Axml.u32(data, off + 16);
+        if (entryCountL > 0x10000 || entriesStartL > size) {
+            problem(report, "type chunk id=" + typeId + " entryCount=" + entryCountL
+                    + " entriesStart=" + entriesStartL + " size=" + size
+                    + (entryCountL > 0x10000
+                            ? " (entryCount > 0x10000, entryIndex alias)"
+                            : ""));
+            return;
+        }
+        int entryCount = (int) entryCountL;
+        int entriesStart = (int) entriesStartL;
+        // config 校验：header 后须有完整 ResTable_config，缺失/截断
+        // 不能静默按默认 config 解析（条目会落到错误 config）。
+        long configSize = headerSize >= 24 ? Axml.u32(data, off + 20) : 0;
+        if (headerSize < 24 || configSize < 28
+                || 20 + configSize > headerSize) {
+            problem(report, "type id=" + typeId + " config missing/truncated:"
+                    + " headerSize=" + headerSize
+                    + " configSize=" + configSize);
+            return;
+        }
+        boolean sparseFlag = (flags & TYPE_FLAG_SPARSE) != 0;
+        boolean offset16Flag = (flags & TYPE_FLAG_OFFSET16) != 0;
+        int offsetTableBytes = entryCount * (offset16Flag ? 2 : 4);
+        if (entriesStart < headerSize + offsetTableBytes) {
+            problem(report, "type id=" + typeId + " entriesStart="
+                    + entriesStart + " overlaps header/offset table"
+                    + " (headerSize=" + headerSize + " offsetTableBytes="
+                    + offsetTableBytes + ")");
+            return;
+        }
+        // 重复 config：同 typeId 同 config 字节的后一个 chunk 运行时
+        // 被前者遮蔽，改它不生效。记 warning 明示（编辑结果带
+        // warning 降档），不静默假成功。
+        {
+            StringBuilder configKey = new StringBuilder();
+            configKey.append(packageId).append('/').append(typeId).append('/');
+            int configEnd = off + 20 + (int) configSize;
+            int trimEnd = configEnd;
+            while (trimEnd > off + 24 && data[trimEnd - 1] == 0) trimEnd--;
+            for (int i = off + 24; i < trimEnd; i++)
+                configKey.append(data[i] & 0xff).append(',');
+            if (!seenConfigs.add(configKey.toString())
+                    && report != null) {
+                report.warnings.add("duplicate config for typeId=" + typeId
+                        + " in package " + packageName
+                        + ": later type chunk has identical config and is"
+                        + " shadowed at runtime; editing it may not take"
+                        + " effect");
+            }
+        }
+        boolean sparse = (flags & TYPE_FLAG_SPARSE) != 0;
+        boolean offset16 = (flags & TYPE_FLAG_OFFSET16) != 0;
+        if (sparse && offset16) {
+            problem(report, "type id=" + typeId
+                    + " 同时设置 FLAG_SPARSE 与 FLAG_OFFSET16，编码不明确");
+            return;
+        }
+        if ((flags & ~(TYPE_FLAG_SPARSE | TYPE_FLAG_OFFSET16)) != 0
+                && report != null) {
+            report.warnings.add("type id=" + typeId + " 未知 flags=0x"
+                    + Integer.toHexString(flags) + "，按已知位解析");
+        }
+        Integer specCount = specEntryCounts.get(rawTypeId);
+        if (specCount == null) {
+            problem(report, "type id=" + typeId
+                    + " has no type spec (missing spec chunk) in package "
+                    + packageName);
+        } else {
+            // sparse 编码下 entryCount 是"有值的条目数"，小于 spec 的
+            // 总条目数是正常形态（aapt2 sparse），不能按相等误判；
+            // 只要求不超过 spec 总数（每个 sparse idx 另行校验 < spec）。
+            // 非 sparse 时 entryCount 须与 spec 相等。
+            if (sparse) {
+                if (entryCount > specCount.intValue())
+                    problem(report, "sparse type id=" + typeId
+                            + " entryCount=" + entryCount
+                            + " > type spec entryCount=" + specCount);
+            } else if (specCount.intValue() != entryCount) {
+                problem(report, "type id=" + typeId + " entryCount=" + entryCount
+                        + " != type spec entryCount=" + specCount);
+            }
+        }
+        Integer cfg = configCounters.get(typeId);
+        int configIndex = cfg == null ? 0 : cfg.intValue();
+        configCounters.put(typeId, configIndex + 1);
+        String typeName = "";
+        if (typePool != null) {
+            if (rawTypeId - 1 < typePool.strings.size()) {
+                typeName = typePool.strings.get(rawTypeId - 1);
+            } else {
+                problem(report, "typeId=" + typeId
+                        + " has no type name: type pool count="
+                        + typePool.strings.size());
+            }
+        }
+        // entry offset 表紧跟 header
+        int prevSparseIndex = -1;
+        for (int i = 0; i < entryCount; i++) {
+            if ((i & 0xfff) == 0 && Thread.currentThread().isInterrupted())
+                throw new IllegalArgumentException("已取消（中断）");
+            int entryIndex;
+            long entryOff;
+            if (sparse) {
+                int at = off + headerSize + i * 4;
+                if (at + 4 > off + size) {
+                    problem(report, "sparse entry table truncated type id=" + typeId);
+                    return;
+                }
+                entryIndex = Axml.u16(data, at);
+                entryOff = (long) Axml.u16(data, at + 2) * 4;
+                // sparse 表须按 idx 严格递增（系统二分查找），且 idx 在
+                // spec 总条目数内；重复/乱序/越界都是畸形，不静默收。
+                if (entryIndex <= prevSparseIndex) {
+                    problem(report, "sparse type id=" + typeId
+                            + " entry idx 未严格递增: " + prevSparseIndex
+                            + " -> " + entryIndex);
+                    continue;
+                }
+                prevSparseIndex = entryIndex;
+                if (specCount != null
+                        && entryIndex >= specCount.intValue()) {
+                    problem(report, "sparse type id=" + typeId + " entry idx="
+                            + entryIndex + " >= type spec entryCount="
+                            + specCount);
+                    continue;
+                }
+            } else if (offset16) {
+                int at = off + headerSize + i * 2;
+                if (at + 2 > off + size) {
+                    problem(report, "offset16 entry table truncated type id=" + typeId);
+                    return;
+                }
+                int v = Axml.u16(data, at);
+                if (v == 0xffff) continue;
+                entryIndex = i;
+                entryOff = (long) v * 4;
+            } else {
+                int at = off + headerSize + i * 4;
+                if (at + 4 > off + size) {
+                    problem(report, "entry offset table truncated type id=" + typeId);
+                    return;
+                }
+                long v = Axml.u32(data, at);
+                if (v == 0xffffffffL) continue;
+                entryIndex = i;
+                entryOff = v;
+            }
+            long entryAtL = (long) off + entriesStart + entryOff;
+            if (entryAtL < off || entryAtL + 8 > (long) off + size) {
+                problem(report, "entry offset out of type chunk: type id=" + typeId
+                        + " entryIndex=" + entryIndex + " offset=" + entryOff);
+                continue;
+            }
+            int entryAt = (int) entryAtL;
+            int entryFlags = Axml.u16(data, entryAt + 2);
+            boolean compact = (entryFlags & ENTRY_COMPACT) != 0;
+            // compact entry 是 8 字节 {u16 key, u16 flags, u32 data}：
+            // entryAt+0 是 key 索引（不是 size），dataType 在 flags 高
+            // 字节，data 在 entryAt+4。按普通 entry 读会把 data 当 key
+            // 索引、把下一条目当 value，改值还会写错偏移损坏相邻条目。
+            int entrySize = compact ? 8 : Axml.u16(data, entryAt);
+            long keyIdx = compact ? Axml.u16(data, entryAt)
+                    : Axml.u32(data, entryAt + 4);
+            LocatedEntry e = new LocatedEntry();
+            e.entryAt = entryAt;
+            e.packageId = packageId;
+            e.packageName = packageName;
+            e.typeId = typeId;
+            e.typeName = typeName;
+            e.entryIndex = entryIndex;
+            e.configIndex = configIndex;
+            e.complex = (entryFlags & ENTRY_COMPLEX) != 0;
+            if (keyPool != null) {
+                if (keyIdx >= keyPool.strings.size()) {
+                    problem(report, "entry key index " + keyIdx + " >= key pool count "
+                            + keyPool.strings.size() + " (type id=" + typeId
+                            + " entryIndex=" + entryIndex + ")");
+                } else {
+                    e.key = keyPool.strings.get((int) keyIdx);
+                }
+            }
+            if (compact && e.complex) {
+                problem(report, "entry 同时设置 FLAG_COMPACT 与 FLAG_COMPLEX: "
+                        + e.describe());
+                continue;
+            }
+            if (e.complex) {
+                if (entrySize < 16 || entryAt + entrySize > off + size) {
+                    problem(report, "complex entry truncated: " + e.describe());
+                } else {
+                    long parent = Axml.u32(data, entryAt + 8);
+                    if (parent != 0) e.references.add(parent);
+                    long mapCount = Axml.u32(data, entryAt + 12);
+                    for (long mi = 0; mi < mapCount; mi++) {
+                        long mapAt = (long) entryAt + entrySize + mi * 12;
+                        if (mapAt + 12 > (long) off + size) {
+                            problem(report, "bag map truncated: " + e.describe());
+                            break;
+                        }
+                        long mapName = Axml.u32(data, (int) mapAt);
+                        if (mapName != 0) e.references.add(mapName);
+                        int valueType = data[(int) mapAt + 4 + 3] & 0xff;
+                        if (valueType == VALUE_STRING) {
+                            e.bagStringIndexes.add(Axml.u32(data, (int) mapAt + 8));
+                        } else if (isReferenceType(valueType)) {
+                            e.references.add(Axml.u32(data, (int) mapAt + 8));
+                        }
+                    }
+                }
+            } else if (compact) {
+                // dataType 在 flags 高字节，data 在 entryAt+4（改值写这里）
+                e.dataType = (entryFlags >>> 8) & 0xff;
+                e.dataValue = Axml.u32(data, entryAt + 4);
+                e.valueDataOff = entryAt + 4;
+            } else {
+                // Res_value 紧跟 entry 头，位置由 entrySize 决定（不假定 8）
+                if (entrySize < 8 || entryAt + entrySize + 8 > off + size) {
+                    problem(report, "simple entry truncated: " + e.describe());
+                    continue;
+                }
+                int valueAt = entryAt + entrySize;
+                int valueSize = Axml.u16(data, valueAt);
+                if (valueSize != 8) {
+                    problem(report, "entry value size=" + valueSize
+                            + " (expected 8): " + e.describe());
+                }
+                e.dataType = data[valueAt + 3] & 0xff;
+                e.dataValue = Axml.u32(data, valueAt + 4);
+                e.valueDataOff = valueAt + 4;
+            }
+            if (!e.complex && isReferenceType(e.dataType)
+                    && e.dataValue != 0) {
+                e.references.add(e.dataValue);
+            }
+            out.add(e);
+        }
+    }
+
 }

@@ -45,10 +45,23 @@ public class Verify {
                 || PARTIAL.equals(s) || FAILED.equals(s);
     }
 
-    /** 结构化结果 JSON（手写转义，桌面无 org.json 实现也能测）。 */
+    /**
+     * 结构化结果 JSON（手写转义，桌面无 org.json 实现也能测）。
+     * 档位纪律：带 warnings 的结果不报 VERIFIED——中央降档为
+     * UNVERIFIED 并在 checks 明示，调用方传错档位也兜底
+     * （例行信息应放 checks，不要塞 warnings 后仍指望 verified）。
+     */
     public static String result(String status, String message,
                                 List<String> checks, List<String> warnings) {
         if (!isStatus(status)) status = FAILED;
+        if (VERIFIED.equals(status) && warnings != null
+                && !warnings.isEmpty()) {
+            status = UNVERIFIED;
+            checks = checks == null ? new ArrayList<String>()
+                    : new ArrayList<String>(checks);
+            checks.add("含 " + warnings.size()
+                    + " 条 warnings，未报 verified（降档 unverified）");
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("{\"status\":").append(quote(status));
         sb.append(",\"statusLabel\":").append(quote(label(status)));
@@ -57,6 +70,56 @@ public class Verify {
         sb.append(",\"warnings\":").append(quoteArray(warnings));
         sb.append('}');
         return sb.toString();
+    }
+
+    /**
+     * 带 signing 结构化字段的结果。mode/fallback/schemes/minSdk 全部
+     * 取 SignResult 的实测值（实际签名方式、产物 ApkVerifier 实测
+     * 方案、Manifest 实测 minSdk 与实际传给 apksig 的 minSdk），
+     * 不按请求臆造：请求 custom 却实际 debug 时 fallback=true 并
+     * 给原因；sr 缺失/字段未测时明示空值与 -1，不硬编码充数。
+     */
+    public static String resultSigning(String status, String message,
+            List<String> checks, List<String> warnings,
+            boolean requestedCustom, Packer.SignResult sr) {
+        String requestedMode = requestedCustom ? "custom" : "debug";
+        String mode = sr == null || sr.mode == null ? "" : sr.mode;
+        boolean fallback = sr != null && (sr.fallback
+                || (!mode.isEmpty() && !mode.equals(requestedMode)));
+        String fallbackReason = sr == null || sr.fallbackReason == null
+                ? "" : sr.fallbackReason;
+        if (fallback && fallbackReason.isEmpty())
+            fallbackReason = "请求 " + requestedMode + "，实际 " + mode;
+        // 回退/实测缺失都不报 verified
+        List<String> warns = warnings;
+        if (fallback || mode.isEmpty()) {
+            warns = warnings == null ? new ArrayList<String>()
+                    : new ArrayList<String>(warnings);
+            warns.add(fallback ? "签名方式回退：" + fallbackReason
+                    : "签名方式未实测（SignResult.mode 为空）");
+        }
+        String base = result(status, message, checks, warns);
+        StringBuilder schemes = new StringBuilder("[");
+        if (sr != null && sr.schemes != null) {
+            for (int i = 0; i < sr.schemes.size(); i++) {
+                if (i > 0) schemes.append(',');
+                schemes.append(quote(sr.schemes.get(i)));
+            }
+        }
+        schemes.append(']');
+        String signing = "{\"requestedMode\":" + quote(requestedMode)
+            + ",\"mode\":" + quote(mode)
+            + ",\"fallback\":" + fallback
+            + ",\"fallbackReason\":" + quote(fallbackReason)
+            + ",\"alias\":" + quote(sr == null || sr.alias == null ? "" : sr.alias)
+            + ",\"certSha256\":" + quote(sr == null || sr.certSha256 == null ? "" : sr.certSha256)
+            + ",\"certSubject\":" + quote(sr == null || sr.certSubject == null ? "" : sr.certSubject)
+            + ",\"schemes\":" + schemes
+            + ",\"minSdk\":" + (sr == null ? -1 : sr.minSdkVersion)
+            + ",\"signingMinSdk\":" + (sr == null ? -1 : sr.signingMinSdkVersion)
+            + "}";
+        return base.substring(0, base.length() - 1)
+            + ",\"signing\":" + signing + "}";
     }
 
     public static String verified(String message, List<String> checks) {
@@ -541,8 +604,16 @@ public class Verify {
     /** 打包档位：有问题=failed；无问题但有未检项=unverified；全检通过=verified。 */
     public static String packStatus(List<String> problems,
                                     List<String> unchecked) {
+        return packStatus(problems, unchecked, null);
+    }
+
+    /** 同上，另加 warnings：含 warnings 不报 verified，降 unverified。 */
+    public static String packStatus(List<String> problems,
+                                    List<String> unchecked,
+                                    List<String> warnings) {
         if (problems != null && !problems.isEmpty()) return FAILED;
         if (unchecked != null && !unchecked.isEmpty()) return UNVERIFIED;
+        if (warnings != null && !warnings.isEmpty()) return UNVERIFIED;
         return VERIFIED;
     }
 
@@ -554,11 +625,22 @@ public class Verify {
      */
     public static List<String> signatureProblems(File apk,
                                                  String expectedFingerprint) {
+        return signatureProblems(apk, expectedFingerprint, 26);
+    }
+
+    /**
+     * 同上，minCheckedPlatformVersion 取产物 Manifest 实测 minSdk
+     * （&lt;=0 时按 26）：硬编码 26 会让 minSdk 更低的包按错误平台
+     * 版本判方案、minSdk 更高的包漏检其平台要求。
+     */
+    public static List<String> signatureProblems(File apk,
+            String expectedFingerprint, int minSdkVersion) {
         List<String> problems = new ArrayList<String>();
         try {
             com.android.apksig.ApkVerifier.Result r =
                     new com.android.apksig.ApkVerifier.Builder(apk)
-                            .setMinCheckedPlatformVersion(26)
+                            .setMinCheckedPlatformVersion(
+                                    minSdkVersion > 0 ? minSdkVersion : 26)
                             .build().verify();
             if (!r.isVerified()) {
                 problems.add("签名校验未通过：" + r.getAllErrors());
@@ -592,6 +674,30 @@ public class Verify {
             problems.add("签名校验异常：" + e.getMessage());
         }
         return problems;
+    }
+
+    /**
+     * 实测产物签名方案（ApkVerifier）：返回 ["v1","v2","v3"] 形式，
+     * 校验不通过/异常返回空表（不臆造方案）。minSdkVersion&lt;=0 按 26。
+     */
+    public static List<String> measuredSchemes(File apk, int minSdkVersion) {
+        List<String> out = new ArrayList<String>();
+        try {
+            com.android.apksig.ApkVerifier.Result r =
+                    new com.android.apksig.ApkVerifier.Builder(apk)
+                            .setMinCheckedPlatformVersion(
+                                    minSdkVersion > 0 ? minSdkVersion : 26)
+                            .build().verify();
+            if (!r.isVerified()) return out;
+            if (r.isVerifiedUsingV1Scheme()) out.add("v1");
+            if (r.isVerifiedUsingV2Scheme()) out.add("v2");
+            if (r.isVerifiedUsingV3Scheme()) out.add("v3");
+            if (r.isVerifiedUsingV31Scheme()) out.add("v3.1");
+            if (r.isVerifiedUsingV4Scheme()) out.add("v4");
+        } catch (Exception ignored) {
+            // 实测失败返回空表，调用方明示未测，不硬编码
+        }
+        return out;
     }
 
     public static class Alignment {

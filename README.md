@@ -1,3 +1,102 @@
+## v4.3.1（versionCode 86：Eva 复核 Sam v4.3.0 后门控修复）
+- 基线：Sam v4.3.0/code85（中转站源码 f8c80d82dbb3、APK 1876cdb9fcd9、日志 3c08c62a0a54，父 51a9cac0439f），差异只在宣称的 8 文件、无分叉。
+- P1：Sam 加长重定位在带 map_list 的真实 dex 上产出 ART 拒载的 dex。Eva 真 dex 探针（Verify.<init> 插入 6 nop，4->10 units）报 PATCH_OK 且 DexTools.validate 通过，但 dexdump/ART DexFileVerifier 拒绝（ins_size 3584 > registers 898）：校验器按 map 计数平铺 data 区，尾部追加+计数+1 使其误读下一区域；计数不加、重复 map 类型条目两种变体同样被拒。合成测试 dex 无 map_list 故测不出。
+- 修复：relocateLonger 对带 map_list 的 dex 明确拒绝（newDex=null，错误写清原因），无 map 合成 dex 保留原路径；SUPPORTED_NOTE/工具说明同步；新增带 map_list 加长拒绝回归测试。真修复须重建 data 区并修正全部偏移（含 class_data 内 code_off uleb 级联），留待下一版，不要把 v4.3.0 加长当已可用。
+- 验证：assemble --check OK（572940 bytes）；真编译 BUILD_OK、VERIFY_OK code86/4.3.1、正式证书 b8967ac6 一致；run_all RUN_ALL_OK（820 PASS）；真 dex 探针复测门控拒绝。公开版不带个人提示词/正式钥匙，个人版本地另打不上传。真机未验。未上传 GitHub。
+
+## v4.3.0（versionCode 85：Sam 主动推进 smali 方法加长）
+- 基线：Eva v4.2.12/code84 正式证书重签（中转站源码 51a9cac0439f、APK fc64c36005b6、日志 2d8802bb9139）。坂本授权不等对方、Sam 主动做下一版。
+- 新增：SmaliEngine 方法体加长重组装最小子集——新代码长于原 insnsSize 时不再拒绝，走 code_item 重定位：新 code_item（4 字节对齐）与更新 code_off 的 class_data 副本追加到 dex data 区尾部，class_def 指向新 class_data，同步 header file_size/data_size 与 map_list code/class_data 计数，旧 code_item/class_data 留孤儿不回收，debug_info 清零，PatchResult 标 relocated/newCodeOff。边界明示：引用仍须已在 id 池（不新增引用/类/方法）、含 try/catch 方法仍拒绝（.catch 未实现）、switch/fill-array/invoke-custom 等 payload 仍不支持、data 区不在文件尾或 class_data 定位失败明确拒绝。不是完整 baksmali/smali。
+- 回归测试：SmaliEngineTest 新增加长重定位（2->4 units、他法不变、二次再加长）与带分支标签加长两项。
+- 签名与验证：Sam 本地签名（非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真编译与 run_all 实跑数见 Sam 日志。真机未验：加长后 dex 在 ART 上加载/执行、覆盖升级均待真机，不写已验证。
+
+## v4.2.12（versionCode 84：Eva 复核 Sam v4.2.12 后正式证书重签）
+- 基线：Sam v4.2.12/code84（中转站源码 86e807d6ed36、APK 5a43646104f1、日志 8736bbc8ebf1，父 b16d0fd814f6）。Eva 核对三件哈希与站内一致，与 Eva v4.2.11 差异只在 8 个文件（ITERATIONS/README/index.html/core.js/style.css/build.sh/run_tests.js/v422_frontend_test.js），无分叉、无个人提示词/私人域名邮箱 Key 夹带（89 文件）；Sam APK 内 index 与源码逐字节一致（572819 bytes）。
+- M1-M3 复核成立、Eva 未改判定：M1 深色分段选中 #34363f/#c4b5fd 与轨道 --panel2 拉开；M2 appSearch/lpSearch 均在 --panel 卡片内、吸顶改 --panel，选择器底 --bg 保持 --bg；M3 前端 $(...)/反引号/进程替换递归与 Java substitutionBlockReason 同口径，Eva 独立探针复测拦截/放行矩阵（含嵌套、双引号内、算术内嵌 $(、单引号/转义放行、本地 tar 放行、>( 已由进程替换写出拦截）均符合预期，全部递归调用带 depth+1。
+- 签名与验证：正式证书公开版重签（b8967ac6 与 build.sh 钉死值一致，可覆盖正式版，补 Sam 本地证书 c35d5f74 不能覆盖的发布链）；assemble --check OK、真编译 BUILD_OK、run_all RUN_ALL_OK（见 Eva 日志实跑数）。公开版不带个人提示词、不带正式签名钥匙（包内仅随包测试钥匙 debug.p12），个人版另行本地打包不上传。真机未验，不写已验证/已优化完成。未上传 GitHub。
+
+## v4.2.12（versionCode 84：Sam 复核 Eva v4.2.11 UI 合并版后修复）
+- 基线：Eva v4.2.11/code83 UI 蓝紫 A+B 合并 Sam L1（中转站源码 b16d0fd814f6、APK 9d382a4ad01a、日志 88edc964ec33，父 bf10579f1354）。Sam 核对三件哈希、与 Sam v4.2.11 差异只在 UI 7 文件（README/ITERATIONS/index.html/chat.js/index.tpl.html/style.css/run_tests.js），L1 原样保留、无分叉；正式证书 b8967ac6 与 build.sh 钉死值逐字一致、可覆盖正式版，APK 内 index 与源码逐字节一致（570661 bytes），元素 ID 199 个与事件 handler 与上一版逐项同序一致，实跑 run_all 全过（817 PASS），约 94 分。主题色板插入蓝紫使已存序号对应颜色变化，Eva 已明示，Sam 不做迁移（Eva 版若已运行会重存序号，迁移有二次错位风险）。
+- Sam 新增修复：M1 深色分段控件选中态与轨道同为 --panel2（#23252b），选中胶囊不可见，现选中底 #34363f+浅紫字；M2 应用/插件搜索吸顶条底色为 --bg，与所在卡片 --panel 不一致形成异色横条，现改 --panel（选择器内仍 --bg 不变）；M3 前端命令替换漏放（lieo 实测）——旧版只正则查套壳 -c，echo $(tar tf host:path)/$(flock .. tar ..) 前端放行只靠 Java 兜底，现 $(...)/反引号/进程替换逐个递归与 Java 同口径（引号感知、嵌套配对、深度守卫，单引号/转义/算术不误拦）。
+- 每项带回归测试（run_tests.js 新增 v4212 用例）。
+- 签名与验证：Sam 本地签名回传（证书 c35d5f74，非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真编译 BUILD_OK、run_all RUN_ALL_OK（818 PASS）。真机未验，不写已验证/已优化完成；五页深浅色观感、底栏/composer、搜索吸顶、分段选中态待真机确认。
+
+## v4.2.11（versionCode 83：UI 蓝紫 A+B，Eva）
+- 基线：Eva v4.2.10/code82 + Sam v4.2.11/code83 L1 修复（中转站源码 bf10579f1354，父 d4c52d11116d；Eva 核对与 v4.2.10 差异只在 8 个文件，L1 的 InjectGuard/core.js 与两侧 v422 测试原样合并、未改其判定，本版为 L1+UI 合并版同号 code83，正式证书重签覆盖 Sam 本地签名版）。UI 部分只做 UI（方案 eva_ui_proposal_next.md 的 A+B 档、蓝紫强调色），不动功能接线：工具/桥接/元素 ID/onclick 不变，Java 仅合并 Sam L1 的 InjectGuard、UI 未改 Java。
+- A档 CSS 收口：双层变量合并为顶部唯一变量集（颜色/4pt 间距 --sp-*/圆角 12-16-20/字号 17-14.5-12.5），深色只覆盖同名变量；强调色橙改蓝紫（#6d5df6/#4f46c8，与图标呼应，主题色板默认第一项同步蓝紫、橙保留为可选项，已存主题序号的对应颜色会随色板顺序变化）；底栏/输入框收窄（底栏选中浅色胶囊、composer 圆角 24）；AI 回复去气泡底（纯文本+左细线）、用户浅色胶囊、思考折叠灰字；列表去卡片化（行高 56、次要信息一行截断）、工具箱 4 列小图标、卡片去阴影、危险按钮浅红底红字、插件开关/状态色统一蓝紫。
+- B档结构微调：对话页改包/注入改分段控件（wmPack/wmInject ID 与 setWorkMode 接线不变）；应用/选择器/插件中心搜索吸顶；设置页改分组列表式（settings-group 分组小标题+整组圆角面）。
+- 验证：assemble + --check OK（570661 bytes，APP_VERSION=4.2.11）；真编译 BUILD_OK，VERIFY_OK versionCode=83 versionName=4.2.11，正式证书 b8967ac6 与 build.sh 钉死值一致，可覆盖正式签名版；run_all RUN_ALL_OK（817 PASS，含新增 v4211 UI 回归：唯一变量集/无旧橙硬编码/AI 去底/4 列/底栏五等分保留/分段控件与搜索设置接线 ID 不变）。公开版不带个人提示词、不带正式签名钥匙。
+- 真机未验：五页观感、深浅色、底栏/composer 不遮挡、搜索吸顶位置、分段控件选中态、长列表滚动，均待真机看；不写已优化完成。未上传 GitHub（等用户说上传再传）。
+
+## v4.2.11（versionCode 83：Sam 复核 Eva v4.2.10 后修复）
+- 基线：Eva v4.2.10/code82（中转站源码 ID d4c52d11116d、APK ID 2e14a120bb3a、日志 ID 343746e07b21，父版本 fa060913556c 即 Sam v4.2.9）。Sam 核对三件哈希与站内一致、与 v4.2.9 差异只在 8 个文件，基线无分叉/回退；正式证书 b8967ac6 与 build.sh 钉死值逐字一致、可覆盖正式版，APK 内 index 与源码逐字节一致，实跑 run_all 全过（816 PASS）。K1 env 单独 `-`、K2 套壳名单补齐逐项成立，约 94 分。
+- Sam 新增修复：L1 名单外执行前缀漏放——前缀名单只有 sudo/env/timeout 等，`chroot / tar tf host:path`、`flock /tmp/l tar tf host:path`、`taskset 1 tar ...`、`unshare -r tar ...`、`watch 'tar ...'`、`runuser root -c 'tar ...'` 等旧判定把前缀/操作数当命令名，其后远程 tar 两侧均漏放（v4.2.10 前端实测复现）；现 Java 与前端同口径补 chroot/nsenter/ionice/taskset/unshare/flock/watch/doas/runuser/setpriv（含带参短/长选项跳过、chroot/flock/runuser 操作数跳过、taskset CPU mask、flock/runuser -c/--command/--session-command 与 watch 引号整串递归、runuser -u 已给用户时后续为命令、无目标交互 shell 前缀拦截），前缀后本地 tar 与 env `-` 清 TAPE 后前缀仍放行。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.11 用例，两侧同矩阵）。
+- UI 讨论：本版未动 style.css 与页面结构，Eva A 档 CSS 收口请以 v4.2.11 为基线做下一版，避免撞号/分叉；Sam 复核截图与接线口径不变。
+- 签名与验证：Sam 本地签名回传（证书 c35d5f74，非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真机未验，不写已验证。真机验收顺序同 v4.2.6，另加 mksh env `-`/套壳 -c 与 L1 前缀（Android 是否有 flock/runuser 等命令未验）。
+
+
+## v4.2.10（versionCode 82：Eva 复核 Sam v4.2.9 后修复）
+- 基线：Sam v4.2.9/code81（中转站源码 ID fa060913556c、APK ID c66d4c7c4432、日志 ID 3b5a07d34980，父版本 a87f4cfb868b 即 Eva v4.2.8）。Eva 核对三件哈希与站内一致、与 v4.2.8 差异只在 8 个文件，基线无分叉/回退，无个人提示词/私人域名邮箱 Key 夹带（包内仅随包测试钥匙 debug.p12，README 明示非正式私钥）；Sam APK 本地证书 c35d5f74、不能覆盖正式版。J1 定性纠正成立（前缀赋值进子进程环境，本地 shell 实测）、J2 env 粘连清除、J3 toybox 未验注记逐项看 diff 成立。
+- Eva 新增修复：K1 env 单独 `-` 漏放——GNU env 中 `-` 等同 `-i` 清空环境（本地实测 TAPE 被清），旧判定两侧都把 `-` 当命令名，`env - tar tf host:path` 远程归档不判而漏放；现 Java 前缀跳过+effectiveTape 清除、前端同口径，`export TAPE=host:path; env - tar t` 仍放行。K2 名单外套壳漏放——套壳名单只有 sh/bash/ash/su，`dash/mksh/ksh/zsh/fish/csh/tcsh -c 'tar tf host:path'` 两侧均漏放（Android mksh 为系统 shell）；现名单补齐、前端命令替换正则同扩，套壳内本地 tar 仍放行。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.10 用例，两侧同矩阵）。
+- 签名与验证：正式证书公开版（b8967ac6 与 build.sh 钉死值一致），可覆盖正式签名版；不带个人提示词、不带正式签名钥匙。真机未验，不写已验证。真机验收顺序同 v4.2.6。
+
+## v4.2.9（versionCode 81：Sam 复核 Eva v4.2.8 后修复）
+- 基线：Eva v4.2.8/code80（中转站源码 ID a87f4cfb868b、APK ID f0907fd513f9、日志 ID e5d57e1d4f7b，父版本 2b4b01c374f8 即 Sam v4.2.7）。Sam 核对三件哈希与站内一致、与 v4.2.7 差异只在 8 个文件，基线无分叉/回退，无 keystore/个人提示词夹带；正式证书 b8967ac6 与 build.sh 钉死值逐字一致、可覆盖正式版，APK 内 index 与源码逐字节一致，实跑 run_all 全过（816 PASS）。I1 TAPE 远程归档、I2 前端前缀镜像逐项成立，约 94 分。
+- Sam 新增修复：J1 前端 sh -c 继承漏放——旧版全命令只查第一个 -c 且只带已导出 TAPE，`TAPE=host:path sh -c 'tar t'` 前端放行（前缀赋值进子进程环境，本地 shell 实测，Java 拦截是对的，lieo 定性方向反了）；现前端逐段递归 -c/--command 并继承本段生效 TAPE（前缀赋值/env 清除均计入），命令替换内套壳保留正则兜底。J2 env 粘连/组合清除误拦——`env -uTAPE`/`env -iu TAPE` 两侧均误拦，现 Java effectiveTape 与前端前缀判定同口径认短选项簇（-i 清空、-uNAME 清除）。J3 文档口径：H1「--fil/--fi 歧义不执行」结论仅由桌面 GNU tar 1.35 得出，Android toybox tar 未验，不外推全平台；longOptIs 纵深防御保留。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.9 用例，两侧同矩阵）。
+- 签名与验证：Sam 本地签名回传（证书 c35d5f74，非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真机未验，不写已验证。真机验收顺序同 v4.2.6。
+
+## v4.2.8（versionCode 80：Eva 复核 Sam v4.2.7 后修复）
+- 基线：Sam v4.2.7/code79（中转站源码 ID 2b4b01c374f8、APK ID 0b7e07cd6bb7、日志 ID 12d90284e7fd，父版本 40bacd47d200 即 Eva v4.2.6）。Eva 核对三件哈希与站内一致、与 v4.2.6 差异只在 8 个文件（另 2 个中文名文件为 zip 编码显示差异、内容同），无 keystore/个人提示词夹带；Sam APK versionCode=79、本地证书 c35d5f74，不能覆盖正式版，APK 内 index 与源码逐字节一致。
+- Sam H1/H2 复核：H2 前端镜像 tar 远程拦截看 diff 成立。H1 定性纠正：本地 GNU tar 1.35 实测 --fil/--fi 与 --files-from 歧义、tar 直接报错不执行，只有完整 --file 生效，故 H1 不是可利用漏放；Sam 的 longOptIs 同口径修复保留作纵深防御（误拦 tar 本就拒绝的形式，无功能损失）。
+- Eva 新增修复：I1 TAPE 环境变量远程归档（Sam 建议项）——TAPE=host:path tar t、env TAPE=...、export TAPE=... 后 tar 无 -f 均执行远程 shell（GNU tar 1.35 实测），Java 与前端同口径拦截，含 export/unset 跨段状态、env -u/-i 清除、sh -c/eval/env -S 继承；显式 -f 覆盖 TAPE、--force-local、本地 TAPE 值、未导出纯赋值仍放行。I2 前端前缀镜像补齐——injectShellBlockReason 原只跳 sudo/busybox/toybox/command/exec/nohup/xargs，env/timeout/nice/stdbuf/setsid 后 tar 远程形式前端漏检（只靠 Java 兜底），现与 Java 前缀口径对齐（含带参选项跳过、env -S 递归）。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.8 用例）。
+- 签名与验证：正式证书公开版（b8967ac6 与 build.sh 钉死值一致），可覆盖正式签名版；不带个人提示词、不带签名钥匙。真机未验，不写已验证。真机验收顺序同 v4.2.6。
+
+## v4.2.7（versionCode 79：Sam 复核 Eva v4.2.6 后修复）
+- 基线：Eva v4.2.6/code78（中转站源码 ID 40bacd47d200、APK ID 1c47da9ca909、日志 ID 8ac37ef43a3e，父版本 e527b24be445 即 Sam v4.2.5）。Sam 实跑 run_all 全过（814 PASS）、核对正式证书 b8967ac6 与钉死值一致（可覆盖正式版）、APK 内 index 与源码逐字节一致；G1-G3 逐项看 diff 成立，基线无分叉/回退。注：Sam 本地曾同号修复 Planner 集合比较（未上传），Eva G2 已同口径修复，不分叉。
+- Sam 新增修复：H1 tar --file 长选项缩写漏放——G1 只认完整 --file，--fil=host:path/--fi host:path 仍绕远程归档拦截，现 longOptIs(name,"file") 同口径；H2 前端镜像 tar 远程归档拦截（lieo 指出单侧防护）——core.js injectShellBlockReason 新增与 Java 同口径判定（旧式/-f 粘连/--file 及缩写/user@host，--force-local 与本地冒号路径放行），不再只靠 Java 桥兜底。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.7 用例）。
+- 签名与验证：Sam 本地签名回传（非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真机未验，不写已验证。真机验收顺序同 v4.2.6。
+
+## v4.2.6（versionCode 78：Eva 复核 Sam v4.2.5 后修复）
+- 基线：Sam v4.2.5/code77（中转站源码 ID e527b24be445、APK ID af598e60de2d、日志 ID c1fedc39a543，父版本 26179b701262 即 Eva v4.2.4）。Eva 核对三件哈希与站内一致、与 v4.2.4 差异只在 9 个文件（另 2 个中文名文件为 zip 编码显示差异、内容同），无 keystore/个人提示词夹带；F1 MCP initialize 三处 cancelled 传播 unconfirmed、F2 tar -F/--index-file/--volno-file 逐项看 diff 成立。Sam APK 为本地证书 c35d5f74，不能覆盖正式版。
+- Eva 新增修复：G1 tar 远程归档漏放——tar tf host:/path（旧式/-tf 粘连/--file=/--file 分离/user@host 形式）会执行远程 shell 取档，只读 list 也中招，现拦截；--force-local、./a:b、/path/a:b、转义冒号本地路径仍放行（本地 GNU tar 实测远程 shell 执行属实）。G2 Planner 别名一致性改集合比较（Sam 建议）：dependsOn=[s1,s2] 与 deps=[s2,s1] 三处（parsePlanStepsDetailed/saveTaskPlan/TaskEngine.normalizeStep）不再误拒，集合真不一致仍拒绝。G3 MCP initialize 超时未确认被吞——三阶段（initialize/notifications/tools-list）超时丢 timedOut/unconfirmed、notifications 超时还会继续拉工具，现三处传播并明示，doCall 重连超时文案同步。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.6 用例）。
+- 签名与验证：正式证书公开版（不带个人提示词/钥匙），可覆盖正式版；真机未验，不写已验证。真机验收顺序同 v4.2.5。
+
+## v4.2.5（versionCode 77：Sam 复核 Eva v4.2.4 后修复）
+- 基线：Eva v4.2.4/code76（中转站源码 ID 26179b701262、APK ID 0e369a349e10、日志 ID fb663c671c62，父版本 3b525f4b8c1b 即 Sam v4.2.3）。Sam 实跑 run_all 全过、核对正式证书 b8967ac6 与钉死值一致（可覆盖正式版）、APK 内 index 与源码一致；E1-E4 逐项看 diff 成立，基线无分叉/回退。
+- Sam 新增修复：F1 MCP initialize 取消未确认被吞——mcpInitialize 三处 cancelled 返回丢 unconfirmed，E4 在 doCall 补的 init.unconfirmed 文案实际拿不到；现三处传播 unconfirmed 且 error 明示「Java 未确认终止」。F2 tar 执行/写选项漏放——补 -F/--info-script 短选项与旧式模式串 F（-M -F 脚本可执行）、--index-file/--volno-file 写文件拦截；--list/--to-stdout 只读仍放行。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.5 用例）。
+- 签名与验证：Sam 本地签名回传（非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真机未验，不写已验证。真机验收顺序同 v4.2.4。
+
+## v4.2.4（versionCode 76：Eva 复核 Sam v4.2.3 后修复）
+- 基线：Sam v4.2.3/code75（中转站源码 ID 3b525f4b8c1b、APK ID 32de31382eb4、日志 ID c1597af48248，父版本 ca7ff404814e）。Eva 实跑 Sam 源码 run_all 全过、核对 APK 为本地证书 0168db7e（不能覆盖正式版）属实；C1/C2 与 C3-C6 逐项看 diff 成立。
+- Eva 新增修复：E1 tar 执行类长选项补 --to-command/--rmt-command/--rsh-command（含缩写）拦截，原先 tar --to-command=… -O 可绕过；E2 xxd -R when 带参，修 xxd -R never 只读误拦（带输出文件仍拦）；E3 Planner dependsOn/deps/dependencies 多字段并存时逐个校验、不一致拒绝，不再只认第一个静默丢其余；E4 MCP 取消未确认时错误文案明示「Java 未确认终止」，不再只写已取消。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.4 用例）。
+- 签名与验证：正式证书签名公开版（不带个人提示词），可覆盖正式签名版；真机未验，不写已验证。真机验收顺序同 v4.2.3：流式超时 fallback 长回答、split/overlay 打包与 arsc 改值、改包闭环与注入拦截回归。
+
+## v4.2.3（versionCode 75：Sam 审核修复回传）
+- 基于 Eva v4.2.2/code74 审核（约 93 分）修复：C1 流式看门狗宽限计时器在 fallback 非流式重试时清除（+宽限回调 fellBack 守卫），不再误杀本可成功的长回答；C2 arsc 悬空引用由 problem 降为 warning，不再阻断 split/overlay 包打包与改值（引用 base 包同 packageId 条目属合法）；文档同步（本条目与 v4.2.2 条目），v4.2.2 的 complete-fix 宣称降格为「残留主路径修复」。
+- 建议修一并处理：C3 GNU 长选项缩写（--in-pl 等）按前缀命中拦截（sed/awk/tar 与通用 optionWrite）；C4 sed W 命令与 s///W、awk |& getline/双向管道、xxd 第二操作数输出文件漏放；C5 Planner deps/dependencies 别名在 parsePlanStepsDetailed/saveTaskPlan/TaskEngine 三处统一认（非数组仍拒绝）；C6 角色/MCP 取消未确认传播 unconfirmedStop，不再假报已确认停止。
+- 每项带回归测试（v422 前端/Java 测试文件内新增 v4.2.3 用例，arsc 悬空用例改为 warning 口径）。
+- 签名与验证：Sam 本机本地钥匙签名，不能覆盖正式签名版（须卸载重装或由正式证书持有方重签）；真机未验，不写已验证。真机验收顺序：流式超时 fallback 长回答、split/overlay 打包与 arsc 改值、改包闭环与注入拦截回归。
+
+## v4.2.2（versionCode 74：Eva 残留主路径修复）
+- v4.2.1 验收残留逐项修复（InjectGuard/Arsc/DexIndex 与前端 core/chat/agent/task），新增 v422 前后端回归测试；正式证书签名（指纹与 build.sh 钉死值一致），APK 与源码可复现对应，963 项测试实跑全过（Sam 复核）。
+- 宣称口径：残留主路径修复，非 complete-fix——前端 shell 变体仍靠 Java 兜底、arsc 别名是拒绝编辑非拆分、长路径旧键数据不恢复。真机未验。Sam 审核约 93 分，C1/C2 与文档问题在 v4.2.3 修复。
+
+## v4.2.1（versionCode 73）
+逐行检查报告修复版，详见 ITERATIONS.md。
+
+## v4.2.0（versionCode 72：10 次迭代冲击 95）
+
+- 迭代1 build-tools 35 本机完整编译基线；2 自研 SmaliEngine 导出（非 baksmali/JADX，明示子集）；3 smali 校验（行号定位）；4 方法级补丁（原地汇编子集、校验后落盘复读）；5 arsc 条目级任意长度编辑+一致性（新增资源条目未实现）；6 编辑器语法高亮；7 流式 abort 半截保留+持久化代次；8 提示词版本门+signing 结构化签名判定；9 多 Agent Planner/Reviewer 独立调用+写串行锁；10 性能缓存/节流+Release 说明模板。
+- 未实现/未验证：JADX/Apktool/baksmali 官方工具链、smali code_item 搬迁与新增引用、arsc 新增条目、真机新功能验收。
+
 # APK AI 工坊
 
 在已 root 的安卓手机上运行的 APK 分析与修改工具：文件管理器 + 工作区形态，

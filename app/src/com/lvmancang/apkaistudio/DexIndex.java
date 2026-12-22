@@ -353,21 +353,27 @@ public class DexIndex {
                 classes.put(desc, entry);
             }
             entry.occurrences++;
-            if (entry.defined) {
+            boolean duplicateClass = entry.defined;
+            if (duplicateClass) {
+                // 重复定义（跨 dex 或同 dex 多 class_def）：类级信息
+                // 保留首次，但成员必须继续登记计数——否则第二份定义
+                // 里的方法 definitionCount 恒为 1，补丁只改首个 dex
+                // 还不警告，另一份定义静默未改；只在第二份里定义的
+                // 方法还会误报 referenced-only。
                 stats.duplicateClassDefs++;
-                continue; // 重复定义：保留首次，成员不重复登记（code 扫描仍会扫到它）
+            } else {
+                entry.defined = true;
+                entry.dexIndex = dex.index;
+                entry.classDefIndex = ci;
+                entry.accessFlags = (int) DexTools.u32(dex.data, defOff + 4);
+                entry.accessFlagsText = classAccessFlags(entry.accessFlags);
+                int superIdx = (int) DexTools.u32(dex.data, defOff + 8);
+                entry.superclass = superIdx == -1 ? null : safeType(dex, superIdx);
+                int interfacesOff = (int) DexTools.u32(dex.data, defOff + 12);
+                if (interfacesOff != 0) entry.interfaces = dex.typeList(interfacesOff);
+                int sourceIdx = (int) DexTools.u32(dex.data, defOff + 16);
+                entry.sourceFile = sourceIdx == -1 ? null : safeString(dex, sourceIdx);
             }
-            entry.defined = true;
-            entry.dexIndex = dex.index;
-            entry.classDefIndex = ci;
-            entry.accessFlags = (int) DexTools.u32(dex.data, defOff + 4);
-            entry.accessFlagsText = classAccessFlags(entry.accessFlags);
-            int superIdx = (int) DexTools.u32(dex.data, defOff + 8);
-            entry.superclass = superIdx == -1 ? null : safeType(dex, superIdx);
-            int interfacesOff = (int) DexTools.u32(dex.data, defOff + 12);
-            if (interfacesOff != 0) entry.interfaces = dex.typeList(interfacesOff);
-            int sourceIdx = (int) DexTools.u32(dex.data, defOff + 16);
-            entry.sourceFile = sourceIdx == -1 ? null : safeString(dex, sourceIdx);
             int classDataOff = (int) DexTools.u32(dex.data, defOff + 24);
             if (classDataOff == 0) continue;
             ClassData cd;
@@ -1126,6 +1132,13 @@ public class DexIndex {
         d.accessFlags = entry.accessFlags;
         d.accessFlagsText = entry.accessFlagsText;
         d.codeOff = entry.codeOff;
+        if (entry.definitionCount > 1) {
+            d.warnings.add("重复定义 duplicate definition: method defined "
+                    + entry.definitionCount
+                    + " times across indexed dexes; showing dex"
+                    + entry.dexIndex
+                    + " definition, other definitions not shown/patched");
+        }
         if (!entry.defined) {
             d.warnings.add("referenced-only: not defined in any indexed dex, no code");
             return d;
@@ -1409,20 +1422,32 @@ public class DexIndex {
             else if (op == 0xfc) sb.append("call_site@").append(ref).append(" <未解析>");
             else sb.append(methodRefText(dex, ref));
             if (op == 0xfa) {
-                sb.append(", proto@").append(u16At(d, insnsOff, pc + 3));
+                sb.append(", proto@").append(u16At(d, insnsOff, pc + 3))
+                  .append(" <未解析>");
+            }
+            if (((unit >>> 8) & 0x0f) > 5) {
+                // 35c 寄存器数 nibble >5 是畸形编码：标未解析，
+                // 不能截断成 5 个寄存器导出成看似合法的指令
+                sb.append(" <未解析: register count ")
+                  .append((unit >>> 8) & 0x0f).append(" > 5>");
             }
         } else if (op == 0x25 || (op >= 0x74 && op <= 0x78) || op == 0xfb
                 || op == 0xfd) {                                           // 3rc / 4rcc
             int count = hi;
             int first = u16At(d, insnsOff, pc + 2);
-            sb.append(" {v").append(first).append(" .. v").append(first + count - 1)
-              .append("}, ");
+            if (count == 0) {
+                sb.append(" {}, ");
+            } else {
+                sb.append(" {v").append(first).append(" .. v")
+                  .append(first + count - 1).append("}, ");
+            }
             int ref = u16At(d, insnsOff, pc + 1);
             if (op == 0x25) sb.append(typeRefText(dex, ref));
             else if (op == 0xfd) sb.append("call_site@").append(ref).append(" <未解析>");
             else sb.append(methodRefText(dex, ref));
             if (op == 0xfb) {
-                sb.append(", proto@").append(u16At(d, insnsOff, pc + 3));
+                sb.append(", proto@").append(u16At(d, insnsOff, pc + 3))
+                  .append(" <未解析>");
             }
         } else if (op == 0x26 || op == 0x2b || op == 0x2c) {                // 31t payload 偏移
             int off = u16At(d, insnsOff, pc + 1) | (u16At(d, insnsOff, pc + 2) << 16);
@@ -1464,11 +1489,12 @@ public class DexIndex {
 
     private boolean is11x(int op) {
         return (op >= 0x0a && op <= 0x11) || op == 0x1d || op == 0x1e
-                || op == 0x21 || op == 0x27;
+                || op == 0x27;
     }
 
     private boolean is12x(int op) {
-        return op == 0x01 || op == 0x04 || op == 0x07
+        // array-length (0x21) 是 12x：vA, vB 两个 4-bit 寄存器
+        return op == 0x01 || op == 0x04 || op == 0x07 || op == 0x21
                 || (op >= 0x7b && op <= 0x8f) || (op >= 0xb0 && op <= 0xcf);
     }
 

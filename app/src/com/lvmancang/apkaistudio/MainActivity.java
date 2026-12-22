@@ -50,18 +50,44 @@ public class MainActivity extends Activity {
     private static boolean xposedListenerRegistered=false;
     private WebView webView;
     private Bridge bridge;
-    private boolean pageReady = false;
+    private volatile boolean pageReady = false;
     private final java.util.List<String> pendingJs =
             new java.util.ArrayList<String>();
+    /** JS 回调 FIFO 队列：所有回调（桥/流式/分享）统一排队按入队序
+     *  在 UI 线程发出。旧实现直接 runOnUiThread：UI 线程调用会
+     *  立即执行、越过后台线程已 post 的回调，流式 chunk/终结
+     *  回调可能乱序；页面未就绪时桥回调还会直接丢失。 */
+    private final java.util.ArrayDeque<String> jsQueue =
+            new java.util.ArrayDeque<String>();
+    private boolean jsDrainScheduled = false;
 
-    // 页面未加载完时先排队，onPageFinished 后统一发，避免分享回调丢失
     private void queueJs(final String js) {
+        synchronized (jsQueue) {
+            jsQueue.add(js);
+            if (jsDrainScheduled) return;
+            jsDrainScheduled = true;
+        }
         runOnUiThread(new Runnable() {
-            public void run() {
-                if (pageReady) webView.evaluateJavascript(js, null);
-                else synchronized (pendingJs) { pendingJs.add(js); }
-            }
+            public void run() { drainJsQueue(); }
         });
+    }
+
+    private void drainJsQueue() {
+        while (true) {
+            String js;
+            synchronized (jsQueue) {
+                js = jsQueue.poll();
+                if (js == null) {
+                    jsDrainScheduled = false;
+                    return;
+                }
+            }
+            if (pageReady && webView != null) {
+                webView.evaluateJavascript(js, null);
+            } else {
+                synchronized (pendingJs) { pendingJs.add(js); }
+            }
+        }
     }
 
     private void registerXposedService(){
@@ -140,6 +166,7 @@ public class MainActivity extends Activity {
                     pendingJs.clear();
                 }
                 for (String js : todo) view.evaluateJavascript(js, null);
+                drainJsQueue();
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
@@ -1256,9 +1283,49 @@ public class MainActivity extends Activity {
         private final ConcurrentHashMap<String, HttpURLConnection> httpConns =
                 new ConcurrentHashMap<String, HttpURLConnection>();
         private final HttpGate httpGate = new HttpGate();
-        /** 终结回调只发一次：认领成功才回调，重复终结直接丢弃。 */
+        /**
+         * 重复 id 排队：同一 id 已有在途调用/请求时，后来的同 id
+         * 调用不立即回调错误——那条回调会被 JS 当成第一个调用的
+         * 结果（串话，第一个的真实结果随后被丢弃）。改为排队，
+         * 前一个终结回调发出后再启动排队者，回调按序到达。
+         * 每 id 最多排 8 个，超出丢弃并 toast 明示（不串话回调）。
+         */
+        private final Object dupCallLock = new Object();
+        private final java.util.Map<String, java.util.ArrayDeque<Runnable>>
+                dupCalls = new java.util.HashMap<String,
+                        java.util.ArrayDeque<Runnable>>();
+        private final Object dupHttpLock = new Object();
+        private final java.util.Map<String, java.util.ArrayDeque<Runnable>>
+                dupHttp = new java.util.HashMap<String,
+                        java.util.ArrayDeque<Runnable>>();
+
+        /** 调用方须持有 dupCallLock。启动一个排队的同 id 调用。 */
+        private void promoteDupCall(String id) {
+            java.util.ArrayDeque<Runnable> q = dupCalls.get(id);
+            if (q == null || q.isEmpty()) {
+                dupCalls.remove(id);
+                return;
+            }
+            Runnable next = q.poll();
+            if (q.isEmpty()) dupCalls.remove(id);
+            if (next != null) next.run();
+        }
+
+        /** 终结回调只发一次：认领成功才回调，重复终结直接丢弃。
+         *  回调发出后启动排队的同 id 请求（保序）。 */
         private void emitHttpTerminal(String id, Object token, String js) {
-            if (httpGate.claimFinish(id, token)) jsCallback(js);
+            synchronized (dupHttpLock) {
+                if (!httpGate.claimFinish(id, token)) return;
+                jsCallback(js);
+                java.util.ArrayDeque<Runnable> q = dupHttp.get(id);
+                if (q != null && !q.isEmpty()) {
+                    Runnable next = q.poll();
+                    if (q.isEmpty()) dupHttp.remove(id);
+                    if (next != null) next.run();
+                } else {
+                    dupHttp.remove(id);
+                }
+            }
         }
         private String aiStreamJs(String id, String type, int status,
                                   String data) {
@@ -1268,9 +1335,8 @@ public class MainActivity extends Activity {
         }
 
         private void jsCallback(final String js) {
-            runOnUiThread(new Runnable() {
-                public void run() { webView.evaluateJavascript(js, null); }
-            });
+            // 统一 FIFO 排队（见 queueJs）：保序 + 页面未就绪不丢
+            queueJs(js);
         }
 
         // ---- 异步桥：工具后台线程执行，界面不卡死，可取消 ----
@@ -1546,9 +1612,12 @@ public class MainActivity extends Activity {
          * 所有登记集合随终结一并清理，不泄漏。
          */
         private boolean finishCall(String id, String result) {
-            if (!callGate.claimFinish(id)) return false;
-            emitBridgeCallback(id, result);
-            return true;
+            synchronized (dupCallLock) {
+                if (!callGate.claimFinish(id)) return false;
+                emitBridgeCallback(id, result);
+                promoteDupCall(id);
+                return true;
+            }
         }
         private void emitBridgeCallback(String id, String result) {
             jsCallback("window.__bridgeCallback && window.__bridgeCallback("
@@ -1623,11 +1692,29 @@ public class MainActivity extends Activity {
                     finishCall(id, result);
                 }
             }, null);
-            if (!callGate.register(id, k, ft)) {
-                // id 必须唯一（JS 以 seq+时间戳生成）；重复 id 拒绝第二个，
-                // 不覆盖第一个的登记导致回调串话/泄漏。
-                emitBridgeCallback(id, "ERROR: 重复的调用 id，已拒绝: " + id);
-                return;
+            synchronized (dupCallLock) {
+                if (!callGate.register(id, k, ft)) {
+                    // 重复 id：排队等前一个终结后再执行，不立即回调
+                    // 错误（会串话成第一个调用的结果）。
+                    java.util.ArrayDeque<Runnable> q = dupCalls.get(id);
+                    if (q == null) {
+                        q = new java.util.ArrayDeque<Runnable>();
+                        dupCalls.put(id, q);
+                    }
+                    if (q.size() >= 8) {
+                        jsCallback("window.__toast && window.__toast("
+                                + JSONObject.quote("重复调用 id 排队已满，"
+                                        + "丢弃一个: " + id) + ")");
+                        return;
+                    }
+                    q.add(new Runnable() {
+                        public void run() {
+                            callAsyncMode(id, method, argsJson, kind,
+                                    workMode, ws);
+                        }
+                    });
+                    return;
+                }
             }
             try {
                 executor.execute(ft);
@@ -1643,16 +1730,22 @@ public class MainActivity extends Activity {
             // 锁内复查状态并决胜：QUEUED 时原子认领终结（删状态），
             // Runnable 之后 tryStart 必失败，排队窗口取消后任务不得复活；
             // RUNNING 时只标记 cancelled，由 Runnable 自己终结回调。
-            CallGate.CancelResult cr = callGate.cancel(id);
+            CallGate.CancelResult cr;
+            synchronized (dupCallLock) {
+                cr = callGate.cancel(id);
+                if (cr.outcome == CallGate.CANCEL_QUEUED_CLAIMED) {
+                    // 已认领终结：取消 Future 后回调，再启动排队的
+                    // 同 id 调用（回调保序，不串话）。
+                    if (cr.future != null) cr.future.cancel(true);
+                    emitBridgeCallback(id, "ERROR: 已取消");
+                    promoteDupCall(id);
+                    return;
+                }
+            }
             if (cr.outcome == CallGate.CANCEL_NOT_FOUND) return;
             Process proc = runningProcs.get(id);
             if (proc != null) killProcessTree(proc);
             if (cr.future != null) cr.future.cancel(true);
-            if (cr.outcome == CallGate.CANCEL_QUEUED_CLAIMED) {
-                // 已在锁内认领终结：杀/取消 Future 后再回调，JS 收到回调
-                // 开始下一任务时旧任务保证不会再执行。
-                emitBridgeCallback(id, "ERROR: 已取消");
-            }
             // 正在跑：中断+杀进程后由 Runnable 自己终结回调（只回一次），
             // 已输出/部分落盘由工具在结果里如实报告；进程树未确认终止时
             // 结果带 [[UNCONFIRMED_STOP]] 标记，JS 闸门不启动下一任务。
@@ -1667,6 +1760,8 @@ public class MainActivity extends Activity {
         }
 
         void shutdown() {
+            synchronized (dupCallLock) { dupCalls.clear(); }
+            synchronized (dupHttpLock) { dupHttp.clear(); }
             try { stopLogTail(); } catch (Exception ignored) {}
             for (String id : callGate.allIds()) cancelCall(id);
             for (HttpURLConnection c : httpConns.values()) {
@@ -1754,6 +1849,13 @@ public class MainActivity extends Activity {
             if ("dexIndex".equals(m)) return dexIndex(a.optString(0));
             if ("dexXref".equals(m)) return dexXref(a.optString(0), a.optString(1), a.optString(2));
             if ("methodDetail".equals(m)) return methodDetail(a.optString(0), a.optString(1), a.optString(2));
+            if ("smaliExport".equals(m)) return smaliExport(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4));
+            if ("smaliValidate".equals(m)) return smaliValidate(a.optString(0));
+            if ("smaliPatch".equals(m)) return smaliPatch(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4), a.optString(5));
+            if ("arscEntries".equals(m)) return arscEntries(a.optString(0), a.optInt(1, 200), a.optInt(2, 0));
+            if ("arscEntryEdit".equals(m)) return arscEntryEdit(a.optString(0), a.optString(1), a.optString(2));
+            if ("arscReplaceAnyLength".equals(m)) return arscReplaceAnyLength(a.optString(0), a.optString(1), a.optString(2));
+            if ("arscConsistency".equals(m)) return arscConsistency(a.optString(0));
             if ("compareApk".equals(m)) return compareApk(a.optString(0), a.optString(1));
             if ("workspaceStats".equals(m)) return workspaceStats(a.optString(0));
             if ("buildHistory".equals(m)) return buildHistory(a.optString(0));
@@ -1779,11 +1881,30 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void httpPostStream(final String url, final String headersJson,
                                    final String body, final String id) {
-            final Object token = httpGate.register(id);
-            if (token == null) {
-                jsCallback(aiStreamJs(id, "error", 0,
-                        "重复的请求 id，已拒绝: " + id));
-                return;
+            final Object token;
+            synchronized (dupHttpLock) {
+                token = httpGate.register(id);
+                if (token == null) {
+                    // 重复 id 排队：不立即回调 error（会串话成第一个
+                    // 请求的终结），前一个终结后再启动本请求。
+                    java.util.ArrayDeque<Runnable> q = dupHttp.get(id);
+                    if (q == null) {
+                        q = new java.util.ArrayDeque<Runnable>();
+                        dupHttp.put(id, q);
+                    }
+                    if (q.size() >= 8) {
+                        jsCallback("window.__toast && window.__toast("
+                                + JSONObject.quote("重复请求 id 排队已满，"
+                                        + "丢弃一个: " + id) + ")");
+                        return;
+                    }
+                    q.add(new Runnable() {
+                        public void run() {
+                            httpPostStream(url, headersJson, body, id);
+                        }
+                    });
+                    return;
+                }
             }
             new Thread(new Runnable() {
                 public void run() {
@@ -1858,8 +1979,10 @@ public class MainActivity extends Activity {
                                 String.valueOf(e.getMessage())));
                     } finally {
                         if (c != null) httpConns.remove(id, c);
-                        // 终结已认领时这里是 no-op；异常路径漏认领时兜底清理
-                        httpGate.claimFinish(id, token);
+                        // 终结已认领时这里是 no-op；异常路径漏认领时
+                        // 兜底清理并启动排队的同 id 请求（不让它挂死）
+                        emitHttpTerminal(id, token, aiStreamJs(id,
+                                "error", status, "请求异常终止"));
                     }
                 }
             }).start();
@@ -3588,8 +3711,11 @@ public class MainActivity extends Activity {
                         "[0-9A-Za-z][0-9A-Za-z._+-]*"))
                     return Verify.failed("打包失败[版本号] versionName 格式不合法: " + vn
                             + "（只能字母数字开头，含 . _ + -，不能有空格/斜杠）");
-                String pre = Packer.precheck(ws);
-                if (!"OK".equals(pre)) return Verify.failed("打包失败[" + stage + "] " + pre);
+                Packer.PrecheckResult preR = Packer.precheckReport(ws);
+                if (!"OK".equals(preR.error))
+                    return Verify.failed("打包失败[" + stage + "] " + preR.error);
+                for (String w : preR.warnings)
+                    manifestWarnings.append("\n警告: 预检 ").append(w);
                 if (!vn.isEmpty() || newCode > 0) {
                     stage = "改版本号";
                     manifest = new File(ws, "AndroidManifest.xml");
@@ -3628,9 +3754,11 @@ public class MainActivity extends Activity {
                         if (!vp.isEmpty())
                             throw new Exception("改版本号后复读与请求目标"
                                     + "不一致: " + vp);
-                        String pre2 = Packer.precheck(ws);
-                        if (!"OK".equals(pre2))
-                            throw new Exception("改版本号后预检失败: " + pre2);
+                        Packer.PrecheckResult pre2 = Packer.precheckReport(ws);
+                        if (!"OK".equals(pre2.error))
+                            throw new Exception("改版本号后预检失败: " + pre2.error);
+                        for (String w : pre2.warnings)
+                            manifestWarnings.append("\n警告: 预检 ").append(w);
                     }
                 }
                 checkInterrupted();
@@ -3653,9 +3781,13 @@ public class MainActivity extends Activity {
                 if (!zipResult.skippedSymlinks.isEmpty())
                     manifestWarnings.append("\n警告: 符号链接未打入包: ")
                             .append(zipResult.skippedSymlinks);
-                if (!zipResult.skippedExcluded.isEmpty())
+                // 非例行排除（用户文件/out 含非产物文件）才警告降档；
+                // 例行排除（out 产物目录/.snapshots/旧签名等）只作
+                // 信息记录，不进 warnings，否则打包永远无法 verified，
+                // 也掩盖真正需要降档的排除项。
+                if (!zipResult.excludedDowngrade.isEmpty())
                     manifestWarnings.append("\n警告: 以下排除项未打入包: ")
-                            .append(zipResult.skippedExcluded);
+                            .append(zipResult.excludedDowngrade);
                 checkInterrupted();
                 stage = "签名";
                 Packer.SignResult signResult;
@@ -3772,13 +3904,17 @@ public class MainActivity extends Activity {
                     problems.add("产物 Manifest/系统解析验证异常：" + ve.getMessage());
                 }
                 java.util.List<String> sigProblems = Verify
-                        .signatureProblems(signed, signResult.certSha256);
+                        .signatureProblems(signed, signResult.certSha256,
+                                signResult.minSdkVersion);
                 problems.addAll(sigProblems);
                 if (sigProblems.isEmpty())
                     checks.add("签名校验通过（ApkVerifier，证书指纹与签名时一致）");
                 Verify.Alignment al = Verify.zipAlignment(signed);
                 problems.addAll(al.problems);
                 unchecked.addAll(al.unchecked);
+                if (!zipResult.routineExcluded.isEmpty())
+                    checks.add("例行排除未打入包（工坊元数据/产物目录/旧签名）: "
+                            + zipResult.routineExcluded);
                 if (al.problems.isEmpty())
                     checks.add("zip 对齐复检通过（.so " + al.checkedSo
                             + " 个 4096 页对齐、resources.arsc "
@@ -3789,9 +3925,14 @@ public class MainActivity extends Activity {
                         + "\n证书 SHA-256 指纹: " + signResult.certSha256
                         + (signResult.certSubject == null ? ""
                             : "\n证书主题: " + signResult.certSubject)
+                        + "\n签名方式: " + signResult.mode
+                        + "，实测方案: " + signResult.schemes
+                        + "，Manifest minSdk: " + signResult.minSdkVersion
+                        + "（apksig minSdk: "
+                        + signResult.signingMinSdkVersion + "）"
                         + (ksPath != null && !ksPath.trim().isEmpty()
                             ? "\n已用自定义 keystore 签名。" : "\n测试签名与原版不同，安装前先卸载原版。");
-                String packStatus = Verify.packStatus(problems, unchecked);
+                String packStatus = Verify.packStatus(problems, unchecked, warns);
                 checks.addAll(problems);
                 checks.addAll(unchecked);
                 if (Verify.FAILED.equals(packStatus)) {
@@ -3808,12 +3949,15 @@ public class MainActivity extends Activity {
                                     + "，当前可能是改过的版本号，请用快照回滚";
                         }
                     }
-                    return Verify.result(packStatus,
+                    return Verify.resultSigning(packStatus,
                             "打包产物验证失败，不要安装（产物保留供排查）\n"
-                                    + packMsg + restoreNote, checks, warns);
+                                    + packMsg + restoreNote, checks, warns,
+                            ksPath != null && !ksPath.trim().isEmpty(), signResult);
                 }
-                recordBuildHistory(wsPath, signed.getAbsolutePath(), packStatus);
-                return Verify.result(packStatus, packMsg, checks, warns);
+                recordBuildHistory(wsPath, signed.getAbsolutePath(), packStatus,
+                        signResult.mode);
+                return Verify.resultSigning(packStatus, packMsg, checks, warns,
+                        ksPath != null && !ksPath.trim().isEmpty(), signResult);
             } catch (Exception e) {
                 // 失败：恢复工作区 Manifest、删残产物；恢复/删除失败如实报告，
                 // 不假装已恢复。
@@ -5104,8 +5248,12 @@ public class MainActivity extends Activity {
             finally { lock.unlock(); }
         }
         private String arscReplaceLocked(String ws, String oldS, String newS) {
+            boolean written = false;
             try {
                 checkInterrupted();
+                if (oldS != null && oldS.equals(newS))
+                    return Verify.unverified(
+                            "old 与 new 相同，无实际变更，未写入", null);
                 File f = new File(ws, "resources.arsc");
                 if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
                 byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
@@ -5126,10 +5274,16 @@ public class MainActivity extends Activity {
                             + (rr.substringEntries > 0
                                 ? "。只有子串命中不能整串替换：先用 arsc_strings 搜出整条原文，再整串等长替换"
                                 : ""));
+                checkInterrupted();
                 captureChecked(f.getAbsolutePath());
+                written = true;
                 writeBytesAtomic(f, data);
-                // 第4步：落盘后复读磁盘 resources.arsc，确认替换处已落盘
+                // 第4步：落盘后复读磁盘 resources.arsc，字节一致 +
+                // 旧串消失/新串计数与替换条目数一致才报 verified
                 byte[] reread = java.nio.file.Files.readAllBytes(f.toPath());
+                if (!java.util.Arrays.equals(reread, data))
+                    return Verify.failed("arsc 已落盘但复读字节不一致，"
+                            + "请用快照回滚");
                 int afterOld = 0, afterNew = 0;
                 for (Arsc.Entry e : Arsc.listStrings(reread, "",
                         Integer.MAX_VALUE)) {
@@ -5150,20 +5304,49 @@ public class MainActivity extends Activity {
                                 + afterOld + " 条、新串整串 " + beforeNew
                                 + "->" + afterNew + " 条，与替换条目数一致"));
             } catch (InterruptedException e) {
-                return Verify.failed("已取消（未落盘，resources.arsc 未动）");
-            } catch (Exception e) { return Verify.failed("" + e.getMessage()); }
+                return Verify.failed(written
+                        ? "已取消，但 arsc 可能已落盘，请用快照核对/回滚"
+                        : "已取消（未落盘，resources.arsc 未动）");
+            } catch (Exception e) {
+                return Verify.failed("" + e.getMessage()
+                        + (written ? "（arsc 可能已落盘，请用快照核对/回滚）"
+                                   : "（未落盘）"));
+            }
         }
         private java.util.List<File> wsDexFiles(String ws) {
             java.util.List<File> out = new ArrayList<File>();
             File dir = new File(ws);
             File[] fs = dir.listFiles();
             if (fs != null) {
-                java.util.Arrays.sort(fs);
                 for (File f : fs)
                     if (f.isFile() && f.getName().toLowerCase().endsWith(".dex"))
                         out.add(f);
+                // multidex 数字序：classes.dex < classes2 < ... < classes10
+                // （字典序会把 classes10 排到 classes2 前，索引 dex 序
+                // 与 ART 加载序不一致，重复类判定会错位）
+                java.util.Collections.sort(out,
+                        new java.util.Comparator<File>() {
+                    public int compare(File a, File b) {
+                        int na = dexOrdinal(a.getName());
+                        int nb = dexOrdinal(b.getName());
+                        if (na != nb) return na < nb ? -1 : 1;
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
             }
             return out;
+        }
+
+        private int dexOrdinal(String name) {
+            String lower = name.toLowerCase(java.util.Locale.US);
+            if (lower.equals("classes.dex")) return 1;
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("classes([0-9]+)\\.dex").matcher(lower);
+            if (m.matches()) {
+                try { return Integer.parseInt(m.group(1)); }
+                catch (NumberFormatException e) { return Integer.MAX_VALUE; }
+            }
+            return Integer.MAX_VALUE - 1;
         }
 
         @JavascriptInterface
@@ -5183,6 +5366,10 @@ public class MainActivity extends Activity {
         private String dexReplaceLocked(String ws, String oldS, String newS, boolean force) {
             java.util.List<String> written = new ArrayList<String>();
             try {
+                if (oldS != null && oldS.equals(newS))
+                    return Verify.unverified(
+                            "old 与 new 相同，无实际变更，未写入任何 dex",
+                            null);
                 java.util.List<File> dexes = wsDexFiles(ws);
                 if (dexes.isEmpty()) return Verify.failed("工作区没有 .dex 文件，未修改");
                 // 多 dex 原子性：先对全部 dex 预检+在内存完成替换+校验，
@@ -6123,7 +6310,8 @@ public class MainActivity extends Activity {
             checkInterrupted();
             final String hash = DexIndexCache.hashFiles(fs);
             checkInterrupted();
-            return dexIndexCache.get(hash, new DexIndexCache.Loader<DexIndex>() {
+            DexIndex idx = dexIndexCache.get(hash,
+                    new DexIndexCache.Loader<DexIndex>() {
                 public DexIndex load() throws Throwable {
                     checkInterrupted();
                     byte[][] arr = new byte[fs.size()][];
@@ -6139,8 +6327,18 @@ public class MainActivity extends Activity {
                         throw new java.io.IOException(
                                 "dex 文件在索引期间发生变化，请重试");
                     return new DexIndex(arr);
-                }
-            });
+                    }
+                });
+            // 竞态复核：哈希计算/缓存命中与使用之间 dex 可能已被改
+            // （另一工具刚落盘），拿旧索引当现内容会误报。复读哈希
+            // 不一致就清缓存报错重试，不静默用过期索引。
+            checkInterrupted();
+            if (!hash.equals(DexIndexCache.hashFiles(fs))) {
+                dexIndexCache.clear();
+                throw new java.io.IOException(
+                        "dex 文件在索引期间发生变化，请重试");
+            }
+            return idx;
         }
         private String dexError(String what, Throwable e) {
             if (e instanceof InterruptedException) return "ERROR: 已取消";
@@ -6180,6 +6378,562 @@ public class MainActivity extends Activity {
                         + "Java 反编译未集成 JADX，不冒充。";
             } catch (Throwable e) { return dexError("方法详情", e); }
         }
+
+        // ---- v4.2 迭代2-5：smali 导出/校验/方法补丁 + arsc 条目级编辑 ----
+        // 注意：这些方法不带 @JavascriptInterface——只能经 callAsync
+        // dispatch 进入（过 InjectGuard/取消/超时闸门），JS 直达会
+        // 绕过注入拦截与取消登记。dispatch 表已登记全部方法名。
+        /** smali 导出文本上限（字符）：超限截断并打不可补丁标记。 */
+        private static final int SMALI_EXPORT_MAX_CHARS = 1000000;
+        /** smali 输入文本上限（字符）。 */
+        private static final int SMALI_INPUT_MAX_CHARS = 2000000;
+
+        /** 跨 dex 试探时的良性失败：该 dex 本就未定义目标。 */
+        private boolean isBenignDexMiss(String err) {
+            if (err == null) return false;
+            return err.contains("method not found")
+                    || err.contains("class not defined in dex")
+                    || err.contains("method referenced-only");
+        }
+
+        /**
+         * 用哈希缓存索引定位目标类/方法所在 dex（新工具走缓存，
+         * 不再逐 dex 读入重建索引试探）。返回 dex 文件；未定义
+         * 返回 null 并把原因写入 reason；索引构建失败抛异常，
+         * 调用方回退逐 dex 试探并保留各 dex 失败原因。
+         * duplicateCount[0] 回填定义次数（>1 表示多 dex 重复定义）。
+         */
+        private File locateDexFor(String ws, String cls, String method,
+                                  String signature, String dexName,
+                                  StringBuilder reason,
+                                  int[] duplicateCount) throws Throwable {
+            java.util.List<File> fs = wsDexFiles(ws);
+            if (fs.isEmpty()) {
+                reason.append("工作区无 classes*.dex");
+                return null;
+            }
+            DexIndex idx = dexIndexFor(ws);
+            if (idx == null) {
+                reason.append("工作区无 classes*.dex");
+                return null;
+            }
+            int dexIdx = -1;
+            if (method == null || method.isEmpty()) {
+                DexIndex.ClassEntry ce = idx.classEntry(cls);
+                if (ce == null || !ce.defined) {
+                    reason.append("class not defined in dex: ").append(cls);
+                    return null;
+                }
+                dexIdx = ce.dexIndex;
+                duplicateCount[0] = Math.max(1, ce.occurrences);
+            } else {
+                DexIndex.MethodDetail d = idx.methodDetail(cls, method,
+                        signature == null || signature.isEmpty()
+                                ? null : signature);
+                if (d == null) {
+                    reason.append("method not found: ").append(cls)
+                            .append("->").append(method);
+                    return null;
+                }
+                if (!d.defined) {
+                    reason.append("method referenced-only, not defined: ")
+                            .append(d.full);
+                    return null;
+                }
+                dexIdx = d.dexIndex;
+                duplicateCount[0] = 1;
+                for (DexIndex.MethodEntry me : idx.methods()) {
+                    if (me.full.equals(d.full)) {
+                        duplicateCount[0] =
+                                Math.max(1, me.definitionCount);
+                        break;
+                    }
+                }
+            }
+            if (dexIdx < 0 || dexIdx >= fs.size()) {
+                reason.append("索引定位 dex 序号越界: ").append(dexIdx);
+                return null;
+            }
+            File f = fs.get(dexIdx);
+            if (dexName != null && !dexName.isEmpty()
+                    && !f.getName().equals(dexName)) {
+                reason.append("目标定义在 ").append(f.getName())
+                        .append("，与指定 dexName=").append(dexName)
+                        .append(" 不一致，未处理");
+                return null;
+            }
+            return f;
+        }
+
+        public String smaliExport(String ws, String cls, String method,
+                                  String signature, String dexName) {
+            try {
+                checkInterrupted();
+                StringBuilder reason = new StringBuilder();
+                int[] dup = new int[]{1};
+                File target = null;
+                String indexErr = null;
+                try {
+                    target = locateDexFor(ws, cls, method, signature,
+                            dexName, reason, dup);
+                } catch (InterruptedException e) {
+                    throw e;
+                } catch (Throwable e) {
+                    indexErr = e.getClass().getSimpleName() + ": "
+                            + e.getMessage();
+                }
+                if (target == null && indexErr == null)
+                    return "ERROR: 未找到可导出的类/方法\n" + reason;
+                StringBuilder errs = new StringBuilder();
+                java.util.List<File> candidates = new ArrayList<File>();
+                if (target != null) {
+                    candidates.add(target);
+                } else {
+                    // 索引不可用：回退逐 dex 试探，保留每个 dex 的
+                    // 失败原因；一处成功但其它 dex 有非良性失败时
+                    // 明示，不静默只报成功。
+                    errs.append("dex 索引定位失败（").append(indexErr)
+                            .append("），回退逐 dex 试探\n");
+                    for (File f : wsDexFiles(ws)) {
+                        if (dexName != null && !dexName.isEmpty()
+                                && !f.getName().equals(dexName)) continue;
+                        candidates.add(f);
+                    }
+                }
+                String foundDex = null;
+                String foundText = null;
+                java.util.List<String> alsoIn = new ArrayList<String>();
+                for (File f : candidates) {
+                    checkInterrupted();
+                    byte[] data = java.nio.file.Files.readAllBytes(
+                            f.toPath());
+                    try {
+                        String out = (method == null || method.isEmpty())
+                            ? SmaliEngine.exportClass(data, cls)
+                            : SmaliEngine.exportMethod(data, cls, method,
+                                signature == null || signature.isEmpty()
+                                        ? null : signature);
+                        if (foundText == null) {
+                            foundDex = f.getName();
+                            foundText = out;
+                        } else {
+                            alsoIn.add(f.getName());
+                        }
+                    } catch (Exception e) {
+                        String m = String.valueOf(e.getMessage());
+                        if (!isBenignDexMiss(m))
+                            errs.append(f.getName()).append(": ")
+                                    .append(m).append('\n');
+                    }
+                }
+                if (foundText == null)
+                    return "ERROR: 未找到可导出的类/方法\n" + errs
+                            + reason;
+                checkInterrupted();
+                StringBuilder sb = new StringBuilder();
+                sb.append("# dex: ").append(foundDex).append('\n');
+                if (dup[0] > 1)
+                    sb.append("# 警告: 目标在 ").append(dup[0])
+                            .append(" 处重复定义（多 dex），此处导出 ")
+                            .append(foundDex)
+                            .append(" 的定义，其余定义未导出\n");
+                if (!alsoIn.isEmpty())
+                    sb.append("# 警告: 目标还在 ").append(alsoIn)
+                            .append(" 中有定义，未导出\n");
+                if (errs.length() > 0)
+                    sb.append("# 警告: 其它 dex 试探失败（非未定义）:\n# ")
+                            .append(errs.toString().replace("\n", "\n# "))
+                            .append('\n');
+                if (foundText.length() > SMALI_EXPORT_MAX_CHARS) {
+                    // 截断必须明示且不可拿去补丁：打 UNSUPPORTED
+                    // 标记，smali_patch 会拒绝含标记的文本。
+                    sb.append(foundText.substring(0,
+                            SMALI_EXPORT_MAX_CHARS));
+                    sb.append("\n# ").append(SmaliEngine.UNSUPPORTED_MARKER)
+                            .append(" 导出已截断（原 ")
+                            .append(foundText.length()).append(" 字符，上限 ")
+                            .append(SMALI_EXPORT_MAX_CHARS)
+                            .append("）：请按方法导出，不要用截断文本补丁\n");
+                } else {
+                    sb.append(foundText);
+                }
+                sb.append("\n# ").append(SmaliEngine.SUPPORTED_NOTE);
+                return sb.toString();
+            } catch (Throwable e) { return dexError("smali 导出", e); }
+        }
+        public String smaliValidate(String text) {
+            try {
+                checkInterrupted();
+                String t = text == null ? "" : text;
+                if (t.length() > SMALI_INPUT_MAX_CHARS)
+                    return Verify.failed("smali 文本过大（" + t.length()
+                            + " 字符，上限 " + SMALI_INPUT_MAX_CHARS
+                            + "），未校验");
+                SmaliEngine.ValidationResult r =
+                    SmaliEngine.validateSmali(t);
+                checkInterrupted();
+                java.util.List<String> warns = new ArrayList<String>();
+                for (SmaliEngine.Issue issue : r.issues)
+                    if (!issue.error) warns.add(issue.toString());
+                // 有 warning 不报 verified（Verify.result 中央降档）
+                return Verify.result(r.ok ? Verify.VERIFIED : Verify.FAILED,
+                    r.summary() + "\n" + SmaliEngine.SUPPORTED_NOTE,
+                    Verify.list("smali 解析/汇编子集校验（错误带行号）"),
+                    warns);
+            } catch (InterruptedException e) {
+                return Verify.failed("已取消");
+            } catch (Exception e) {
+                return Verify.failed("smali 校验异常: " + e.getMessage());
+            }
+        }
+        public String smaliPatch(String ws, String cls, String method,
+                                 String signature, String smali,
+                                 String dexName) {
+            if (smali != null && smali.length() > SMALI_INPUT_MAX_CHARS)
+                return Verify.failed("smali 文本过大（" + smali.length()
+                        + " 字符，上限 " + SMALI_INPUT_MAX_CHARS
+                        + "），未修改");
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消（等待同工作区锁时取消，未修改）");
+            }
+            boolean written = false;
+            try {
+                checkInterrupted();
+                // 先用缓存索引定位：唯一定义只补该 dex；重复定义或
+                // 索引不可用才逐 dex 试探（保留各 dex 失败原因）。
+                StringBuilder reason = new StringBuilder();
+                int[] dup = new int[]{1};
+                File located = null;
+                String indexErr = null;
+                try {
+                    located = locateDexFor(ws, cls, method, signature,
+                            dexName, reason, dup);
+                } catch (InterruptedException e) {
+                    throw e;
+                } catch (Throwable e) {
+                    indexErr = e.getClass().getSimpleName() + ": "
+                            + e.getMessage();
+                }
+                if (located == null && indexErr == null)
+                    return Verify.failed("smali 方法补丁失败，未修改\n"
+                            + reason + "\n" + SmaliEngine.SUPPORTED_NOTE);
+                java.util.List<File> targets = new ArrayList<File>();
+                if (located != null && dup[0] <= 1) {
+                    targets.add(located);
+                } else {
+                    for (File f : wsDexFiles(ws))
+                        if (dexName == null || dexName.isEmpty()
+                                || f.getName().equals(dexName))
+                            targets.add(f);
+                }
+                if (targets.isEmpty())
+                    return Verify.failed("工作区无目标 dex，未修改");
+                // 先在内存对全部候选 dex 试补丁：恰好一个成功才落盘，
+                // 多个成功说明目标不唯一，要求指定 dexName，不猜。
+                File hitFile = null;
+                SmaliEngine.PatchResult hit = null;
+                byte[] hitOriginal = null;
+                StringBuilder errs = new StringBuilder();
+                StringBuilder benign = new StringBuilder();
+                if (indexErr != null)
+                    errs.append("dex 索引定位失败（").append(indexErr)
+                            .append("），回退逐 dex 试探\n");
+                if (dup[0] > 1)
+                    errs.append("目标在 ").append(dup[0])
+                            .append(" 处重复定义，逐 dex 试探\n");
+                for (File f : targets) {
+                    checkInterrupted();
+                    byte[] data = java.nio.file.Files.readAllBytes(
+                            f.toPath());
+                    SmaliEngine.PatchResult r = SmaliEngine.patchMethod(
+                        data, cls, method,
+                        signature == null || signature.isEmpty()
+                                ? null : signature,
+                        smali == null ? "" : smali);
+                    if (r.ok) {
+                        if (hit != null)
+                            return Verify.failed(
+                                "目标方法在多个 dex 中都可补丁（"
+                                + hitFile.getName() + " 与 " + f.getName()
+                                + "），请指定 dexName，未修改\n" + errs);
+                        hit = r; hitFile = f; hitOriginal = data;
+                    } else if (isBenignDexMiss(r.error)) {
+                        benign.append(f.getName()).append(": ")
+                                .append(r.error).append('\n');
+                    } else {
+                        errs.append(f.getName()).append(": ")
+                                .append(r.error).append('\n');
+                    }
+                }
+                if (hit == null)
+                    return Verify.failed("smali 方法补丁失败，未修改\n"
+                        + errs + benign + SmaliEngine.SUPPORTED_NOTE);
+                // 补丁与原 dex 字节相同 = 无实际变更，不落盘不报 verified
+                if (java.util.Arrays.equals(hit.newDex, hitOriginal))
+                    return Verify.unverified(
+                            "补丁后 dex 与原文件字节相同，无实际变更，未写入",
+                            Verify.list(hit.summary()));
+                checkInterrupted();
+                captureChecked(hitFile.getAbsolutePath());
+                written = true; // 写动作开始：此后异常都可能已落盘
+                writeBytesAtomic(hitFile, hit.newDex);
+                dexIndexCache.clear();
+                // 落盘复读：字节须与补丁产物逐字节一致，且 dex 校验通过
+                byte[] reread = java.nio.file.Files.readAllBytes(
+                        hitFile.toPath());
+                if (!java.util.Arrays.equals(reread, hit.newDex))
+                    return Verify.failed("补丁已落盘但复读字节与补丁产物"
+                        + "不一致，请用快照回滚",
+                        Verify.list(hit.summary()));
+                String verr = DexTools.validateError(reread);
+                if (verr != null)
+                    return Verify.failed("补丁已落盘但复读 dex 校验失败: "
+                        + verr + "，请用快照回滚",
+                        Verify.list(hit.summary()));
+                java.util.List<String> checks = Verify.list(
+                    "内存汇编+DexTools.validate 通过后才落盘",
+                    "落盘复读 " + hitFile.getName()
+                            + " 与补丁产物逐字节一致且 dex 校验通过",
+                    hit.summary());
+                if (benign.length() > 0)
+                    checks.add("其余 dex 未定义该方法:\n" + benign);
+                java.util.List<String> warns =
+                        new ArrayList<String>(hit.warnings);
+                // 其它 dex 有非良性失败（重复定义补不了等）：保留原因
+                // 并降档，不假 verified
+                if (errs.length() > 0)
+                    warns.add("其它 dex 补丁试探失败（可能有未补的重复"
+                            + "定义）:\n" + errs);
+                return Verify.result(
+                    warns.isEmpty() ? Verify.VERIFIED : Verify.PARTIAL,
+                    "smali 方法补丁完成: " + hitFile.getName() + " "
+                    + hit.target + "\n" + SmaliEngine.SUPPORTED_NOTE,
+                    checks, warns);
+            } catch (InterruptedException e) {
+                return Verify.failed(written
+                        ? "已取消，但补丁可能已落盘，请用快照核对/回滚"
+                        : "已取消（未落盘）");
+            } catch (Exception e) {
+                return Verify.failed("smali 方法补丁失败: " + e.getMessage()
+                        + (written ? "（补丁可能已落盘，请用快照核对/回滚）"
+                                   : "（未落盘）"));
+            } finally { lock.unlock(); }
+        }
+        public String arscEntries(String ws, int limit) {
+            return arscEntries(ws, limit, 0);
+        }
+        /** 分页列条目：offset 跳过前 N 条，limit 每页条数（上限 1000）。 */
+        public String arscEntries(String ws, int limit, int offset) {
+            try {
+                checkInterrupted();
+                File f = new File(ws, "resources.arsc");
+                if (!f.isFile()) return "ERROR: 工作区无 resources.arsc";
+                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                checkInterrupted();
+                int total = Arsc.countStringEntries(data);
+                int lim = Math.max(1, Math.min(1000, limit));
+                int off = Math.max(0, offset);
+                java.util.List<Arsc.StringEntry> page =
+                    Arsc.listStringEntries(data, off, lim);
+                checkInterrupted();
+                StringBuilder sb = new StringBuilder();
+                sb.append("arsc 字符串条目共 ").append(total)
+                  .append(" 条，offset=").append(off)
+                  .append(" 显示 ").append(page.size()).append(" 条");
+                if (off + page.size() < total)
+                    sb.append("，下一页 offset=").append(off + page.size());
+                sb.append('\n');
+                for (Arsc.StringEntry e : page) {
+                    String v = e.value == null ? "" : e.value;
+                    if (v.length() > 500)
+                        v = v.substring(0, 500) + "…(共" + v.length() + "字)";
+                    sb.append(e.resIdText()).append(' ')
+                      .append(e.packageName).append(':')
+                      .append(e.typeName).append('/').append(e.key)
+                      .append(" cfg").append(e.configIndex)
+                      .append(" = \"").append(v).append("\"\n");
+                }
+                sb.append(Arsc.EDIT_NOTE);
+                return sb.toString();
+            } catch (Throwable e) { return dexError("arsc 条目", e); }
+        }
+        public String arscConsistency(String ws) {
+            try {
+                checkInterrupted();
+                File f = new File(ws, "resources.arsc");
+                if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
+                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                checkInterrupted();
+                Arsc.ConsistencyReport r = Arsc.checkConsistency(data);
+                checkInterrupted();
+                // warnings（如 style span 越界）不吞：中央降档不报 verified
+                return Verify.result(r.ok ? Verify.VERIFIED : Verify.FAILED,
+                    r.summary() + "\n" + Arsc.EDIT_NOTE,
+                    Verify.list("arsc 结构/引用一致性检查"), r.warnings);
+            } catch (InterruptedException e) {
+                return Verify.failed("已取消");
+            } catch (Exception e) {
+                return Verify.failed("arsc 一致性检查失败: "
+                        + e.getMessage());
+            }
+        }
+        public String arscEntryEdit(String ws, String resIdText,
+                                    String newValue) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消，未修改");
+            }
+            boolean written = false;
+            try {
+                checkInterrupted();
+                int resId;
+                try {
+                    resId = Arsc.parseResId(resIdText);
+                } catch (IllegalArgumentException e) {
+                    return Verify.failed(e.getMessage() + "，未修改");
+                }
+                File f = new File(ws, "resources.arsc");
+                if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
+                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                String value = newValue == null ? "" : newValue;
+                Arsc.EditResult r = Arsc.setStringEntryValue(data, resId,
+                        value);
+                if (r.data == null)
+                    return Verify.failed("arsc 条目改值无改动，未落盘");
+                if (java.util.Arrays.equals(r.data, data))
+                    return Verify.unverified(
+                            "条目值与新值相同，无实际变更，未写入",
+                            Verify.list(r.note));
+                checkInterrupted();
+                captureChecked(f.getAbsolutePath());
+                written = true;
+                writeBytesAtomic(f, r.data);
+                // 落盘复读：字节一致 + 一致性 + 每个目标 config 值一致
+                byte[] reread = java.nio.file.Files.readAllBytes(
+                        f.toPath());
+                if (!java.util.Arrays.equals(reread, r.data))
+                    return Verify.failed("arsc 条目改值已落盘但复读字节"
+                            + "不一致，请用快照回滚");
+                Arsc.ConsistencyReport cr = Arsc.checkConsistency(reread);
+                int matched = 0;
+                int mismatched = 0;
+                for (Arsc.StringEntry e : Arsc.listStringEntries(reread,
+                        Integer.MAX_VALUE)) {
+                    if (e.resId != resId) continue;
+                    if (value.equals(e.value)) matched++;
+                    else mismatched++;
+                }
+                if (!cr.ok || matched != r.entries || mismatched > 0)
+                    return Verify.failed("arsc 条目改值已落盘但复读不一致"
+                        + "（匹配 config " + matched + "/" + r.entries
+                        + "，不一致 " + mismatched
+                        + "），请用快照回滚\n" + cr.summary());
+                java.util.List<String> warns =
+                        new ArrayList<String>(r.warnings);
+                for (String w : cr.warnings)
+                    if (!warns.contains(w)) warns.add(w);
+                return Verify.result(
+                    warns.isEmpty() ? Verify.VERIFIED : Verify.PARTIAL,
+                    "arsc 条目已改值 resId=" + resIdText + "，影响 config 条目 "
+                    + r.entries + " 个\n" + Arsc.EDIT_NOTE,
+                    Verify.list("落盘复读字节一致且各 config 条目值一致",
+                            "arsc 一致性检查通过"), warns);
+            } catch (InterruptedException e) {
+                return Verify.failed(written
+                        ? "已取消，但改值可能已落盘，请用快照核对/回滚"
+                        : "已取消（未落盘）");
+            } catch (Exception e) {
+                return Verify.failed("arsc 条目改值失败: " + e.getMessage()
+                        + (written ? "（可能已落盘，请用快照核对/回滚）"
+                                   : "（未落盘）"));
+            } finally { lock.unlock(); }
+        }
+        public String arscReplaceAnyLength(String ws, String oldS,
+                                           String newS) {
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消，未修改");
+            }
+            boolean written = false;
+            try {
+                checkInterrupted();
+                if (oldS != null && oldS.equals(newS))
+                    return Verify.unverified(
+                            "old 与 new 相同，无实际变更，未写入", null);
+                File f = new File(ws, "resources.arsc");
+                if (!f.isFile()) return Verify.failed("工作区无 resources.arsc");
+                byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                // 落盘复读基线：替换前整串精确计数
+                int beforeOld = 0, beforeNew = 0;
+                for (Arsc.Entry e : Arsc.listStrings(data, "",
+                        Integer.MAX_VALUE)) {
+                    if (oldS != null && oldS.equals(e.value)) beforeOld++;
+                    if (newS != null && newS.equals(e.value)) beforeNew++;
+                }
+                Arsc.EditResult r = Arsc.replaceStringAnyLength(data, oldS,
+                    newS == null ? "" : newS);
+                if (r.data == null || r.entries == 0)
+                    return Verify.failed("没找到整串精确匹配的 arsc 字符串，"
+                            + "未修改\n" + Arsc.EDIT_NOTE);
+                if (java.util.Arrays.equals(r.data, data))
+                    return Verify.unverified(
+                            "替换后字节相同，无实际变更，未写入", null);
+                checkInterrupted();
+                captureChecked(f.getAbsolutePath());
+                written = true;
+                writeBytesAtomic(f, r.data);
+                byte[] reread = java.nio.file.Files.readAllBytes(
+                        f.toPath());
+                if (!java.util.Arrays.equals(reread, r.data))
+                    return Verify.failed("arsc 任意长度替换已落盘但复读"
+                            + "字节不一致，请用快照回滚");
+                Arsc.ConsistencyReport cr = Arsc.checkConsistency(reread);
+                if (!cr.ok)
+                    return Verify.failed("arsc 任意长度替换已落盘但一致性"
+                            + "检查失败，请用快照回滚\n" + cr.summary());
+                int afterOld = 0, afterNew = 0;
+                for (Arsc.Entry e : Arsc.listStrings(reread, "",
+                        Integer.MAX_VALUE)) {
+                    if (oldS != null && oldS.equals(e.value)) afterOld++;
+                    if (newS != null && newS.equals(e.value)) afterNew++;
+                }
+                java.util.List<String> problems =
+                        Verify.arscRereadProblems(beforeOld, beforeNew,
+                                afterOld, afterNew, r.entries, oldS, newS);
+                if (!problems.isEmpty())
+                    return Verify.failed("arsc 任意长度替换已落盘但复读计数"
+                            + "不一致：" + problems + "，请用快照回滚",
+                            problems);
+                java.util.List<String> warns =
+                        new ArrayList<String>(r.warnings);
+                for (String w : cr.warnings)
+                    if (!warns.contains(w)) warns.add(w);
+                return Verify.result(
+                    warns.isEmpty() ? Verify.VERIFIED : Verify.PARTIAL,
+                    "arsc 任意长度替换完成，命中池条目 " + r.entries
+                    + " 条\n" + Arsc.EDIT_NOTE,
+                    Verify.list("整池重建后一致性检查通过",
+                            "落盘复读字节一致，旧串整串 " + beforeOld + "->"
+                            + afterOld + " 条、新串整串 " + beforeNew + "->"
+                            + afterNew + " 条"), warns);
+            } catch (InterruptedException e) {
+                return Verify.failed(written
+                        ? "已取消，但替换可能已落盘，请用快照核对/回滚"
+                        : "已取消（未落盘）");
+            } catch (Exception e) {
+                return Verify.failed("arsc 任意长度替换失败: "
+                        + e.getMessage()
+                        + (written ? "（可能已落盘，请用快照核对/回滚）"
+                                   : "（未落盘）"));
+            } finally { lock.unlock(); }
+        }
         @JavascriptInterface
         public String compareApk(String a, String b) {
             try { checkInterrupted();
@@ -6206,11 +6960,15 @@ public class MainActivity extends Activity {
                         java.nio.charset.StandardCharsets.UTF_8);
             } catch (Exception e) { return "ERROR: 构建历史读取失败: " + e.getMessage(); }
         }
-        void recordBuildHistory(String ws, String apkPath, String status) {
+        void recordBuildHistory(String ws, String apkPath, String status,
+                                String signingMode) {
             try {
                 File dir = new File(ws, ".ai"); dir.mkdirs();
+                // 签名方式记实测 mode，不硬编码占位
                 ProjectOps.BuildRecord rec = ProjectOps.BuildRecord.ofArtifact(
-                        new File(apkPath), "", "test-or-custom", status, "");
+                        new File(apkPath), "",
+                        signingMode == null || signingMode.isEmpty()
+                                ? "unknown" : signingMode, status, "");
                 ProjectOps.appendBuildRecord(
                         new File(dir, "build_history.json"), rec);
             } catch (Exception ignored) { }
@@ -7346,13 +8104,29 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void httpPost(final String url, final String headersJson,
                              final String body, final String id) {
-            final Object token = httpGate.register(id);
-            if (token == null) {
-                jsCallback("window.__aiCallback && window.__aiCallback("
-                        + JSONObject.quote(id) + ",false,0,"
-                        + JSONObject.quote("重复的请求 id，已拒绝: " + id)
-                        + ",'{}')");
-                return;
+            final Object token;
+            synchronized (dupHttpLock) {
+                token = httpGate.register(id);
+                if (token == null) {
+                    // 重复 id 排队，不串话回调（见 dupCalls 说明）
+                    java.util.ArrayDeque<Runnable> q = dupHttp.get(id);
+                    if (q == null) {
+                        q = new java.util.ArrayDeque<Runnable>();
+                        dupHttp.put(id, q);
+                    }
+                    if (q.size() >= 8) {
+                        jsCallback("window.__toast && window.__toast("
+                                + JSONObject.quote("重复请求 id 排队已满，"
+                                        + "丢弃一个: " + id) + ")");
+                        return;
+                    }
+                    q.add(new Runnable() {
+                        public void run() {
+                            httpPost(url, headersJson, body, id);
+                        }
+                    });
+                    return;
+                }
             }
             new Thread(new Runnable() {
                 public void run() {
@@ -7398,14 +8172,12 @@ public class MainActivity extends Activity {
                     } finally {
                         if (c != null) httpConns.remove(id, c);
                     }
-                    if (!httpGate.claimFinish(id, token)) return;
-                    final String js = "window.__aiCallback && window.__aiCallback("
+                    // 走统一终结：FIFO 排队回调 + 启动排队的同 id 请求
+                    emitHttpTerminal(id, token,
+                            "window.__aiCallback && window.__aiCallback("
                             + JSONObject.quote(id) + "," + ok + "," + status + ","
                             + JSONObject.quote(resp) + ","
-                            + JSONObject.quote(respHeaders) + ")";
-                    runOnUiThread(new Runnable() {
-                        public void run() { webView.evaluateJavascript(js, null); }
-                    });
+                            + JSONObject.quote(respHeaders) + ")");
                 }
             }).start();
         }

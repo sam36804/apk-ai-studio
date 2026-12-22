@@ -31,6 +31,7 @@ import java.util.TreeSet;
 import java.util.zip.Adler32;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 public class Packer {
@@ -142,7 +143,19 @@ public class Packer {
      * 且每个 dex 头校验通过（magic/file_size/header_size/endian/Adler32/
      * SHA-1，自校验不依赖 DexTools）。返回 "OK" 或 "ERROR: 阶段=... 原因"。
      */
-    public static String precheck(File ws) {
+    /** precheck 结果：error 非空=拒绝打包；warnings 非空=可打包但须降档明示。 */
+    public static class PrecheckResult {
+        public String error;
+        public List<String> warnings = new ArrayList<String>();
+    }
+
+    public static PrecheckResult precheckReport(File ws) {
+        PrecheckResult r = new PrecheckResult();
+        r.error = precheckInternal(ws, r.warnings);
+        return r;
+    }
+
+    private static String precheckInternal(File ws, List<String> warnings) {
         if (ws == null || !ws.isDirectory())
             return "ERROR: 阶段=工作区 工作区不存在: " + ws;
         File manifest = new File(ws, "AndroidManifest.xml");
@@ -192,7 +205,36 @@ public class Packer {
             if (err != null)
                 return "ERROR: 阶段=dex " + dex.getName() + " " + err;
         }
+        // resources.arsc 存在则必须过一致性检查：坏 arsc 打进包只会
+        // 在安装/运行时崩，预检不查就是把问题留到产物验证之后。
+        // 无 arsc 的包（纯代码）允许，产物验证会明示 arsc 未检。
+        File arsc = new File(ws, "resources.arsc");
+        if (arsc.isFile()) {
+            if (arsc.length() == 0)
+                return "ERROR: 阶段=resources.arsc 文件为空";
+            if (arsc.length() > Integer.MAX_VALUE - 8)
+                return "ERROR: 阶段=resources.arsc 文件过大（"
+                        + arsc.length() + " 字节），无法校验";
+            try {
+                Arsc.ConsistencyReport cr =
+                        Arsc.checkConsistency(readAll(arsc));
+                if (!cr.ok)
+                    return "ERROR: 阶段=resources.arsc 一致性检查失败: "
+                            + cr.problems;
+                for (String w : cr.warnings)
+                    warnings.add("resources.arsc: " + w);
+            } catch (Exception e) {
+                return "ERROR: 阶段=resources.arsc 读取/校验失败: "
+                        + e.getMessage();
+            }
+        } else if (arsc.exists()) {
+            return "ERROR: 阶段=resources.arsc 不是普通文件";
+        }
         return "OK";
+    }
+
+    public static String precheck(File ws) {
+        return precheckReport(ws).error;
     }
 
     /** dex 头校验，通过返回 null，否则返回原因。流式算 Adler32+SHA-1，不整份读入。 */
@@ -381,6 +423,9 @@ public class Packer {
          *  （.opened/.orig_hashes/out/.snapshots/_splits/旧签名文件/
          *  本工具占位文件）不进此表，否则任何工作区都无法 verified。 */
         public List<String> excludedDowngrade = new ArrayList<String>();
+        /** 例行排除项（工坊元数据/产物目录/旧签名）：只作信息列出，
+         *  不进 warnings、不降档。skippedExcluded = 全部排除项。 */
+        public List<String> routineExcluded = new ArrayList<String>();
     }
 
     /**
@@ -483,8 +528,10 @@ public class Packer {
     private static boolean isRoutineExcluded(String rel) {
         int slash = rel.indexOf('/');
         String top = slash < 0 ? rel : rel.substring(0, slash);
+        // out/ 不无条件例行：里面可能有用户文件，须看内容判定
+        // （见 outDirDowngradeReason），否则静默丢文件还报 verified。
         if (top.equals(".opened") || top.equals(".orig_hashes")
-                || top.equals("out") || top.equals(".snapshots")
+                || top.equals(".snapshots")
                 || top.equals("_splits")) return true;
         String name = slash < 0 ? rel
                 : rel.substring(rel.lastIndexOf('/') + 1);
@@ -505,6 +552,49 @@ public class Packer {
                 || up.endsWith(".EC") || up.startsWith("SIG-");
     }
 
+    /**
+     * 顶层 out/ 是否含非产物文件：为空或仅 .apk（本工具打包产物）
+     * 返回 null（例行排除）；含其它文件返回降档说明（列前几条）；
+     * out 是普通文件/链接/列不出目录也降档，不静默丢。
+     */
+    private static String outDirDowngradeReason(File out) {
+        if (java.nio.file.Files.isSymbolicLink(out.toPath()))
+            return "out（符号链接，未打入包）";
+        if (!out.isDirectory())
+            return "out（顶层普通文件，未打入包）";
+        List<String> others = new ArrayList<String>();
+        collectNonApk(out, "out", others);
+        if (others.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder("out/（含非 .apk 文件未打入包: ");
+        for (int i = 0; i < Math.min(5, others.size()); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(others.get(i));
+        }
+        if (others.size() > 5)
+            sb.append(" 等共 ").append(others.size()).append(" 个");
+        return sb.append("）").toString();
+    }
+
+    private static void collectNonApk(File dir, String prefix,
+                                      List<String> others) {
+        File[] kids = dir.listFiles();
+        if (kids == null) {
+            others.add(prefix + "（无法列出目录）");
+            return;
+        }
+        for (File k : kids) {
+            String rel = prefix + "/" + k.getName();
+            if (k.isDirectory()
+                    && !java.nio.file.Files.isSymbolicLink(k.toPath())) {
+                collectNonApk(k, rel, others);
+            } else if (!k.getName().toLowerCase(Locale.US)
+                    .endsWith(".apk")) {
+                others.add(rel);
+            }
+            if (others.size() > 100) return;
+        }
+    }
+
     private static void zipDir(File root, File dir, String prefix,
                                ZipOutputStream zos, CountingOutputStream cos,
                                File outFile, boolean failOnSymlink,
@@ -523,9 +613,20 @@ public class Packer {
                 // 顶层大目录只记顶层名，文件级排除逐条记，不静默丢
                 if (!result.skippedExcluded.contains(rel))
                     result.skippedExcluded.add(rel);
-                if (!isRoutineExcluded(rel)
-                        && !result.excludedDowngrade.contains(rel))
-                    result.excludedDowngrade.add(rel);
+                String downgrade = null;
+                if (rel.equals("out")) {
+                    // 顶层 out/ 只在为空/仅含 .apk 产物时例行排除；
+                    // 含其它用户文件则降档明示，不静默 verified。
+                    downgrade = outDirDowngradeReason(f);
+                } else if (!isRoutineExcluded(rel)) {
+                    downgrade = rel;
+                }
+                if (downgrade != null) {
+                    if (!result.excludedDowngrade.contains(downgrade))
+                        result.excludedDowngrade.add(downgrade);
+                } else if (!result.routineExcluded.contains(rel)) {
+                    result.routineExcluded.add(rel);
+                }
                 continue;
             }
             if (java.nio.file.Files.isSymbolicLink(f.toPath())) {
@@ -569,7 +670,9 @@ public class Packer {
                 if (badDex != null) throw new IOException(badDex);
             }
             if (isSignatureFile(rel)) {
-                result.skippedExcluded.add(rel + "（旧签名文件，重签名时去除）");
+                String note = rel + "（旧签名文件，重签名时去除）";
+                result.skippedExcluded.add(note);
+                result.routineExcluded.add(note);
                 continue;
             }
             if (!seenEntries.add(rel)) {
@@ -889,13 +992,50 @@ public class Packer {
             throw new IOException("新目录已换入，但旧目录备份删除失败: " + bak);
     }
 
-    /** 签名结果：产物、实际使用的别名、签名证书 SHA-256 指纹与主题。 */
+    /**
+     * 签名结果：产物、实际使用的别名、签名证书指纹与主题，以及
+     * 实测的签名方式/方案/minSdk（不按请求硬编码）。
+     */
     public static class SignResult {
         public File output;
         public String alias;
         /** 冒号分隔大写十六进制，如 "AB:CD:..."。 */
         public String certSha256;
         public String certSubject;
+        /** 实际签名方式："debug" / "custom"（实际执行的路径）。 */
+        public String mode;
+        /** 是否发生回退（实际方式与请求不一致时由调用方判定填充）。 */
+        public boolean fallback;
+        public String fallbackReason = "";
+        /** 产物 ApkVerifier 实测方案，如 ["v1","v2","v3"]；未测为空表。 */
+        public List<String> schemes = new ArrayList<String>();
+        /** 未签名包 Manifest 实测 minSdkVersion；未声明/读不到为 -1。 */
+        public int minSdkVersion = -1;
+        /** 实际传给 apksig 的 minSdkVersion。 */
+        public int signingMinSdkVersion = -1;
+    }
+
+    /** 从未签名包 Manifest 实测 minSdkVersion，读不到返回 -1。 */
+    static int manifestMinSdk(File apk) {
+        ZipFile zf = null;
+        try {
+            zf = new ZipFile(apk);
+            ZipEntry e = zf.getEntry("AndroidManifest.xml");
+            if (e == null) return -1;
+            InputStream in = zf.getInputStream(e);
+            try {
+                java.io.ByteArrayOutputStream out =
+                        new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                return Axml.parse(out.toByteArray()).minSdkVersion;
+            } finally { in.close(); }
+        } catch (Exception e) {
+            return -1;
+        } finally {
+            if (zf != null) try { zf.close(); } catch (Exception ignored) {}
+        }
     }
 
     /** 证书 SHA-256 指纹（冒号分隔大写十六进制）。 */
@@ -926,9 +1066,10 @@ public class Packer {
         in.close();
         PrivateKey key = (PrivateKey) ks.getKey("debug", "android".toCharArray());
         X509Certificate cert = (X509Certificate) ks.getCertificate("debug");
-        doSign(unsigned, signed, "debug", key,
-                Collections.singletonList(cert));
         SignResult r = new SignResult();
+        r.mode = "debug";
+        doSign(unsigned, signed, "debug", key,
+                Collections.singletonList(cert), r);
         r.output = signed;
         r.alias = "debug";
         r.certSha256 = certFingerprint(cert);
@@ -1059,8 +1200,9 @@ public class Packer {
         }
         if (certs.isEmpty())
             throw new Exception("keystore 里别名没有证书: " + useAlias);
-        doSign(unsigned, signed, useAlias, key, certs);
         SignResult r = new SignResult();
+        r.mode = "custom";
+        doSign(unsigned, signed, useAlias, key, certs, r);
         r.output = signed;
         r.alias = useAlias;
         r.certSha256 = certFingerprint(certs.get(0));
@@ -1078,7 +1220,8 @@ public class Packer {
     }
 
     private static void doSign(File unsigned, File signed, String signerName,
-                               PrivateKey key, List<X509Certificate> certs)
+                               PrivateKey key, List<X509Certificate> certs,
+                               SignResult result)
             throws Exception {
         if (unsigned == null || !unsigned.isFile() || unsigned.length() == 0)
             throw new IOException("未签名包不存在或为空: " + unsigned);
@@ -1093,12 +1236,21 @@ public class Packer {
             throw new IOException("无法准备签名临时文件: " + tmpSigned);
         }
         try {
+            // minSdk 实测：读未签名包 Manifest 的 minSdkVersion 传给
+            // apksig（硬编码 26 会让低 minSdk 包的 v1/v2/v3 组合与
+            // 平台要求错位）；读不到才回退 26 并在结果中明示两者。
+            int manifestMinSdk = manifestMinSdk(unsigned);
+            int signingMinSdk = manifestMinSdk > 0 ? manifestMinSdk : 26;
+            if (result != null) {
+                result.minSdkVersion = manifestMinSdk;
+                result.signingMinSdkVersion = signingMinSdk;
+            }
             ApkSigner.SignerConfig config = new ApkSigner.SignerConfig.Builder(
                     signerName, key, certs).build();
             new ApkSigner.Builder(Collections.singletonList(config))
                     .setInputApk(unsigned)
                     .setOutputApk(tmpSigned)
-                    .setMinSdkVersion(26)
+                    .setMinSdkVersion(signingMinSdk)
                     .setV1SigningEnabled(true)
                     .setV2SigningEnabled(true)
                     .setV3SigningEnabled(true)
@@ -1106,6 +1258,11 @@ public class Packer {
                     .sign();
             if (!tmpSigned.isFile() || tmpSigned.length() == 0)
                 throw new IOException("签名产物为空");
+            // 方案实测：对产物跑 ApkVerifier，不按启用开关臆造
+            if (result != null) {
+                result.schemes = Verify.measuredSchemes(
+                        tmpSigned, signingMinSdk);
+            }
             renameReplace(tmpSigned, signed);
         } catch (Exception e) {
             tmpSigned.delete();

@@ -70,17 +70,17 @@ var TaskEngine = (function () {
   /* ---------------- 5. 三种模式 ---------------- */
   var MODES = {
     auto: {
-      name: 'auto', label: '全自动', description: '计划生成后自动执行，只读步骤并行、写步骤串行；破坏性操作仍需确认。',
+      name: 'auto', label: '全自动', description: '自主规划执行验证；同批连续只读工具真并行（上限 3），写工具 FIFO 串行锁；破坏性操作仍需确认。',
       maxFixRounds: 5, stepTimeoutMs: 120000, taskTimeoutMs: 1800000, maxParallel: 3,
       confirmBeforeWrite: false, confirmBeforeDestructive: true, autoRetryTransient: true, verbose: false
     },
     collab: {
-      name: 'collab', label: '协作', description: '写操作前先给用户看计划/ diff 确认，其余自动推进。',
+      name: 'collab', label: '协作', description: '写操作前先确认（计划/diff），只读同批并行上限 2，其余自动推进。',
       maxFixRounds: 5, stepTimeoutMs: 180000, taskTimeoutMs: 3600000, maxParallel: 2,
       confirmBeforeWrite: true, confirmBeforeDestructive: true, autoRetryTransient: true, verbose: true
     },
     expert: {
-      name: 'expert', label: '专家', description: '单步串行、逐步确认、日志全开；超时放宽（taskTimeoutMs=0 表示不限）。',
+      name: 'expert', label: '专家', description: '单步串行（并行上限 1）、写前确认、修复轮数/单工具超时按配置。',
       maxFixRounds: 5, stepTimeoutMs: 300000, taskTimeoutMs: 0, maxParallel: 1,
       confirmBeforeWrite: true, confirmBeforeDestructive: true, autoRetryTransient: false, verbose: true
     }
@@ -260,8 +260,9 @@ var TaskEngine = (function () {
     }
     if (env.error && env.error.message.length > 512)
       env.error = assign({}, env.error, { message: env.error.message.slice(0, 512) + '…（错误信息已截断）' });
-    /* 迭代收缩，保证最终 JSON 合法且不超长 */
-    for (var guard = 0; guard < 64; guard++) {
+    /* 迭代收缩，保证最终 JSON 合法且不超长：data/preview/note/error/
+     * operation 逐个收缩，任一字段过长都不能突破 maxLength */
+    for (var guard = 0; guard < 128; guard++) {
       json = safeStringify(env);
       if (json.length <= maxLength) break;
       var excess = json.length - maxLength + 16;
@@ -270,7 +271,14 @@ var TaskEngine = (function () {
       } else if (isObj(env.data) && typeof env.data.preview === 'string' && env.data.preview.length) {
         env.data.preview = env.data.preview.slice(0, Math.max(0, env.data.preview.length - excess));
       } else if (env.note) { delete env.note; }
-      else { env.data = null; break; }
+      else if (env.error && env.error.message && env.error.message.length > 32) {
+        env.error = assign({}, env.error,
+          { message: env.error.message.slice(0, Math.max(32, env.error.message.length - excess)) });
+      } else if (env.operation && env.operation.length > 32) {
+        env.operation = env.operation.slice(0, Math.max(32, env.operation.length - excess));
+      } else if (env.data !== null && env.data !== undefined) { env.data = null; }
+      else if (env.originalLength !== undefined) { delete env.originalLength; }
+      else break;
     }
     env.data = clone(env.data);
     return env;
@@ -438,12 +446,32 @@ var TaskEngine = (function () {
   function normalizeStep(raw, index, registry) {
     raw = isObj(raw) ? raw : { title: String(raw == null ? '' : raw) };
     var tool = trim(raw.tool) || null;
-    var readOnly = typeof raw.readOnly === 'boolean' ? raw.readOnly : isReadOnlyTool(tool, registry);
+    var depFields = ['dependsOn', 'deps', 'dependencies']
+      .filter(function (k) { return raw[k] !== undefined; });
+    var rawDeps = depFields.length ? raw[depFields[0]] : undefined;
+    if (depFields.some(function (k) {
+          return !Array.isArray(raw[k]) ||
+            raw[k].some(function (d) { return typeof d !== 'string' || !d; });
+        }))
+      throw makeError('INVALID_PLAN',
+        '步骤 ' + (trim(raw.id) || ('s' + (index + 1))) +
+        ' 的 dependsOn 须为步骤 id 字符串数组，收到非数组/非字符串已拒绝（不静默丢依赖）');
+    if (depFields.length > 1 && depFields.some(function (k) {
+          var a = raw[k], b = rawDeps;
+          return a.some(function (d) { return b.indexOf(d) < 0; })
+            || b.some(function (d) { return a.indexOf(d) < 0; });
+        }))
+      throw makeError('INVALID_PLAN',
+        '步骤 ' + (trim(raw.id) || ('s' + (index + 1))) +
+        ' 同时给了 dependsOn/deps/dependencies 且不一致，已拒绝（不静默丢依赖）');
+    /* readOnly 按工具规格，不信模型自报；无工具才用自报，未知工具按写 */
+    var readOnly = tool ? isReadOnlyTool(tool, registry)
+      : raw.readOnly === true;
     var step = {
       id: trim(raw.id) || ('s' + (index + 1)),
       title: trim(raw.title) || trim(raw.text) || trim(raw.name) || ('步骤 ' + (index + 1)),
       description: str(raw.description),
-      dependsOn: arr(raw.dependsOn || raw.deps || raw.dependencies).map(function (d) { return String(d); }),
+      dependsOn: arr(rawDeps).slice(),
       tool: tool,
       readOnly: readOnly,
       risk: RISK_LEVELS.indexOf(raw.risk) >= 0 ? raw.risk : null,
@@ -471,6 +499,10 @@ var TaskEngine = (function () {
       if (byId[s.id]) errors.push('步骤 id 重复: ' + s.id);
       byId[s.id] = s;
       if (!trim(s.title)) errors.push('步骤 ' + s.id + ' 无标题');
+      if (s.dependsOn !== undefined &&
+          (!Array.isArray(s.dependsOn) ||
+           s.dependsOn.some(function (d) { return typeof d !== 'string' || !d; })))
+        errors.push('步骤 ' + s.id + ' 的 dependsOn 须为步骤 id 字符串数组');
       if (s.risk && RISK_LEVELS.indexOf(s.risk) < 0) errors.push('步骤 ' + s.id + ' 风险等级不合法: ' + s.risk);
       if (!trim(s.verification)) warnings.push('步骤 ' + s.id + '（' + s.title + '）未声明验证方式，完成后只能报 unverified');
       if (!s.readOnly && !arr(s.expectedArtifacts).length)
@@ -632,8 +664,9 @@ var TaskEngine = (function () {
   function resolveReadOnly(stepOrTool, registry) {
     if (typeof stepOrTool === 'string') return isReadOnlyTool(stepOrTool, registry);
     if (!isObj(stepOrTool)) return false;
-    if (typeof stepOrTool.readOnly === 'boolean') return stepOrTool.readOnly;
-    return isReadOnlyTool(stepOrTool.tool, registry);
+    /* 有工具按规格判，不信步骤自报 readOnly（write_file 报 true 仍串行） */
+    if (stepOrTool.tool) return isReadOnlyTool(stepOrTool.tool, registry);
+    return stepOrTool.readOnly === true;
   }
   function resourcesOf(step) {
     return isObj(step) ? arr(step.resources || step.targets || step.files).map(String) : [];
@@ -710,7 +743,12 @@ var TaskEngine = (function () {
       },
       /* 下一批可运行步骤：按拓扑序贪心选取，批内两两可并行且不超上限。 */
       nextRunnable: function (limit) {
-        var cap = Math.max(0, Math.floor(+limit) || maxParallel);
+        var want = (limit === undefined || limit === null)
+          ? maxParallel : Math.max(0, Math.floor(+limit) || 0);
+        /* 上限计 running：已在跑的占名额，下一批只能补到 maxParallel */
+        var runningCount = steps.filter(function (s) {
+          return s.status === 'running'; }).length;
+        var cap = Math.min(want, Math.max(0, maxParallel - runningCount));
         var ordered;
         try { ordered = topoSort(steps); } catch (e) { ordered = steps; }
         var picked = [];
@@ -1073,6 +1111,84 @@ var TaskEngine = (function () {
     });
   }
 
+  /* ---------------- 9. 写操作串行锁（多 Agent 共用） ----------------
+   * FIFO 公平锁：同一时刻至多一个持有者；后来者排队等待，不抢占、不超时
+   * 强夺（强夺会破坏串行保证）。release 幂等：重复释放不误放下一个。
+   * acquire(owner,label[,onWait]) -> Promise<releaseFn>；onWait 在需要排队
+   * 时同步回调一次，供 UI 明示「等待写锁」，不静默假装已执行。 */
+  function createWriteLock() {
+    var holder = null; // {owner,label,since,token}
+    var queue = [];    // [{owner,label,resolve,reject,cancelled}]
+    function grant(entry) {
+      var token = {};
+      holder = { owner: entry.owner, label: entry.label, since: Date.now(), token: token };
+      var released = false;
+      entry.resolve(function release() {
+        if (released) return false;
+        released = true;
+        /* 按 token 认持有者：同 owner 多次 acquire 时旧 release 不误放新持有者 */
+        if (holder && holder.token === token) holder = null;
+        else return true; /* 已不是持有者，不推进队列，防双持有 */
+        var next = queue.shift();
+        if (next) grant(next);
+        return true;
+      });
+    }
+    return {
+      /* acquire(owner,label[,onWait]) -> Promise<releaseFn>，Promise 带
+       * .cancel()：排队等待时可取消（移出队列并 reject LOCK_CANCELLED，
+       * 未执行）；已持有时 cancel 返回 false（不强夺）。FIFO：后来者
+       * 不得越过队列，即使锁恰好空闲但队列非空也排队。 */
+      acquire: function (owner, label, onWait) {
+        var entry = { owner: String(owner || 'anon'), label: String(label || ''),
+          resolve: null, reject: null, cancelled: false };
+        var promise = new Promise(function (resolve, reject) {
+          entry.resolve = resolve; entry.reject = reject;
+          if (!holder && !queue.length) { grant(entry); return; }
+          queue.push(entry);
+          if (typeof onWait === 'function') {
+            try { onWait({ holder: holder ? assign({}, holder) : null, queueLength: queue.length }); } catch (e) {}
+          }
+        });
+        promise.cancel = function () {
+          var idx = queue.indexOf(entry);
+          if (idx < 0 || entry.cancelled) return false;
+          entry.cancelled = true;
+          queue.splice(idx, 1);
+          entry.reject(makeError('LOCK_CANCELLED',
+            '等待写串行锁时已取消，未执行: ' + entry.label));
+          return true;
+        };
+        return promise;
+      },
+      /* 同步尝试：拿到返回 release，拿不到返回 null（不排队） */
+      tryAcquire: function (owner, label) {
+        if (holder || queue.length) return null;
+        var token = {};
+        holder = { owner: String(owner || 'anon'), label: String(label || ''),
+          since: Date.now(), token: token };
+        var released = false;
+        return function release() {
+          if (released) return false;
+          released = true;
+          if (holder && holder.token === token) holder = null;
+          else return true;
+          var next = queue.shift();
+          if (next) grant(next);
+          return true;
+        };
+      },
+      state: function () {
+        return {
+          locked: !!holder,
+          holder: holder ? { owner: holder.owner, label: holder.label, since: holder.since } : null,
+          queueLength: queue.length,
+          queued: queue.map(function (q) { return { owner: q.owner, label: q.label }; })
+        };
+      }
+    };
+  }
+
   /* ---------------- 8. ProjectMemory（.ai/ 七文件，纯函数） ---------------- */
   var MEMORY_FILES = [
     '.ai/project.json', '.ai/architecture.md', '.ai/file_index.json',
@@ -1231,7 +1347,7 @@ var TaskEngine = (function () {
       STEP_STATES: STEP_STATES.slice(), TRANSITIONS: clone(TRANSITIONS)
     },
     createScheduler: createScheduler, restoreScheduler: restoreScheduler, markInterrupted: markInterrupted,
-    canRunParallel: canRunParallel,
+    canRunParallel: canRunParallel, canRunParallelDetail: canRunParallelDetail,
     ErrorRecovery: {
       classifyError: classifyError, isRetryable: isRetryable, create: createRecovery,
       CATEGORIES: ERROR_CATEGORIES.slice(), DEFAULT_MAX_ROUNDS: 5
@@ -1261,6 +1377,7 @@ var TaskEngine = (function () {
       FILES: MEMORY_FILES.slice()
     },
     buildProjectMemory: buildProjectMemory, isMemoryStale: isMemoryStale,
+    createWriteLock: createWriteLock,
     hashString: hashString, STATUS_TIERS: STATUS_TIERS.slice()
   };
   return api;

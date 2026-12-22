@@ -96,6 +96,10 @@ public class Axml {
                 new HashMap<String, Integer>();
         public List<Comp> components = new ArrayList<Comp>();
         public String applicationClass;
+        /** uses-sdk android:minSdkVersion，未声明为 -1。 */
+        public int minSdkVersion = -1;
+        /** uses-sdk android:targetSdkVersion，未声明为 -1。 */
+        public int targetSdkVersion = -1;
         public boolean debuggable;
         /** 未声明时按 Android 语义默认为 true。 */
         public boolean allowBackup = true;
@@ -196,6 +200,11 @@ public class Axml {
                             info.versionName = doc.attrStringValue(c, vni);
                         }
                     }
+                } else if ("uses-sdk".equals(elem)) {
+                    Integer min = doc.attrInt(c, "minSdkVersion");
+                    if (min != null) info.minSdkVersion = min.intValue();
+                    Integer tgt = doc.attrInt(c, "targetSdkVersion");
+                    if (tgt != null) info.targetSdkVersion = tgt.intValue();
                 } else if (isPermissionElem(elem)) {
                     String p = doc.attrString(c, "name", true);
                     if (p != null) {
@@ -588,11 +597,42 @@ public class Axml {
                 resmap.set(idx, resId);
                 resmapDirty = true;
             }
+            // 同名属性可能指向池中其它同名副本（id 仍为 0/旧值）：
+            // 一并改指向挂了 id 的这条，否则那些属性系统侧仍识别不了。
+            retargetAttrNameCopies(idx, name);
             return idx;
         }
 
-        /** 新建 resmap 时，按清单中已有的 android/无命名空间属性名填已知 id。 */
+        /** 把 android/无命名空间同名属性（指向任一同名副本）改指向 idx。 */
+        private void retargetAttrNameCopies(int idx, String name) {
+            for (Chunk c : chunks) {
+                if (c.type != CHUNK_START_ELEMENT || c.bytes.length < 36) continue;
+                int count = u16(c.bytes, 28);
+                for (int i = 0; i < count; i++) {
+                    int off = attrOff(c, i);
+                    if (off + 20 > c.bytes.length) break;
+                    int nameIdx = (int) u32(c.bytes, off + 4);
+                    if (nameIdx == idx || nameIdx < 0
+                            || nameIdx >= strings.size()) continue;
+                    if (!name.equals(strings.get(nameIdx))) continue;
+                    int nsIdx = (int) u32(c.bytes, off);
+                    boolean intended = nsIdx == NO_INDEX
+                            || (nsIdx >= 0 && nsIdx < strings.size()
+                                    && ANDROID_NS.equals(strings.get(nsIdx)));
+                    if (intended) put32(c.bytes, off + 4, idx);
+                }
+            }
+        }
+
+        /**
+         * 新建 resmap 时，按清单中已有的 android/无命名空间属性名填
+         * 已知 id。走 ensureAttrName 而非直接写 resmap[nameIdx]：
+         * 名字串被元素名/属性值等共用时不能把 id 挂到共用条目上，
+         * 须拆出同名新串挂 id 并改指向（与 ensureAttrName 同规则）。
+         */
         private void populateResmapFromExistingAttrs() {
+            java.util.LinkedHashMap<String, Integer> known =
+                    new java.util.LinkedHashMap<String, Integer>();
             for (Chunk c : chunks) {
                 if (c.type != CHUNK_START_ELEMENT || c.bytes.length < 36) continue;
                 int count = u16(c.bytes, 28);
@@ -606,14 +646,12 @@ public class Axml {
                     if (!android) continue;
                     int nameIdx = (int) u32(c.bytes, off + 4);
                     if (nameIdx < 0 || nameIdx >= strings.size()) continue;
-                    int known = knownAttrId(strings.get(nameIdx));
-                    if (known == 0) continue;
-                    while (resmap.size() <= nameIdx) resmap.add(0);
-                    if (resmap.get(nameIdx).intValue() == 0) {
-                        resmap.set(nameIdx, known);
-                    }
+                    int id = knownAttrId(strings.get(nameIdx));
+                    if (id != 0) known.put(strings.get(nameIdx), id);
                 }
             }
+            for (Map.Entry<String, Integer> e : known.entrySet())
+                ensureAttrName(e.getKey(), e.getValue().intValue());
         }
 
         /**
@@ -624,11 +662,13 @@ public class Axml {
         private boolean isSharedString(int idx, String name) {
             for (Chunk c : chunks) {
                 if (c.type == CHUNK_START_ELEMENT && c.bytes.length >= 36) {
+                    if ((int) u32(c.bytes, 16) == idx) return true; // 元素 ns
                     if ((int) u32(c.bytes, 20) == idx) return true; // 元素名
                     int count = u16(c.bytes, 28);
                     for (int i = 0; i < count; i++) {
                         int off = attrOff(c, i);
                         if (off + 20 > c.bytes.length) break;
+                        if ((int) u32(c.bytes, off) == idx) return true; // 属性 ns
                         int nameIdx = (int) u32(c.bytes, off + 4);
                         if (nameIdx == idx) {
                             int nsIdx = (int) u32(c.bytes, off);
@@ -644,6 +684,7 @@ public class Axml {
                         }
                     }
                 } else if (c.type == CHUNK_END_ELEMENT && c.bytes.length >= 24) {
+                    if ((int) u32(c.bytes, 16) == idx) return true; // 元素 ns
                     if ((int) u32(c.bytes, 20) == idx) return true;
                 } else if ((c.type == CHUNK_START_NAMESPACE
                         || c.type == CHUNK_END_NAMESPACE) && c.bytes.length >= 24) {
@@ -986,8 +1027,14 @@ public class Axml {
             }
         }
 
-        /** 已声明该权限时返回声明描述（如 "uses-permission-sdk-23 maxSdkVersion=28"），否则 null。 */
+        /**
+         * 已声明该权限时返回声明描述（如 "uses-permission-sdk-23
+         * maxSdkVersion=28"），否则 null。重复声明时优先普通
+         * uses-permission：只看第一条会在"先 sdk-23 变体、后普通
+         * 声明"时误判未声明而再补一条重复的普通声明。
+         */
         String permissionDeclaration(String perm) {
+            String variant = null;
             for (Chunk c : chunks) {
                 if (c.type == CHUNK_START_ELEMENT && isPermissionElem(elemName(c))
                         && perm.equals(attrStringOf(c, "name"))) {
@@ -997,10 +1044,12 @@ public class Axml {
                         int off = attrOff(c, ai);
                         sb.append(" maxSdkVersion=").append((int) u32(c.bytes, off + 16));
                     }
-                    return sb.toString();
+                    if ("uses-permission".equals(elemName(c)))
+                        return sb.toString();
+                    if (variant == null) variant = sb.toString();
                 }
             }
-            return null;
+            return variant;
         }
 
         /**
@@ -1171,7 +1220,22 @@ public class Axml {
             byte[] header = new byte[doc.headerSize];
             System.arraycopy(doc.data, 0, header, 0, doc.headerSize);
             out.write(header, 0, header.length);
-            for (Chunk c : chunks) out.write(c.bytes, 0, c.bytes.length);
+            // chunk 须 4 字节对齐：大小非 4 倍数的 chunk 补零并修正
+            // 其 size 字段（aapt 产物即如此），否则后续 chunk 错位、
+            // 系统按对齐偏移解析会读错。尾部填充块（type=-1）原样。
+            for (Chunk c : chunks) {
+                byte[] bytes = c.bytes;
+                if (c.type >= 0 && bytes.length >= 8
+                        && (bytes.length & 3) != 0) {
+                    int padded = (bytes.length + 3) & ~3;
+                    byte[] nb = new byte[padded];
+                    System.arraycopy(bytes, 0, nb, 0, bytes.length);
+                    put32(nb, 4, padded);
+                    bytes = nb;
+                    c.bytes = nb;
+                }
+                out.write(bytes, 0, bytes.length);
+            }
             byte[] result = out.toByteArray();
             put32(result, 4, result.length);
             if (doc.trailing.length > 0) {
@@ -1413,18 +1477,39 @@ public class Axml {
                         throw new IllegalArgumentException(
                                 "start element chunk too short");
                     int count = u16(c.bytes, 28);
+                    int attrStart0 = u16(c.bytes, 24);
+                    int attrSize0 = u16(c.bytes, 26);
+                    if (attrStart0 < 20 || (count > 0 && (attrSize0 < 20
+                            || 16L + attrStart0 + (long) count * attrSize0
+                                    > c.bytes.length)))
+                        throw new IllegalArgumentException(
+                                "attribute area out of bounds in element "
+                                        + doc.elemName(c));
                     java.util.Set<String> seen =
                             new java.util.HashSet<String>();
                     for (int i = 0; i < count; i++) {
                         int aoff = attrOff(c, i);
-                        if (aoff + 20 > c.bytes.length) break;
-                        String key = (int) u32(c.bytes, aoff) + "/"
-                                + (int) u32(c.bytes, aoff + 4);
+                        if (aoff < 0 || aoff + 20 > c.bytes.length)
+                            throw new IllegalArgumentException(
+                                    "attribute area out of bounds in element "
+                                    + doc.elemName(c));
+                        // 按解析后的 ns URI + 属性名判重：同名不同池
+                        // 副本（nameIdx 不同）也是重复属性；已知
+                        // android 属性的无命名空间与 android 命名空间
+                        // 写法视为同一属性，只改一处会留旧值假成功。
+                        String attrName = doc.poolStr(
+                                (int) u32(c.bytes, aoff + 4));
+                        int nsIdx = (int) u32(c.bytes, aoff);
+                        String ns = nsIdx == NO_INDEX ? ""
+                                : doc.poolStr(nsIdx);
+                        if (attrName != null && knownAttrId(attrName) != 0
+                                && ("".equals(ns) || ANDROID_NS.equals(ns)))
+                            ns = ANDROID_NS;
+                        String key = ns + "/" + attrName;
                         if (!seen.add(key))
                             throw new IllegalArgumentException(
                                     "duplicate attribute in element "
-                                    + doc.elemName(c) + ": "
-                                    + doc.poolStr((int) u32(c.bytes, aoff + 4)));
+                                    + doc.elemName(c) + ": " + attrName);
                     }
                 } else if (c.type == CHUNK_END_ELEMENT) {
                     depth--;
@@ -1608,6 +1693,9 @@ public class Axml {
             int[] offsets = new int[count];
             long posLong = 0;
             for (int i = 0; i < count; i++) {
+                if ((i & 0x3ff) == 0
+                        && Thread.currentThread().isInterrupted())
+                    throw new IllegalArgumentException("已取消（中断）");
                 encoded[i] = encode(newStrings.get(i), useUtf8);
                 if (posLong > Integer.MAX_VALUE - encoded[i].length) {
                     throw new IllegalArgumentException("string pool too large");

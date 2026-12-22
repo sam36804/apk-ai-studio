@@ -1705,6 +1705,32 @@ test('v311', '底栏五等分与输入按钮不撑圆', async () => {
   assert(/nav\{[^}]*background:var\(--panel\)/.test(css),'底栏非不透明');
 });
 
+test('v4211', 'UI蓝紫A+B：唯一变量/分段控件/搜索吸顶/设置分组，接线ID不变', async () => {
+  const fs=require('fs');
+  const css=fs.readFileSync('app/web/style.css','utf8');
+  const tpl=fs.readFileSync('app/web/index.tpl.html','utf8');
+  const chat=fs.readFileSync('app/web/chat.js','utf8');
+  assert((css.match(/^:root\{/gm)||[]).length===1,'变量集不唯一: '+(css.match(/^:root\{/gm)||[]).length);
+  assert(/--accent:#6d5df6/.test(css)&&/--sp-4:16px/.test(css)&&/--r-lg:20px/.test(css)&&/--fs-body:14\.5px/.test(css),'蓝紫/间距/圆角/字号变量缺');
+  assert(!/#e85d00|rgba\(255,105,0/.test(css),'旧橙色硬编码残留');
+  assert(/\.chat-ai\{background:transparent/.test(css),'AI气泡未去底');
+  assert(/\.grid\{grid-template-columns:repeat\(4,minmax\(0,1fr\)\)/.test(css),'工具箱非4列');
+  assert(/grid-template-columns:repeat\(5,minmax\(0,1fr\)\)/.test(css),'底栏五等分被破坏');
+  assert(/class="segmented"/.test(tpl)&&/id="wmPack" onclick="setWorkMode\('pack'\)"/.test(tpl)&&/id="wmInject" onclick="setWorkMode\('inject'\)"/.test(tpl),'模式分段控件或接线缺');
+  assert((tpl.match(/class="sticky-search"/g)||[]).length===3,'搜索吸顶非3处');
+  assert(/id="appSearch"/.test(tpl)&&/id="pickerSearch"/.test(tpl)&&/id="lpSearch"/.test(tpl),'搜索ID丢失');
+  assert((tpl.match(/settings-group/g)||[]).length>=6,'设置分组缺');
+  assert(/PALETTE=\[\['#6d5df6','#4f46c8'\]/.test(chat),'默认主题色非蓝紫');
+});
+
+test('v4212', 'UI深色分段选中对比/吸顶搜索底色与卡片一致', async () => {
+  const fs=require('fs');
+  const css=fs.readFileSync('app/web/style.css','utf8');
+  assert(/body\.dark \.segmented #wmPack\.on,body\.dark \.segmented #wmInject\.on\{background:#34363f/.test(css),'深色分段选中与轨道同色');
+  assert(/\.sticky-search\{position:sticky;top:58px;z-index:10;background:var\(--panel\)/.test(css),'吸顶搜索底色与卡片不一致');
+  assert(/#picker \.sticky-search\{top:-16px;background:var\(--bg\)\}/.test(css),'选择器吸顶底色丢失');
+});
+
 
 /* ---------- v3.1.2 个人版更新拦截 ---------- */
 function updateEnv(personal, tag) {
@@ -1800,7 +1826,7 @@ test('v350', '任务计划：依赖校验/假完成拒绝/进度只计done', asy
     { id: 'a', title: '分析', readOnly: true },
     { id: 'b', title: '修改', dependsOn: ['a'] }])), '计划保存失败');
   assert(/依赖未完成/.test(sb.updateTaskStep('b', 'done')), '依赖未完成竟可标done');
-  sb.updateTaskStep('a', 'done');
+  sb.updateTaskStep('a', 'done', '分析完成证据');
   assert(/进度 1\/2/.test(sb.updateTaskStep('b', 'failed', '', 'boom')), '进度口径错');
   assert(/依赖不存在/.test(sb.saveTaskPlan('x', [{ id: 'a', dependsOn: ['zz'] }])), '坏依赖未拒绝');
 });

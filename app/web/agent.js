@@ -3,29 +3,36 @@ function updatePendingInjects(run){
   if(pt&&pt.kind==='agent'&&pt.text===run.text){
     pt.injects=(run.pendingInject||[]).slice();persistPendingTask(pt)}
 }
-function sendAgent(text,s){
+function sendAgent(text,s,resumeToken){
   var queueReason=agentRun?'Agent 已在跑/停止确认中':
     stopGateBlocked?'未确认停止：进程树可能仍在运行':
     unpackInFlight>0?'解包中':
     manualBusy>0?'手工修改进行中':
     termBusyNow()?'终端命令运行中':
     (typeof editSaving!=='undefined'&&editSaving)?'编辑器保存中':'';
-  if(queueReason){chatQueue.push(text);renderQueue();
-    toast(queueReason+'，已排队，完成后自动开始（快照不抢跑）');return}
+  if(queueReason){
+    if(!enqueueChat(text))return;
+    toast(queueReason+'，已排队（FIFO），完成后自动开始（快照不抢跑）');return}
   chatSink.html='<div class="chat-me">'+esc(text)+'</div>';
   var ctx=(report&&reportForWs===wsPath)?(reportRestored?'当前 APK 报告（恢复的旧报告，可能已过期）：':'当前 APK 报告：')+trunc(JSON.stringify(report),6000):'';
   var skill=SKILLS[$('skillSel').value]||'';
   var memoryText=projectMemory();
   var modeCfg=(typeof agentModeCfg==='function')?agentModeCfg():{mode:'auto',repairRounds:5,toolTimeoutSec:300};
-  var modeRule=modeCfg.mode==='collab'
-    ?'【协作模式】自主分析与方案；大规模重构、改变用户明确指定行为或高影响操作先说明再执行。'
+  var modeRule=(modeCfg.mode==='collab'
+    ?'【协作模式】自主分析与方案；写操作执行前系统会弹确认（diff/参数预览），被拒不要绕过。'
     :modeCfg.mode==='expert'
-    ?'【专家模式】按用户配置执行：自动修复上限 '+modeCfg.repairRounds+' 轮，单工具超时 '+modeCfg.toolTimeoutSec+' 秒。'
-    :'【自动模式】自主规划、分析、修改、编译、测试、修复；目标不明确、不可逆或超出范围时暂停询问。自动修复上限 '+modeCfg.repairRounds+' 轮，达上限停下保留现场给失败报告，不无限循环。';
-  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[状态: verified/unverified/partial/failed]是档位：只有 verified 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
-  var taskWorkMode=workMode();
+    ?'【专家模式】单步串行、写前确认；按用户配置执行。'
+    :'【自动模式】自主规划、分析、修改、编译、测试、修复；目标不明确、不可逆或超出范围时暂停询问。')+
+    '自动修复重试上限 '+modeCfg.repairRounds+' 轮（HTTP 429/5xx，0=不重试），达上限停下保留现场给失败报告，不无限循环。'+
+    '同批连续只读工具真并行（上限 '+modeCfg.maxParallel+'），写工具 FIFO 串行锁逐个执行；'+
+    '单工具超时 '+modeCfg.toolTimeoutSec+' 秒用于 run_command/终端，长工具按规格上限。';
+  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能，split 不合并 arsc/dex，须向用户明示限制。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[工具信封]含 status 档位（verified/unverified/partial/failed）与 success：只有 verified/success=true 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
+  var resumeState=(resumeToken&&typeof pendingResume!=='undefined'&&
+    pendingResume&&pendingResume.id===resumeToken&&pendingResume.text===text&&
+    (!pendingResume.wsPath||pendingResume.wsPath===wsPath))?pendingResume:null;
+  var taskWorkMode=resumeState&&resumeState.workMode?resumeState.workMode:workMode();
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt();
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
@@ -34,10 +41,17 @@ function sendAgent(text,s){
     currentCallId:'',mcpHttpId:'',step:0,phase:'snapshot',paused:false,discard:false,
     finished:false,toolLog:[],finish:null,snapId:'',snapWs:'',snapOwner:'r'+(++seq)+'_'+Date.now(),
     unconfirmedStop:false,pendingBridge:{},statusEl:null,stopTimer:null,
-    text:text,pendingInject:[],resume:null,workMode:taskWorkMode};
+    text:text,pendingInject:[],resume:null,workMode:taskWorkMode,modeCfg:modeCfg,
+    multi:(typeof multiAgentOn==='function'&&multiAgentOn())?
+      {planner:{status:'pending'},reviewer:{status:'pending'},startedAt:Date.now()}:null};
+  if(resumeState){
+    run.pendingInject=(resumeState.injects||[]).slice(); /* 中断恢复带回插入要求 */
+    pendingResume=null; /* 一次性令牌用完即清，同文本新任务不串话 */
+  }
   agentRun=run;
   persistPendingTask({kind:'agent',text:text,wsPath:wsPath,pkg:knownPkg(),
-    startedAt:Date.now(),agent:true,snapId:'',injects:[],workMode:taskWorkMode});
+    startedAt:Date.now(),agent:true,snapId:'',
+    injects:run.pendingInject.slice(),workMode:taskWorkMode});
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
   statusEl.textContent='🤖 Agent 执行中…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+'，快照中，可点停止）';
@@ -45,23 +59,59 @@ function sendAgent(text,s){
   run.statusEl=statusEl;
   function finishAgent(finalText){
     if(run.finished)return;
+    /* 迭代9 Reviewer：主 Agent 正常答完后独立模型审查一次再收尾。
+     * 停止/中止/内部错误（括号开头）不审查；审查失败明示未审查，
+     * 不宣称已审查。审查期间 httpPending=true，停止按钮可取消审查。 */
+    if(run.multi&&!run._reviewDone&&!run.stopped&&!run.aborted&&
+       !run.unconfirmedStop&&agentRun===run&&
+       finalText&&String(finalText).charAt(0)!=='('){
+      run._reviewDone=true;run.phase='reviewer';
+      /* 主答先落盘为 agent partial：审查中被杀也能恢复主答，
+       * Reviewer 半截不得覆盖它冒充/顶掉主回答 */
+      setPartial(run,{kind:'agent',text:text,answer:String(finalText),at:Date.now()});
+      persistPartialThrottled(true);
+      statusEl.textContent='🧑‍🤝‍🧑 Reviewer 独立审查中…（可点停止，停止则明示未审查）';
+      runReviewer(run,text,finalText).then(function(review){
+        run.reviewVerdict=review.ok?(review.verdict||'unparsed'):'failed';
+        run.multi.reviewer={status:!review.ok?'failed'
+          :(review.verdict==='issues'?'issues'
+            :(review.verdict==='pass'?'done':'done-unparsed')),
+          model:review.model||'',verdict:review.verdict||'',
+          error:review.error||'',at:Date.now()};
+        if(typeof saveMultiAgentState==='function')saveMultiAgentState(run.multi);
+        var el=document.createElement('div');el.className='chat-ai md';
+        el.innerHTML=review.ok
+          ?mdLite('🧑‍🤝‍🧑 **Reviewer 审查**（'+review.model+'，结论 '+
+             (review.verdict||'未解析')+'）\n'+review.text)
+          :esc('🧑‍🤝‍🧑 Reviewer 未完成审查：'+review.error+'（不宣称已审查）');
+        $('chatLog').appendChild(el);
+        finishAgent(String(finalText)+(review.ok
+          ?'\n【Reviewer 审查（'+review.model+'，结论 '+(review.verdict||'未解析')+'）】\n'+review.text
+          :'\n【Reviewer 未完成审查】'+review.error+'（不宣称已审查）'));
+      });
+      return;
+    }
     run.finished=true;run.phase='done';
+    clearPartialForRun(run); /* 含 Planner/Reviewer 角色半截 owner */
     if(run.stopTimer)clearInterval(run.stopTimer);
     if(agentRun!==run)return; // 旧 run 迟到收尾：不碰全局、不 pump、不清新 run 的 active
     statusEl.textContent=run.unconfirmedStop
       ?'⏹ 未确认停止：进程树可能仍在运行，已完成步骤与已改文件保留；确认终止前不会开始下一任务'
       :(run.aborted?'⛔ Agent 已中止（快照创建失败，未执行任何修改，无快照不可回滚）'
-      :(run.stopped?'⏹ Agent 已停止（已完成步骤与已改文件保留）':(run.truncated?'⚠️ Agent 回复被截断':'✅ Agent 完成')));
+      :(run.stopped?'⏹ Agent 已停止（已完成步骤与已改文件保留）'
+      :(run.reviewVerdict==='issues'?'⚠️ Agent 已答完，但 Reviewer 发现问题（见审查结论，不算已通过）'
+      :(run.reviewVerdict==='unparsed'?'⚠️ Agent 已答完，Reviewer 结论未解析（不宣称审查通过）'
+      :(run.reviewVerdict==='failed'?'⚠️ Agent 已答完，Reviewer 未完成审查（不宣称已审查）'
+      :(run.truncated?'⚠️ Agent 回复被截断':'✅ Agent 完成'))))));
     var discard=run.discard,toolLog=run.toolLog.slice(),mySnap=run.snapId;
     var pt=pendingTask();
     if(pt&&pt.kind==='agent'&&pt.text===text)persistPendingTask(null);
-    if(!discard&&(run.stopped||run.aborted||run.unconfirmedStop)&&
-       run.pendingInject&&run.pendingInject.length){
+    if(!discard&&run.pendingInject&&run.pendingInject.length){
+      // 未被带入的插入要求（停止/审查阶段插入等）一律转队首，不丢失
       // 插入要求还没带入就停止：转到队首，不丢失
       var injects=run.pendingInject.splice(0).map(function(x){
         return '【中途插入要求，请结合原任务继续】'+x});
-      chatQueue.splice.apply(chatQueue,[insertHeadCount,0].concat(injects));
-      insertHeadCount+=injects.length;renderQueue();
+      enqueueChatMany(injects,true); /* 上限明示，未入队不静默丢 */
     }
     agentRun=null;setChatBusy(false);
     if(mySnap&&B){try{
@@ -125,7 +175,7 @@ function sendAgent(text,s){
       var warnEl=document.createElement('div');warnEl.className='queue-item';
       warnEl.textContent='⚠️ 未选择工作区：本任务无快照，修改不可回滚';
       $('chatLog').appendChild(warnEl);
-      loop();return;
+      startLoop();return;
     }
     if(!snapOk){snapAbort(snapParsed.message||'快照创建返回空');return}
     run.snapId=snapId;lastSnapId=snapId;lastSnapWs=snapWs;
@@ -133,14 +183,68 @@ function sendAgent(text,s){
     if(pt2&&pt2.kind==='agent'&&pt2.text===text){pt2.snapId=snapId;pt2.wsPath=snapWs;
       persistPendingTask(pt2)}
     msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。';
-    loop();
+    startLoop();
   }).catch(function(e){
     // 快照链抛错同 begin 失败：中止任务，不挂死也不照常改
     if(agentRun!==run||run.finished)return;
     if(run.stopped){finishAgent('(被用户停止)');return}
-    if(!snapWs){loop();return}
+    if(!snapWs){startLoop();return}
     snapAbort(String((e&&e.message)||e));
   });
+  /* 迭代9 Planner：快照后、主循环前独立模型规划。规划失败明示并由
+   * 主 Agent 按原任务继续（不宣称有计划）；解析出步骤则写入共享
+   * task 状态（task_plan_v35 + todo），主 Agent 按计划执行并更新。 */
+  function startLoop(){
+    if(!run.multi){loop();return}
+    if(agentRun!==run||run.finished)return;
+    if(run.stopped){finishAgent('(被用户停止)');return}
+    run.phase='planner';
+    statusEl.textContent='🧑‍🤝‍🧑 Planner 独立规划中…（可点停止）';
+    runPlanner(run,text,ctx,memoryText).then(function(plan){
+      if(agentRun!==run||run.finished)return;
+      if(run.stopped){finishAgent('(被用户停止，Planner 阶段已结束，未执行修改)');return}
+      var planSaved=false,planSaveMsg='';
+      if(plan.ok&&plan.steps.length&&!plan.planError&&typeof saveTaskPlan==='function'){
+        planSaveMsg=saveTaskPlan(text,plan.steps);
+        planSaved=String(planSaveMsg).indexOf('ERROR')!==0;
+        if(planSaved&&typeof setProjectPlan==='function'&&
+           !setProjectPlan(plan.steps.map(function(x){return x.title})))
+          planSaveMsg+='（todo 清单保存失败，结构化计划已保存）';
+      }
+      run.multi.planner={status:!plan.ok?'failed'
+          :(plan.planError?'done-invalid'
+            :(plan.steps.length?(planSaved?'done':'done-unsaved'):'done-unparsed')),
+        model:plan.model||'',error:plan.error||plan.planError||'',
+        steps:plan.steps.length,saved:planSaved,at:Date.now()};
+      if(plan.ok){
+        var el=document.createElement('div');el.className='chat-ai md';
+        el.innerHTML=mdLite('🧑‍🤝‍🧑 **Planner 计划**（'+plan.model+'）\n'+plan.text);
+        $('chatLog').appendChild(el);
+        if(plan.planError||(plan.steps.length&&!planSaved)){
+          var note=document.createElement('div');note.className='queue-item queue-head';
+          note.textContent='⚠️ Planner 计划未写入共享任务计划：'+
+            (plan.planError||planSaveMsg)+'（计划文本已保留并交给主 Agent，不宣称已写入）';
+          $('chatLog').appendChild(note);
+        }else if(!plan.steps.length){
+          var note2=document.createElement('div');note2.className='queue-item';
+          note2.textContent='⚠️ Planner 未给出可解析的结构化步骤（计划文本已保留并交给主 Agent），共享任务计划未更新';
+          $('chatLog').appendChild(note2);
+        }
+        msgs.push({role:'user',content:'【Planner 独立规划（'+plan.model+
+          '）】\n'+plan.text+'\n请按此计划执行；偏离计划时说明原因。'+
+          (planSaved?'共享计划已写入 task_plan，逐步用 task_step 更新状态（标 done 须带 output 证据）。'
+            :'共享计划未写入（'+(plan.planError||planSaveMsg||'无结构化步骤')+
+              '），不要宣称已写入；需要时自己用 task_plan 建合法计划。')});
+      }else{
+        var failEl=document.createElement('div');failEl.className='queue-item';
+        failEl.textContent='⚠️ Planner 规划失败：'+plan.error+
+          '。主 Agent 按原任务继续执行（无 Planner 计划，不宣称已规划）';
+        $('chatLog').appendChild(failEl);
+      }
+      if(typeof saveMultiAgentState==='function')saveMultiAgentState(run.multi);
+      loop();
+    });
+  }
   function loop(){
     // loop 同步段任何抛错都收尾（finish），不留 agentRun 占死队列
     try{loopInner()}catch(e){
@@ -187,8 +291,13 @@ function sendAgent(text,s){
       {onId:function(id){run.httpId=id},
        registerCancel:function(fn){run.httpCancelFn=fn},
        onDelta:function(acc){statusEl.textContent='🤖 Agent 第 '+run.step+' 步：流式接收 思考 '+acc.reasoning.length+' 字 · 回答 '+acc.content.length+' 字'+(acc.toolCalls.length?' · 工具调用拼装中':'');
+         if(acc.content&&!run.discard){
+           setPartial(run,{kind:'agent',text:text,answer:acc.content,at:Date.now()});
+           persistPartialThrottled(false);}
          if(acc.content){if(!streamEl){streamEl=document.createElement('div');streamEl.className='chat-ai md';$('chatLog').appendChild(streamEl)}
-           streamEl.innerHTML=mdLite(acc.content)}}})
+           /* 超长流式纯文本渲染，防每 chunk 全量 mdLite O(n^2) */
+           if(acc.content.length>20000)streamEl.textContent=acc.content;
+           else streamEl.innerHTML=mdLite(acc.content)}}})
     .then(function(r){
       if((r.streamUnsupported||(!r.ok&&!r.gotChunk&&!r.cancelled&&[400,404,422].indexOf(r.status)>=0))&&!run.stopped){
         statusEl.textContent='🤖 接口不支持流式，改非流式重试…';
@@ -204,11 +313,28 @@ function sendAgent(text,s){
       run.httpPending=false;run.httpCancelFn=null;
       if(agentRun!==run||run.finished)return;
       run.phase='tool';
-      if(run.stopped||r.cancelled){finishAgent('(被用户停止，模型请求已确认终止)');return}
-      if(!r.ok&&(r.status===429||r.status>=500||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<3){
+      if(run.stopped||r.cancelled){
+        var partialText=(r.acc&&r.acc.content)?r.acc.content:'';
+        if(partialText&&!run.discard){
+          var keepEl=document.createElement('div');keepEl.className='chat-ai md';
+          keepEl.innerHTML=mdLite(partialText+'\n\n⏹（已停止，以上为停止前已收到的半截回答，未答完）');
+          $('chatLog').appendChild(keepEl);
+        }
+        var stopNote=r.unconfirmed
+          ?'被用户停止，模型请求未确认终止（Java 未在宽限内确认，迟到结果已丢弃）'
+          :'被用户停止，模型请求已确认终止';
+        if(r.unconfirmed)run.unconfirmedStop=true;
+        finishAgent(partialText
+          ?'('+stopNote+'；以下为停止前已收到的半截回答，未答完)\n'+partialText
+          :'('+stopNote+')');return}
+      var retryLimit=run.modeCfg?run.modeCfg.repairRounds:3;
+      if(!r.ok&&(r.status===429||r.status>=500||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<retryLimit){
         run.retries=(run.retries||0)+1;run.step--;
-        statusEl.textContent='🤖 HTTP '+r.status+'，第 '+run.retries+' 次重试…';
-        setTimeout(loop,2000*Math.pow(2,run.retries-1));return;
+        statusEl.textContent='🤖 HTTP '+r.status+'，第 '+run.retries+'/'+retryLimit+
+          ' 次自动修复重试…（可点停止，等待期停止立即收尾）';
+        run.retryTimer=setTimeout(function(){run.retryTimer=null;
+          if(run.stopped){if(agentRun===run&&!run.finished)finishAgent('(被用户停止)');return}
+          loop()},Math.min(15000,2000*Math.pow(2,run.retries-1)));return;
       }
       run.retries=0;
       if(!r.ok){
@@ -288,43 +414,70 @@ function sendAgent(text,s){
       });
       msgs.push({role:'assistant',content:contentText,
         tool_calls:norm.map(function(n){return n.call})});
+      /* 同批工具执行：连续只读真并行（上限 modeCfg.maxParallel，
+       * Scheduler.canRunParallelDetail 判定），写工具/畸形调用串行屏障；
+       * 结果按原顺序回 msgs，配对不乱。 */
+      function executeOne(n){
+        if(agentRun!==run||run.finished||run.stopped)
+          return Promise.resolve(null);
+        if(n.error){
+          var badCard=document.createElement('div');badCard.className='queue-item';
+          badCard.textContent='⚠️ 畸形 tool_call 已跳过未执行：'+n.error;
+          $('chatLog').appendChild(badCard);
+          if(run.toolLog.length<100)
+            run.toolLog.push('- 畸形 tool_call 已跳过：'+n.error);
+          return Promise.resolve({n:n,content:'ERROR: 畸形 tool_call 已跳过、未执行：'+n.error+
+            '。请重新以合法 tool_calls 调用（function.name 必填，arguments 须为合法 JSON 对象字符串），或直接文字回答。'});
+        }
+        var card=document.createElement('div');card.className='queue-item';
+        var t0=Date.now();
+        card.textContent='🔧 '+n.name+' '+JSON.stringify(n.args).slice(0,120)+' · 执行中 0s';
+        $('chatLog').appendChild(card);
+        var timer=setInterval(function(){
+          card.textContent='🔧 '+n.name+' · 执行中 '+Math.round((Date.now()-t0)/1000)+'s（可点停止）';
+        },500);
+        run.toolPending++;
+        return Promise.resolve().then(function(){return runToolAsync(n.name,n.args,run)})
+        .then(function(result){
+          run.toolPending--;clearInterval(timer);
+          card.textContent='🔧 '+n.name+' · '+Math.round((Date.now()-t0)/1000)+'s · '+String(result).slice(0,160);
+          if(run.toolLog.length<100)run.toolLog.push('- '+n.name+'：'+
+            String(result).replace(/\s+/g,' ').slice(0,160));
+          return {n:n,content:toolResultForModel(n.name,result)};
+        },function(e){
+          run.toolPending--;clearInterval(timer);
+          var errText='ERROR: 工具执行失败：'+((e&&e.message)||e);
+          card.textContent='🔧 '+n.name+' · '+errText.slice(0,160);
+          if(run.toolLog.length<100)run.toolLog.push('- '+n.name+'：'+errText.slice(0,160));
+          return {n:n,content:toolResultForModel(n.name,errText)};
+        });
+      }
+      function isParallelRead(n){
+        if(n.error||toolIsWrite(n.name))return false;
+        if(typeof TaskEngine!=='undefined'&&TaskEngine.canRunParallelDetail){
+          var d=TaskEngine.canRunParallelDetail(
+            {id:'a',tool:n.name,readOnly:true},{id:'b',tool:n.name,readOnly:true});
+          return d.ok;}
+        return true;
+      }
+      var groups=[],gi=0;
+      while(gi<norm.length){
+        if(isParallelRead(norm[gi])){
+          var grp=[];
+          while(gi<norm.length&&isParallelRead(norm[gi])&&
+                grp.length<((run.modeCfg&&run.modeCfg.maxParallel)||1))
+            grp.push(norm[gi++]);
+          groups.push(grp);
+        }else groups.push([norm[gi++]]);
+      }
       var chain=Promise.resolve();
-      norm.forEach(function(n){
+      groups.forEach(function(grp){
         chain=chain.then(function(){
           if(agentRun!==run||run.finished||run.stopped)return;
-          if(n.error){
-            var badCard=document.createElement('div');badCard.className='queue-item';
-            badCard.textContent='⚠️ 畸形 tool_call 已跳过未执行：'+n.error;
-            $('chatLog').appendChild(badCard);
-            if(run.toolLog.length<100)
-              run.toolLog.push('- 畸形 tool_call 已跳过：'+n.error);
-            msgs.push({role:'tool',tool_call_id:n.id,
-              content:'ERROR: 畸形 tool_call 已跳过、未执行：'+n.error+
-                '。请重新以合法 tool_calls 调用（function.name 必填，arguments 须为合法 JSON 对象字符串），或直接文字回答。'});
-            return;
-          }
-          var card=document.createElement('div');card.className='queue-item';
-          var t0=Date.now();
-          card.textContent='🔧 '+n.name+' '+JSON.stringify(n.args).slice(0,120)+' · 执行中 0s';
-          $('chatLog').appendChild(card);
-          var timer=setInterval(function(){
-            card.textContent='🔧 '+n.name+' · 执行中 '+Math.round((Date.now()-t0)/1000)+'s（可点停止）';
-          },500);
-          run.toolPending++;
-          return Promise.resolve().then(function(){return runToolAsync(n.name,n.args,run)})
-          .then(function(result){
-            run.toolPending--;clearInterval(timer);
-            card.textContent='🔧 '+n.name+' · '+Math.round((Date.now()-t0)/1000)+'s · '+String(result).slice(0,160);
-            if(run.toolLog.length<100)run.toolLog.push('- '+n.name+'：'+
-              String(result).replace(/\s+/g,' ').slice(0,160));
-            msgs.push({role:'tool',tool_call_id:n.id,content:String(result).slice(0,6000)});
-          },function(e){
-            // 工具层拒绝：ERROR 回模型继续，不挂死 chain
-            run.toolPending--;clearInterval(timer);
-            var errText='ERROR: 工具执行失败：'+((e&&e.message)||e);
-            card.textContent='🔧 '+n.name+' · '+errText.slice(0,160);
-            if(run.toolLog.length<100)run.toolLog.push('- '+n.name+'：'+errText.slice(0,160));
-            msgs.push({role:'tool',tool_call_id:n.id,content:errText.slice(0,6000)});
+          return Promise.all(grp.map(executeOne)).then(function(results){
+            results.forEach(function(res){
+              if(res)msgs.push({role:'tool',tool_call_id:res.n.id,content:res.content});
+            });
           });
         });
       });
@@ -341,3 +494,200 @@ function sendAgent(text,s){
   }
 }
 
+
+/* ---- 迭代9 角色模型调用：Planner/Reviewer 独立上下文、独立请求 ----
+ * 复用现有 httpStreamTracked（流式）+ httpPostTracked（不支持流式时
+ * 回退），不带 tools（角色只规划/审查，写操作只走主 Agent 的串行锁）。
+ * 取消注册到 run.httpCancelFn、httpPending 占位，stopAgent 可真取消
+ * 并等确认；失败/空响应明示 error，绝不合成成功文本。 */
+function callRoleModel(role,sysPrompt,userPrompt,run){
+  var rc=(typeof roleModelConfig==='function')?roleModelConfig(role):{cfg:aiConfig(),label:'当前模型'};
+  if(rc.error)return Promise.resolve({ok:false,error:rc.error,model:'',label:''});
+  var cfg=rc.cfg;
+  if(!aiConfigOk(cfg))
+    return Promise.resolve({ok:false,model:cfg.model||'',label:rc.label,
+      error:'角色 '+role+' 的模型配置不完整（先补 AI 设置），未调用'});
+  if(!B||(!B.httpPostStream&&!B.httpPost))
+    return Promise.resolve({ok:false,model:cfg.model,label:rc.label,error:'无网络桥，未调用'});
+  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+sysPrompt},
+            {role:'user',content:userPrompt}];
+  var payload={model:cfg.model,temperature:0,messages:msgs,stream:true};
+  run.httpPending=true;
+  function done(res){run.httpPending=false;run.httpCancelFn=null;return res}
+  function parseBody(body){
+    var d=null;try{d=JSON.parse(body)}catch(e){}
+    if(!d)return {ok:false,error:'角色 '+role+' 响应不是 JSON（不报成功）：'+String(body).slice(0,300)};
+    var c=aiChoiceOf(d);
+    if(c.error)return {ok:false,error:'角色 '+role+' 请求失败：'+c.error.slice(0,300)};
+    var t=aiTextOf(c.msg&&c.msg.content);
+    if(!t.trim())return {ok:false,error:'角色 '+role+' 空响应（无正文，不报成功）'};
+    return {ok:true,text:t};
+  }
+  var streamP=B.httpPostStream
+    ?httpStreamTracked(aiChatUrl(cfg.baseUrl),
+       {'Content-Type':'application/json','Authorization':'Bearer '+cfg.key},
+       JSON.stringify(payload),
+       {onId:function(id){run.httpId=id},
+        registerCancel:function(fn){run.httpCancelFn=fn},
+        onDelta:function(acc){
+          /* 主答 partial 在位时角色半截不覆盖（Reviewer 覆盖主答残留） */
+          if(acc.content&&!run.discard&&
+             !(typeof currentPartial!=='undefined'&&currentPartial&&
+               partialOwner===run&&currentPartial.kind==='agent')){
+            /* owner/kind 隔离：角色半截不覆盖主 Agent partial，
+             * 恢复时不并入主历史冒充主回答 */
+            if(!run._rolePartialOwner||run._rolePartialOwner.role!==role)
+              run._rolePartialOwner={run:run,role:role};
+            setPartial(run._rolePartialOwner,
+              {kind:role,text:run.text,answer:acc.content,at:Date.now()});
+            persistPartialThrottled(false);}}})
+    :Promise.resolve({ok:false,streamUnsupported:true,body:'无流式桥'});
+  return streamP.then(function(r){
+    if((r.streamUnsupported||(!r.ok&&!r.gotChunk&&!r.cancelled&&
+        [400,404,422].indexOf(r.status)>=0))&&!run.stopped){
+      var p2=JSON.parse(JSON.stringify(payload));delete p2.stream;
+      return httpPostTracked(aiChatUrl(cfg.baseUrl),
+        {'Content-Type':'application/json','Authorization':'Bearer '+cfg.key},
+        JSON.stringify(p2),
+        {onId:function(id){run.httpId=id},
+         registerCancel:function(fn){run.httpCancelFn=fn}})
+        .then(function(r2){
+          if(run.stopped||r2.cancelled){
+            if(r2.unconfirmed)run.unconfirmedStop=true;
+            return done({ok:false,cancelled:true,model:cfg.model,label:rc.label,
+              unconfirmed:!!r2.unconfirmed,
+              error:'角色 '+role+' 调用被停止，未完成'
+                +(r2.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'')});}
+          if(!r2.ok)return done({ok:false,model:cfg.model,label:rc.label,
+            error:'角色 '+role+' 请求失败（HTTP '+r2.status+'）：'+String(r2.body).slice(0,300)});
+          var parsed=parseBody(r2.body);
+          parsed.model=cfg.model;parsed.label=rc.label;
+          return done(parsed);
+        });
+    }
+    if(run.stopped||r.cancelled){
+      if(r.unconfirmed)run.unconfirmedStop=true;
+      var partial=(r.acc&&r.acc.content)?r.acc.content:'';
+      return done({ok:false,cancelled:true,model:cfg.model,label:rc.label,
+        unconfirmed:!!r.unconfirmed,
+        text:partial,
+        error:'角色 '+role+' 调用被停止，未完成'
+          +(r.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'')
+          +(partial?'（已收半截 '+partial.length+' 字，未当作完整结果）':'')});
+    }
+    if(!r.ok)return done({ok:false,model:cfg.model,label:rc.label,
+      error:'角色 '+role+' 请求失败（HTTP '+r.status+'）：'+String(r.body).slice(0,300)});
+    var parsed2=parseBody(r.body);
+    parsed2.model=cfg.model;parsed2.label=rc.label;
+    return done(parsed2);
+  }).catch(function(e){
+    return done({ok:false,model:cfg.model,label:rc.label,
+      error:'角色 '+role+' 调用异常：'+((e&&e.message)||e)});
+  });
+}
+/* Planner 步骤解析：只认 JSON 数组（可带代码围栏），元素为字符串或
+ * {title,tool,readOnly,dependsOn}；解析不出返回 [] 明示未解析，
+ * 不把散文硬拆成假步骤。 */
+function parsePlanStepsDetailed(text){
+  var t=String(text||'');
+  var m=t.match(/```(?:json)?\s*([\s\S]*?)```/);
+  var candidates=[];
+  if(m)candidates.push(m[1]);
+  var a=t.indexOf('['),b=t.lastIndexOf(']');
+  if(a>=0&&b>a)candidates.push(t.slice(a,b+1));
+  for(var i=0;i<candidates.length;i++){
+    var arr=null;try{arr=JSON.parse(candidates[i])}catch(e){continue}
+    if(!Array.isArray(arr))continue;
+    if(arr.length>100)return {steps:[],error:'Planner 步骤超过 100 步，已拒绝'};
+    for(var di=0;di<arr.length;di++){
+      var dx=arr[di];
+      var dxFields=isObj(dx)?['dependsOn','deps','dependencies']
+        .filter(function(k){return dx[k]!==undefined}):[];
+      var dxDeps=dxFields.length?dx[dxFields[0]]:undefined;
+      if(isObj(dx)&&dxFields.some(function(k){
+           return !Array.isArray(dx[k])||
+             dx[k].some(function(d){return typeof d!=='string'||!d})}))
+        return {steps:[],error:'Planner 步骤 '+(dx.id||('s'+(di+1)))+
+          ' 的 dependsOn 须为步骤 id 字符串数组，收到非数组/非字符串已拒绝（不静默丢依赖）'};
+      if(dxFields.length>1&&dxFields.some(function(k){
+           var a=dx[k],b=dxDeps;return a.some(function(d){return b.indexOf(d)<0})||b.some(function(d){return a.indexOf(d)<0})}))
+        return {steps:[],error:'Planner 步骤 '+(dx.id||('s'+(di+1)))+
+          ' 同时给了 dependsOn/deps/dependencies 且不一致，已拒绝（不静默丢依赖）'};
+    }
+    var steps=arr.map(function(x,j){
+      if(typeof x==='string')return {id:'s'+(j+1),title:x.slice(0,300)};
+      if(isObj(x)&&(x.title||x.text)){
+        var tool=String(x.tool||'');
+        return {id:String(x.id||('s'+(j+1))),
+        title:String(x.title||x.text).slice(0,300),
+        tool:tool,
+        /* readOnly 按工具规格，不信模型自报；无工具才用自报，未知工具按写 */
+        readOnly:tool?!!(typeof TOOL_SPECS!=='undefined'&&TOOL_SPECS[tool]&&TOOL_SPECS[tool].readOnly)
+          :x.readOnly===true,
+        verify:String(x.verify||x.verification||''),
+        artifact:String(x.artifact||''),optional:x.optional===true,
+        dependsOn:Array.isArray(x.dependsOn)?x.dependsOn.slice():Array.isArray(x.deps)?x.deps.slice():Array.isArray(x.dependencies)?x.dependencies.slice():[]};
+      }
+      return null;
+    }).filter(Boolean);
+    if(!steps.length)continue;
+    /* 重复 id/自依赖/缺失依赖/依赖环拒绝：不保存、不宣称已写入 */
+    if(typeof TaskEngine!=='undefined'&&TaskEngine.validatePlan){
+      var v=TaskEngine.validatePlan(steps.map(function(x){
+        return Object.assign({},x,{verification:x.verify||'Planner 步骤',
+          expectedArtifacts:x.artifact?[x.artifact]:['计划步骤产物']})}));
+      if(!v.ok)return {steps:steps,error:'Planner 计划校验拒绝：'+v.errors.join('；')};
+    }else{
+      var seen={};
+      for(var q=0;q<steps.length;q++){
+        if(seen[steps[q].id])return {steps:steps,error:'Planner 计划步骤 id 重复: '+steps[q].id};
+        seen[steps[q].id]=1;}
+    }
+    return {steps:steps,error:''};
+  }
+  return {steps:[],error:''};
+}
+function parsePlanSteps(text){return parsePlanStepsDetailed(text).steps}
+function runPlanner(run,text,ctx,memoryText){
+  var toolNames=(typeof AGENT_TOOLS_V26!=='undefined')
+    ?AGENT_TOOLS_V26.map(function(t){return t.function.name}).join(','):'';
+  var sys='你是 Planner（规划角色）：只做规划，不执行、不声称已修改任何文件。'+
+    '基于任务与上下文给出可执行计划：先只读定位、再写操作串行、最后打包/安装/日志验证；'+
+    '标明风险与验证方式。输出先用一小段说明，然后给出 JSON 数组步骤（代码围栏包裹），'+
+    '元素为 {"id":"s1","title":"...","tool":"工具名或空","readOnly":true/false,'+
+    '"dependsOn":["前置步骤id"],"verify":"验证方式","artifact":"预期产物"}；'+
+    'id 必须唯一、dependsOn 只能引用已声明 id 且不得成环，否则计划会被拒绝不保存。'+
+    '可用工具：'+toolNames+'。'+
+    '工作模式：'+(run.workMode==='inject'?'插件注入（不改包）':'改包')+'；工作区：'+(wsPath||'未选择');
+  var hist=(typeof chatHistory!=='undefined'?chatHistory.slice(-6):[])
+    .map(function(m){return m.role+': '+String(m.content).slice(0,500)}).join('\n');
+  var existing=(typeof taskPlanV35==='function'&&taskPlanV35())
+    ?JSON.stringify(taskPlanV35()).slice(0,1500):'（暂无）';
+  var user='任务：'+text+'\n'+(ctx||'')+
+    '\n当前目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待校正')+')'):'未选择')+
+    '\n当前打开文件：'+(typeof editPath!=='undefined'&&editPath?editPath:'无')+
+    '\n中途插入要求：'+((run.pendingInject||[]).join('；')||'无')+
+    '\n已有结构化计划：'+existing+
+    '\n最近对话：\n'+(hist||'（无）')+
+    '\n项目记忆：'+(memoryText?String(memoryText).slice(0,2000):'（暂无）');
+  return callRoleModel('planner',sys,user,run).then(function(r){
+    if(!r.ok)return {ok:false,error:r.error,model:r.model||'',steps:[],text:r.text||''};
+    var parsed=parsePlanStepsDetailed(r.text);
+    return {ok:true,text:r.text,model:r.label||r.model,
+      steps:parsed.steps,planError:parsed.error};
+  });
+}
+function runReviewer(run,text,finalText){
+  var sys='你是 Reviewer（审查角色）：只审查，不执行修改。核对主 Agent 的结论与工具过程是否一致：'+
+    '只有工具结果 verified 才能算已验证；partial/unverified/failed 不得宣称成功；'+
+    '检查是否漏了打包/安装/日志验证、是否夸大。输出第一行写 verdict: pass 或 verdict: issues，'+
+    '随后列问题（无问题写明依据）。证据不足时判 issues 并说明缺什么。';
+  var user='原任务：'+text+'\n【工具过程】\n'+((run.toolLog||[]).join('\n')||'（无工具记录）')+
+    '\n【主 Agent 结论】\n'+String(finalText||'').slice(0,6000);
+  return callRoleModel('reviewer',sys,user,run).then(function(r){
+    if(!r.ok)return {ok:false,error:r.error,model:r.model||'',verdict:''};
+    var vm=r.text.match(/verdict\s*[:：]\s*(pass|issues)/i);
+    return {ok:true,text:r.text,model:r.label||r.model,
+      verdict:vm?vm[1].toLowerCase():'unparsed'};
+  });
+}

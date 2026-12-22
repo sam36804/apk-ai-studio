@@ -50,6 +50,68 @@ final class ToolSpecs {
         put("lsposed_plugin_list", "plugin", true, 60, false, false);
         put("lsposed_plugin_save", "plugin", false, 60, true, false);
         put("lsposed_probe_log", "plugin", true, 60, false, false);
+        put("smali_export", "apk", true, 300, false, false);
+        put("smali_validate", "apk", true, 60, false, false);
+        put("smali_patch_method", "apk", false, 300, true, true);
+        put("arsc_entries", "apk", true, 120, false, false);
+        put("arsc_entry_edit", "apk", false, 300, true, true);
+        put("arsc_replace_any_length", "apk", false, 300, true, true);
+        put("arsc_consistency", "apk", true, 120, false, false);
     }
     static boolean injectBlocked(String n){Spec s=ALL.get(n);return s!=null&&s.injectBlocked;}
+
+    /**
+     * 工具 -> Java 桥方法名映射（注入拦截的单一来源）：injectBlocked=true
+     * 的工具必须在此登记其全部桥方法，InjectGuard 从这里派生拦截表，
+     * 不再手工维护第二份名单（v4.2.0 曾漏 smaliPatch/arscEntryEdit/
+     * arscReplaceAnyLength 三个新写工具）。新增写工具时只改本表：
+     * put(..., true) + 在此登记桥方法，漏登记会在类加载时直接抛错，
+     * 不会静默放行。非工具的桥方法（快照回滚/打开工作区/更新等）
+     * 由 InjectGuard 的 EXTRA_BLOCKED_METHODS 补充。
+     */
+    private static final Map<String,String[]> BRIDGE_METHODS=
+            new LinkedHashMap<String,String[]>();
+    private static void bridge(String tool,String... methods){
+        BRIDGE_METHODS.put(tool,methods);
+    }
+    static {
+        bridge("write_file","writeFile");
+        bridge("replace_text","replaceText");
+        bridge("pack_apk","packApk","packApkEx","packVersion");
+        bridge("copy_file","fileOp");
+        bridge("move_file","fileOp");
+        bridge("delete_file","fileOp");
+        bridge("manifest_edit","manifestEdit");
+        bridge("dex_replace_string","dexReplace","dexReplaceForce");
+        bridge("arsc_replace_string","arscReplace");
+        bridge("install_apk","installApk");
+        bridge("merge_splits","mergeSplits");
+        bridge("screenshot","screenshot");
+        bridge("test_script","testScript");
+        bridge("ai_memory_rebuild","aiMemoryRebuild");
+        bridge("smali_patch_method","smaliPatch");
+        bridge("arsc_entry_edit","arscEntryEdit");
+        bridge("arsc_replace_any_length","arscReplaceAnyLength");
+        for (Spec spec : ALL.values()) {
+            if (spec.injectBlocked
+                    && !BRIDGE_METHODS.containsKey(spec.name)) {
+                throw new IllegalStateException(
+                        "ToolSpecs: injectBlocked tool " + spec.name
+                        + " has no bridge method mapping");
+            }
+        }
+    }
+    /** 全部 injectBlocked 工具对应的桥方法名集合（派生，不手写）。 */
+    static Set<String> injectBlockedBridgeMethods(){
+        Set<String> out=new HashSet<String>();
+        for (Spec spec : ALL.values()) {
+            if (!spec.injectBlocked) continue;
+            String[] ms=BRIDGE_METHODS.get(spec.name);
+            if (ms!=null) out.addAll(Arrays.asList(ms));
+        }
+        return out;
+    }
+    static boolean bridgeInjectBlocked(String method){
+        return method!=null&&injectBlockedBridgeMethods().contains(method);
+    }
 }

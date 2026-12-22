@@ -41,6 +41,9 @@ if [ -f tests_v272/merge_v380_test.js ]; then
 fi
 node tests_v272/process_tree_test.js || note_fail "[js] process_tree_test.js"
 node tests_v272/loop_test.js || note_fail "[js] loop_test.js"
+node tests_v272/v421_frontend_test.js || note_fail "[js] v421_frontend_test.js"
+node tests_v272/v422_frontend_test.js || note_fail "[js] v422_frontend_test.js"
+node tests_v272/web_iter6_10_test.js "$HTML" || note_fail "[js] web_iter6_10_test.js"
 
 echo "---- 固定夹具 APK ----"
 VERSION_NAME="$(sed -n 's/^VERSION_NAME="${VERSION_NAME:-\([^}]*\)}".*/\1/p' build.sh | head -n 1)"
@@ -104,7 +107,12 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/LsposedJavaTest.java" \
     "$ROOT/tests_v272/InjectGuardTest.java" \
     "$ROOT/tests_v272/DexIndexTest.java" \
-    "$ROOT/tests_v272/ProjectOpsTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/ProjectOpsTest.java" \
+    "$ROOT/tests_v272/SmaliEngineTest.java" \
+    "$ROOT/tests_v272/ArscV420Test.java" \
+    "$ROOT/tests_v272/V421InjectSmaliTest.java" \
+    "$ROOT/tests_v272/V421ArscPackTest.java" \
+    "$ROOT/tests_v272/V422JavaTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -137,6 +145,26 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.ProjectOpsTest) \
     || note_fail "[java] ProjectOpsTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.SmaliEngineTest) \
+    || note_fail "[java] SmaliEngineTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.ArscV420Test) \
+    || note_fail "[java] ArscV420Test"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V421InjectSmaliTest) \
+    || note_fail "[java] V421InjectSmaliTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V421ArscPackTest) \
+    || note_fail "[java] V421ArscPackTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V422JavaTest) \
+    || note_fail "[java] V422JavaTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

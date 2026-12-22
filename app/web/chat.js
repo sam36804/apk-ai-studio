@@ -1,22 +1,25 @@
-function sendChat(prefill,fromPump){
+function sendChat(prefill,fromPump,resumeToken){
   var text=prefill||$('chatInput').value.trim();if(!text)return false;
   var busyReason=chatBusy()?'当前任务':stopGateBlocked?'未确认停止':unpackInFlight>0?'解包中':
     manualBusy>0?'手工修改进行中':termBusyNow()?'终端命令运行中':'';
   if(busyReason){
     if(fromPump)return false;
-    chatQueue.push(text);if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
-    renderQueue();toast('已排队（'+busyReason+'），完成后自动发送');return true;
+    if(!enqueueChat(text))return false; /* 满 50 明示未入队，输入保留 */
+    if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
+    toast('已排队（'+busyReason+'，FIFO），完成后自动发送');return true;
   }
   var s=aiConfig();
   if(!aiConfigOk(s)){
     if(fromPump)return false;
     alert('先填 AI 设置（排队消息不会被吞，补齐后点继续发送队列）');return false}
   if(queueHold&&chatQueue.length&&!fromPump){
-    chatQueue.push(text);if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
-    renderQueue();toast('队列中有恢复的未发送消息，已排在其后');resumeQueue();return true}
+    if(!enqueueChat(text))return false;
+    if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
+    toast('队列中有恢复的未发送消息，已按 FIFO 排在其后');resumeQueue();return true}
   if($('agentMode').checked){
     if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
-    sendAgent(text,s);return true}
+    notePromptVersionUsed(); /* 真发下一条才换新戳 */
+    sendAgent(text,s,resumeToken);return true}
   var m=text.match(/^\s*(?:请|帮我)?(?:把)?版本号?(?:修)?改(?:为|成|到)\s*(\d+\.\d+\.\d+)\s*(?:并打包)?[。！!]?\s*$/);
   if(m){
     chatSink.html='<div class="chat-me">'+esc(text)+'</div>';
@@ -27,12 +30,13 @@ function sendChat(prefill,fromPump){
     },60);
     return true;
   }
+  notePromptVersionUsed();
   chatSink.html='<div class="chat-me">'+esc(text)+'</div>';
   if(!prefill){$('chatInput').value='';lsDel('apkstudio_chat_draft')}
   var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')，工作区 '+wsPath):'未选择')+'\n';
   if(report&&reportForWs===wsPath)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+'（模式 '+(typeof editMode!=='undefined'?editMode:'?')+(typeof editMode!=='undefined'&&editMode!=='text-full'?'，非完整文本、勿当全文':'')+'）内容：\n'+$('editor').value.slice(0,6000);
-  var msgs=[{role:'system',content:($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
+  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
     .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
   $('chatCtxInfo').textContent='上下文：报告 '+((report&&reportForWs===wsPath)?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
   var payload={model:s.model,temperature:0,messages:msgs,stream:true};
@@ -60,7 +64,16 @@ function sendChat(prefill,fromPump){
     var st=r.el&&r.el.querySelector('.chat-status');
     if(st)st.textContent='⏱ 流式响应超时，正在取消并等 Java 确认…';
     toast('流式响应超时，正在取消并等确认…');
-    if(B&&B.httpCancel)B.httpCancel(r.id);
+    if(B&&B.httpCancel){B.httpCancel(r.id);
+      /* 宽限收尾：Java 永不回调也不能永久 busy；用户随后停止则由
+       * stopChat 的停止宽限接管（此处 stopping 时不抢收尾） */
+      r.watchdogGraceTimer=setTimeout(function(){
+        r.watchdogGraceTimer=null;
+        if(r.done||r.stopping||r.fellBack)return; /* 已 fallback 不误杀 */
+        r.unconfirmedStop=true;
+        finishReq(r,'error','流式响应超时未确认终止（Java 未在宽限内确认，迟到结果已丢弃，未宣称已确认停止）');
+      },HTTP_GRACE_MS);
+    }
     else finishReq(r,'error','流式响应超时（无取消桥）');
   },1000);
   if(B&&B.httpPostStream)B.httpPostStream(r.url,JSON.stringify(r.headers),JSON.stringify(payload),r.id);
@@ -643,22 +656,38 @@ renderProfiles();
 function sessions(){var v=lsJson('apkstudio_sessions',[]);
   if(!Array.isArray(v))return[];
   return v.filter(function(x){return isObj(x)&&typeof x.title==='string'&&Array.isArray(x.history)})
-    .map(function(x){return {title:x.title,history:validHistory(x.history)}})
+    .map(function(x){return {title:x.title,history:validHistory(x.history),
+      promptVersion:isObj(x.promptVersion)?x.promptVersion:null,savedAt:+x.savedAt||0}})
     .filter(function(x){return x.history.length})}
 function renderSessions(){
   $('sessionList').innerHTML=sessions().map(function(x,i){
     return '<span class="badge" onclick="loadSession('+i+')">'+esc(x.title)+'</span><span class="badge warn" onclick="delSession('+i+')">✕</span>'}).join('')||'暂无已保存会话';
 }
 function saveSession(){
-  if(!chatHistory.length){toast('暂无对话');return}
-  var ss=sessions();ss.unshift({title:new Date().toLocaleString()+' '+(chatHistory[0].content||'').slice(0,16),history:validHistory(chatHistory)});
+  /* 迭代7：流式在途时保存会话，把已收半截一并存入并标注中断，
+   * 不静默只存到上一轮让用户以为半截也在。 */
+  var hist=validHistory(chatHistory),partialNote='';
+  if(activeReq&&!activeReq.done&&activeReq.answer){
+    hist=hist.concat([{role:'user',content:activeReq.text},
+      {role:'assistant',content:activeReq.answer+'\n（保存会话时此回答仍在流式接收中，以上为已收半截，未答完）'}]).slice(-20);
+    partialNote='（含流式半截，已标注未答完）';
+  }
+  if(!hist.length){toast('暂无对话');return}
+  var ss=sessions();ss.unshift({title:new Date().toLocaleString()+' '+(hist[0].content||'').slice(0,16),
+    history:hist,promptVersion:effectivePromptVersion(),savedAt:Date.now()}); /* 未发新消息不盖新戳 */
   if(!lsSet('apkstudio_sessions',JSON.stringify(ss.slice(0,20)))){toast('会话保存失败（存储不可用）');return}
-  renderSessions();toast('会话已保存');
+  renderSessions();toast('会话已保存'+partialNote);
 }
 function loadSession(i){var x=sessions()[i];if(!x)return;
   if(chatBusy()||manualBusy>0||termBusyNow()){toast('先停止当前 AI/Agent/手工任务再载入会话');return}
   chatHistory=validHistory(x.history);
+  clearPartial(null);
   $('chatLog').innerHTML=chatHistory.map(function(m){return m.role==='user'?'<div class="chat-me">'+esc(m.content)+'</div>':'<div class="chat-ai md">'+mdLite(m.content)+'</div>'}).join('');
+  /* 迭代8 版本门：过期/未记录明示，当前版不打扰（不误报）；
+   * 系统提示词每轮重建，刷新即下一条起用当前版，历史不动。 */
+  var pv=adoptRestoredPromptVersion(x.promptVersion); /* 先判定，autosave 不盖新戳 */
+  if(pv.state!=='current')
+    chatSink.html='<div class="queue-item">ℹ️ '+esc(pv.note)+'</div>';
   toggleDrawer(false);switchPage('chat');
   if(typeof autosave==='function')autosave()}
 function delSession(i){var ss=sessions();if(i<0||i>=ss.length)return;ss.splice(i,1);
@@ -745,17 +774,103 @@ function initAgentMode(){
 }
 initAgentMode();
 renderWorkMode();
+/* ---- 迭代9 多 Agent 角色编排（Planner/Reviewer 独立模型调用）----
+ * 开关持久化；角色模型可选多模型配置（profiles）里的某套，未选则用
+ * 当前 AI 配置但仍是独立上下文的单独调用。选了已删/不完整配置时
+ * 明示失败，不静默换模型冒充指定角色模型。 */
+function multiAgentOn(){return lsGet('apkstudio_multi_agent')==='1'}
+function toggleMultiAgent(){
+  var on=!multiAgentOn();
+  if(!lsSet('apkstudio_multi_agent',on?'1':'0')){
+    renderMultiAgentChip();
+    toast('多 Agent 开关保存失败（本机存储不可用/配额不足），仍为'+(multiAgentOn()?'开':'关')+'，未切换');
+    return;}
+  renderMultiAgentChip();
+  toast(on?'多 Agent 开：Planner 先独立规划 → 主 Agent 执行 → Reviewer 独立审查（三角色串行，非并行；角色模型在任务中心选）'
+          :'多 Agent 关：单 Agent 执行');
+}
+function renderMultiAgentChip(){
+  var c=$('multiAgentChip');if(c)c.classList.toggle('on',multiAgentOn());
+}
+function roleProfileName(role){return lsGet('apkstudio_role_'+role+'_profile')||''}
+function roleModelConfig(role){
+  var name=roleProfileName(role);
+  if(!name)return {cfg:aiConfig(),label:'当前模型',profile:''};
+  var p=null;profiles().forEach(function(x){if(x.name===name)p=x});
+  if(!p)return {error:'角色 '+role+' 指定的模型配置「'+name+'」已不存在（可能已删除），未静默换模型；请到任务中心重选或清空'};
+  if(!p.baseUrl||!p.model||!p.key)
+    return {error:'角色 '+role+' 的模型配置「'+name+'」不完整（baseUrl/model/key 缺项），未静默换模型'};
+  return {cfg:{baseUrl:p.baseUrl,model:p.model,key:p.key},
+    label:name+' · '+p.model,profile:name};
+}
+function renderRoleProfileSelects(){
+  ['planner','reviewer'].forEach(function(role){
+    var sel=$(role+'ProfileSel');if(!sel)return;
+    var cur=roleProfileName(role);
+    var ps=profiles();
+    var missing=cur&&!ps.some(function(p){return p.name===cur});
+    sel.innerHTML='<option value="">'+(role==='planner'?'Planner':'Reviewer')+
+      '：当前模型（独立调用）</option>'+
+      (missing?'<option value="'+esc(cur)+'" selected>'+esc(cur)+'（已失效，调用时会明示失败）</option>':'')+
+      ps.map(function(p){
+        return '<option value="'+esc(p.name)+'"'+(p.name===cur?' selected':'')+'>'+
+          esc(p.name)+' · '+esc(p.model)+'</option>'}).join('');
+    sel.value=cur;
+  });
+}
+function saveRoleProfile(role){
+  var sel=$(role+'ProfileSel');if(!sel)return;
+  if(!lsSet('apkstudio_role_'+role+'_profile',sel.value||'')){
+    toast((role==='planner'?'Planner':'Reviewer')+
+      ' 模型保存失败（本机存储不可用/配额不足），未保存，仍用「'+
+      (roleProfileName(role)||'当前模型')+'」');
+    renderRoleProfileSelects(); /* 选择框回滚到真存档，不假装已保存 */
+    return;}
+  toast((role==='planner'?'Planner':'Reviewer')+' 模型：'+
+    (sel.value||'当前模型（独立调用）'));
+}
+/* 共享 task 状态：多 Agent 各角色状态合并进结构化计划存档（同工作区），
+ * 任务中心可看；无计划时单独存 multi_agent 键，不编造计划。 */
+function saveMultiAgentState(state){
+  var plan=taskPlanV35();
+  if(plan){plan.multi=state;
+    return projectStoreSet('task_plan_v35',JSON.stringify(plan))}
+  return projectStoreSet('multi_agent',JSON.stringify(state));
+}
+function multiAgentState(){
+  var plan=taskPlanV35();
+  if(plan&&isObj(plan.multi))return plan.multi;
+  var v=projectStoreJson('multi_agent',null);
+  return isObj(v)?v:null;
+}
+renderMultiAgentChip();
 function saveSysPrompt(){
   var ok=lsSet('apkstudio_sys_prompt',$('sysPrompt').value);
+  if(ok)lsSet('apkstudio_sys_prompt_ver',JSON.stringify(currentPromptVersion()));
   toast(ok?'系统提示词已保存（对话时读取）':'提示词保存失败（存储不可用）');return ok}
 (function initPersistedChatUi(){
   var sp=lsGet('apkstudio_sys_prompt');
   if(typeof sp==='string')$('sysPrompt').value=sp;
+  /* 迭代8：自定义提示词带保存时版本戳；版本变了提示检查（可能引用
+   * 旧能力），无戳的旧存档只补戳不误报。内置版本行始终自动刷新，
+   * 自定义文本本身不自动改写。 */
+  if(sp&&sp.trim()){
+    var spv=lsJson('apkstudio_sys_prompt_ver',null);
+    var st=promptVersionStatus(spv);
+    if(st.state==='stale')
+      setTimeout(function(){toast('自定义系统提示词是旧版本（'+
+        st.stored.tag+'）保存的，当前 '+st.current.tag+
+        '；内置能力版本行已自动刷新，自定义文本请检查是否引用旧能力')},800);
+    else if(st.state==='unknown')
+      setTimeout(function(){toast('自定义系统提示词未记录保存版本（旧存档），未自动盖新戳；检查无误后点保存提示词再记版本')},800);
+  }
   var skill=lsGet('apkstudio_skill');
   if(skill&&SKILLS[skill])$('skillSel').value=skill;
   var draft=lsGet('apkstudio_chat_draft');
   if(typeof draft==='string'&&draft)$('chatInput').value=draft;
   if($('sysPrompt').addEventListener)$('sysPrompt').addEventListener('input',function(){
+    /* 只自动保存文本，不盖新版本戳：改一字不等于已检查旧能力引用，
+     * 盖戳假确认会让旧提示词警告消失；点「保存提示词」才记新版本 */
     lsSet('apkstudio_sys_prompt',$('sysPrompt').value)});
   if($('skillSel').addEventListener)$('skillSel').addEventListener('change',function(){
     lsSet('apkstudio_skill',$('skillSel').value)});
@@ -788,11 +903,12 @@ var _saveAi=saveAi;saveAi=function(){var ok=_saveAi();refreshModelChip();return 
 var _useProfile=useProfile;useProfile=function(i){_useProfile(i);refreshModelChip()};
 refreshModelChip();
 // 主题色
-var PALETTE=[['#ff6900','#f95d00'],['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
+var PALETTE=[['#6d5df6','#4f46c8'],['#ff6900','#f95d00'],['#35c759','#1f7a44'],['#0a84ff','#0055b3'],['#bf5af2','#7d2ae8'],['#ff9f0a','#b25e00'],['#ff375f','#b3002e'],['#64d2ff','#0077a8']];
 function applyAccent(i){
   var c=PALETTE[i]||PALETTE[0];
   document.documentElement.style.setProperty('--accent',c[0]);
   document.documentElement.style.setProperty('--accent2',c[1]);
+  document.documentElement.style.setProperty('--accent-soft',c[0]+'1f');
   i=Math.max(0,Math.min(PALETTE.length-1,+i||0));lsSet('apkstudio_accent',i);
   document.querySelectorAll('.swatch').forEach(function(el,j){el.classList.toggle('on',j===i)});
 }
@@ -886,7 +1002,11 @@ function trunc(s,n){s=String(s==null?'':s);if(s.length<=n)return s;
   var head=Math.max(0,n-700);
   return s.slice(0,head)+'\n…(已截断：显示前 '+head+' 字 + 末尾 500 字，共 '+s.length+' 字，省略 '+(s.length-head-500)+' 字)\n'+s.slice(-500)}
 function toolTimeoutSec(){var n=parseInt(lsGet('apkstudio_tool_timeout')||'60',10);return isNaN(n)?60:Math.max(5,Math.min(3600,n))}
-function setToolTimeout(v){lsSet('apkstudio_tool_timeout',String(Math.max(5,Math.min(3600,parseInt(v,10)||60))));var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();toast('单工具超时 '+toolTimeoutSec()+' 秒')}
+function setToolTimeout(v){
+  if(!lsSet('apkstudio_tool_timeout',String(Math.max(5,Math.min(3600,parseInt(v,10)||60))))){
+    toast('单工具超时保存失败（存储不可用），仍为 '+toolTimeoutSec()+' 秒');return}
+  var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();
+  toast('单工具超时 '+toolTimeoutSec()+' 秒（run_command/终端/工具注册表生效；pack/install 等长工具按规格上限）')}
 setTimeout(function(){var ht=$('httpTimeout');if(ht)ht.value=httpTimeoutSec();var t=$('toolTimeout');if(t)t.value=toolTimeoutSec();var tn=$('termTimeoutNote');if(tn)tn.textContent=toolTimeoutSec();
   ['ksPath','ksPass','ksAlias','ksKeyPass'].forEach(function(id){var e=$(id);if(e){e.value=lsGet('apkstudio_'+id)||'';e.onchange=function(){lsSet('apkstudio_'+id,e.value)}}});
 },0);
@@ -894,7 +1014,9 @@ setTimeout(function(){var ht=$('httpTimeout');if(ht)ht.value=httpTimeoutSec();va
 function httpTimeoutSec(){var n=parseInt(lsGet('apkstudio_http_timeout')||'90',10);
   return isNaN(n)?90:Math.max(10,Math.min(600,n))}
 function setHttpTimeout(v){var n=Math.max(10,Math.min(600,parseInt(v,10)||90));
-  lsSet('apkstudio_http_timeout',String(n));toast('HTTP 超时 '+n+' 秒（等 Java 回调确认，不假超时）')}
+  if(!lsSet('apkstudio_http_timeout',String(n))){
+    toast('HTTP 超时保存失败（存储不可用），仍为 '+httpTimeoutSec()+' 秒');return}
+  toast('HTTP 超时 '+n+' 秒（取消后等 Java 确认，宽限到收尾明示未确认，不永久等待）')}
 // 正则灾难性回溯粗筛（UI 搜索与 Agent search_workspace 共用）
 function dangerousRegex(kw){
   kw=String(kw||'');
@@ -912,9 +1034,25 @@ function httpPostTracked(url,headers,body,opts){
     if(!B||!B.httpPost){resolve({ok:false,status:0,body:'无网络桥',headers:'{}',cancelled:false});return}
     var settled=false,cancelRequested=false,timedOut=false,curId='',redirects=0,curUrl=url;
     var deadline=Date.now()+(opts.timeoutSec||httpTimeoutSec())*1000;
-    var waitTimer=null;
+    var waitTimer=null,graceTimer=null;
     function finish(r){if(settled)return;settled=true;
-      if(waitTimer)clearInterval(waitTimer);resolve(r)}
+      if(waitTimer)clearInterval(waitTimer);
+      if(graceTimer)clearTimeout(graceTimer);
+      if(curId)delete aiCallbacks[curId]; /* 迟到回调丢弃，不串话 */
+      resolve(r)}
+    function armGrace(){
+      if(graceTimer||settled)return;
+      graceTimer=setTimeout(function(){
+        graceTimer=null;
+        if(settled)return;
+        /* 宽限收尾：Java 未确认终止，明示 unconfirmed，不永久 busy */
+        finish({ok:false,status:0,headers:'{}',unconfirmed:true,
+          cancelled:cancelRequested,timedOut:timedOut,
+          body:cancelRequested
+            ?'取消未确认（Java 未在宽限内确认终止，迟到结果已丢弃，未宣称已确认停止）'
+            :'HTTP 超时（Java 未在宽限内确认终止，迟到结果已丢弃）'});
+      },opts.graceMs||HTTP_GRACE_MS);
+    }
     function startWaitNote(what){
       if(waitTimer)return;var t0=Date.now();
       waitTimer=setInterval(function(){
@@ -925,7 +1063,7 @@ function httpPostTracked(url,headers,body,opts){
     function cancel(){
       if(settled||cancelRequested)return;cancelRequested=true;
       if(B.httpCancel&&curId)B.httpCancel(curId);
-      startWaitNote(' HTTP 终止');
+      startWaitNote(' HTTP 终止');armGrace();
     }
     if(opts.registerCancel)opts.registerCancel(cancel);
     function attempt(){
@@ -937,7 +1075,7 @@ function httpPostTracked(url,headers,body,opts){
       var toTimer=setTimeout(function(){
         if(settled||cancelRequested)return;timedOut=true;
         if(B.httpCancel)B.httpCancel(id);
-        toast('HTTP 超时，正在取消并等 Java 确认…');startWaitNote(' HTTP 超时终止');
+        toast('HTTP 超时，正在取消并等 Java 确认…');startWaitNote(' HTTP 超时终止');armGrace();
       },Math.max(1,remain));
       aiCallbacks[id]=function(ok,status,respBody,respHeaders){
         clearTimeout(toTimer);
@@ -968,12 +1106,25 @@ function httpStreamTracked(url,headers,body,opts){
   opts=opts||{}; return new Promise(function(resolve){
     if(!B||!B.httpPostStream){resolve({ok:false,status:0,body:'无流式桥',streamUnsupported:true});return}
     var acc=newStreamAcc(),settled=false,cancelled=false,timedOut=false,got=false,
-      id='cb'+(++seq),lastCb=0,idleTimer=null,waitTimer=null;
+      id='cb'+(++seq),lastCb=0,idleTimer=null,waitTimer=null,graceTimer=null;
     var idleMs=(opts.idleTimeoutSec||opts.timeoutSec||httpTimeoutSec())*1000;
     function finish(r){if(settled)return;settled=true;
       if(idleTimer)clearTimeout(idleTimer);
       if(waitTimer)clearInterval(waitTimer);
+      if(graceTimer)clearTimeout(graceTimer);
       delete streamHandlers[id];resolve(r)}
+    function armGrace(){
+      if(graceTimer||settled)return;
+      graceTimer=setTimeout(function(){
+        graceTimer=null;
+        if(settled)return;
+        finish({ok:false,status:0,unconfirmed:true,cancelled:cancelled,
+          timedOut:timedOut,gotChunk:got,acc:acc,
+          body:cancelled
+            ?'取消未确认（Java 未在宽限内确认终止，迟到结果已丢弃，未宣称已确认停止）'
+            :'流式响应超时（Java 未在宽限内确认终止，迟到结果已丢弃）'});
+      },opts.graceMs||HTTP_GRACE_MS);
+    }
     function startWaitNote(what){
       if(waitTimer)return;var t0=Date.now();
       waitTimer=setInterval(function(){
@@ -990,13 +1141,13 @@ function httpStreamTracked(url,headers,body,opts){
         timedOut=true;
         if(B.httpCancel)B.httpCancel(id);
         toast('流式响应长时间无数据，正在取消并等 Java 确认…');
-        startWaitNote('流式超时终止');
+        startWaitNote('流式超时终止');armGrace();
       },idleMs);
     }
     function requestCancel(){
       if(settled||cancelled)return;cancelled=true;
       if(B.httpCancel)B.httpCancel(id);
-      startWaitNote('流式终止');
+      startWaitNote('流式终止');armGrace();
     }
     if(opts.onId)opts.onId(id);
     if(opts.registerCancel)opts.registerCancel(requestCancel);
@@ -1111,11 +1262,11 @@ function forceKillConfirm(){
 }
 var BRIDGE_READONLY={rootCheck:1,listApps:1,listProjects:1,listDir:1,readFile:1,readFileRange:1,
   readHex:1,searchWorkspace:1,searchWorkspaceEx:1,dexSearch:1,dexContext:1,manifestInfo:1,
-  arscStrings:1,analyzeApk:1,analyzeWorkspace:1,logcat:1,snapshotList:1,snapshotChanges:1,
+  arscStrings:1,smaliExport:1,smaliValidate:1,arscEntries:1,arscConsistency:1,analyzeApk:1,analyzeWorkspace:1,logcat:1,snapshotList:1,snapshotChanges:1,
   killConfirmStatus:1,killConfirmForce:1};
 // downloadUpdate 不算修改操作（只下到 cache/updates，不动工作区）：
 // 最长 900 秒下载期间保存文件等手工操作不应被锁，见 v3.1.3
-var BRIDGE_MUTATING={writeFile:1,replaceText:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
+var BRIDGE_MUTATING={smaliPatch:1,arscEntryEdit:1,arscReplaceAnyLength:1,writeFile:1,replaceText:1,fileOp:1,manifestEdit:1,dexReplace:1,dexReplaceForce:1,
   arscReplace:1,replaceIcon:1,packApk:1,packApkEx:1,packVersion:1,installApk:1,launchApp:1,
   appAction:1,mergeSplits:1,snapshotBegin:1,snapshotRollback:1,snapshotClean:1,
   snapshotCleanLimits:1,installUpdate:1,runShell:1,runShellTimeout:1,openWorkspace:1,openWorkspaceSplits:1,
@@ -1127,7 +1278,7 @@ function bridgeTimeoutSec(method,args,opts){
   if(method==='packApkEx'||method==='packApk'||method==='installApk'||method==='downloadUpdate')return 900;
   if(method==='openWorkspace'||method==='openWorkspaceSplits'||method==='reopenMerge')return 600;
   if(BRIDGE_MUTATING[method])return 300;
-  if(method==='searchWorkspaceEx'||method==='dexSearch'||method==='analyzeApk')return 300;
+  if(method==='searchWorkspaceEx'||method==='dexSearch'||method==='analyzeApk'||method==='smaliExport')return 300;
   return 120;
 }
 function refreshAppsAsync(done){
@@ -1205,6 +1356,20 @@ function bridgeCall(method,args,owner,opts){
         if(entry.settled){clearInterval(entry.waitTimer);return}
         toast('仍在等待 Java 确认工具终止（'+method+'，已 '+Math.round((Date.now()-t0)/1000)+' 秒），未假停止，下一任务不会提前开始…');
       },20000);
+      /* 取消宽限：Java 永不回调也不能让 Promise/队列永久挂死（长工具
+       * 超时可达 900 秒，不能等工具超时才收尾）。宽限到：修改/Agent/
+       * 终端/解包进未确认停止闸门，只读直接报错丢弃迟到结果。 */
+      if(!entry.graceTimer){
+        var cancelGrace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
+        entry.graceTimer=setTimeout(function(){
+          entry.graceTimer=null;
+          if(entry.settled)return;
+          var needGate=mutating||isRun||owner==='term'||owner==='unpack';
+          entry.finish('ERROR: 工具取消未确认终止（'+method+'，Java 未在宽限内确认，迟到结果将丢弃）'+
+            (needGate?'，已进入未确认停止闸门':''));
+          if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
+        },cancelGrace);
+      }
     };
     bridgeCallbacks[id]=resolve;
     bridgeCancels[id]=entry;
@@ -1276,12 +1441,33 @@ function sanitizeReport(v){
   if(!Array.isArray(v.dexList))v.dexList=[];
   if(!isObj(v.permissionLevels))v.permissionLevels={};
   return v}
+var _autosaveFailAt=0;
 function autosave(){
-  lsSet('apkstudio_autosave',JSON.stringify({
-    history:validHistory(chatHistory),savedAt:Date.now(),
+  /* seq 单调递增（恢复时从存档 seq 续，不回退）；partial 只写当前在途半截；
+   * promptVersion 用 effective（旧会话未发新消息不盖新戳）。
+   * 配额失败：先降级瘦身重试（去报告/历史截尾/半截截尾）并明示，
+   * 再失败明示可能丢失，绝不静默假装已保存。返回是否真落盘。 */
+  var seq=++persistSeq;
+  var payload={
+    history:validHistory(chatHistory),savedAt:Date.now(),seq:seq,
+    promptVersion:effectivePromptVersion(),
+    partial:currentPartial?Object.assign({},currentPartial):null,
     current:current,wsPath:wsPath,
     report:(report&&reportForWs===wsPath&&!report.error)?report:null,
-    reportForWs:(report&&reportForWs===wsPath&&!report.error)?reportForWs:''}));
+    reportForWs:(report&&reportForWs===wsPath&&!report.error)?reportForWs:''};
+  if(lsSet('apkstudio_autosave',JSON.stringify(payload)))return true;
+  var slim=Object.assign({},payload,{
+    history:payload.history.slice(-10),report:null,reportForWs:'',
+    partial:payload.partial?Object.assign({},payload.partial,{
+      answer:String(payload.partial.answer||'').slice(-4000)}):null,
+    degraded:true});
+  if(lsSet('apkstudio_autosave',JSON.stringify(slim))){
+    if(Date.now()-_autosaveFailAt>10000){_autosaveFailAt=Date.now();
+      toast('自动保存空间不足，已降级保存（不含报告、历史只留最近 10 条）；建议清理旧会话/队列')}
+    return true;}
+  if(Date.now()-_autosaveFailAt>10000){_autosaveFailAt=Date.now();
+    toast('自动保存失败（本机存储配额不足/不可用）：刷新或被杀后对话可能丢失，请先保存会话或清理存储')}
+  return false;
 }
 function refreshRestoredReport(myWs,gen){
   bridgeCall('analyzeWorkspace',[myWs]).then(function(r){
@@ -1305,38 +1491,107 @@ function correctPkgFromReport(rep){
     updateTargetBar();
   }
 }
+var pendingResume=null; /* {id,text,injects,workMode,wsPath} 一次性令牌：
+ * sendAgent 只认令牌消费，同文本手工新任务不串话带入旧 injects/模式 */
 function resumePendingTask(){
   var t=pendingTask();if(!t){toast('无待恢复任务');return}
-  // 先校验再发送、受理成功后才清记录：配置不完整/工作区不对时
-  // 记录保留，任务不消失、也不在错工作区执行。
+  // 先校验再发送、受理成功后才清记录：配置不完整/工作区不对/当前忙时
+  // 记录保留（含 injects/workMode），任务不消失、也不在错工作区/错模式执行。
   if(!aiConfigOk()){
     alert('AI 设置不完整，无法重发。待恢复任务记录已保留，补齐设置后点「重新发送」。');return}
   if(t.wsPath&&t.wsPath!==wsPath){
     toast('原任务在工作区 '+t.wsPath+'，当前是 '+(wsPath||'未选择工作区')+
       '；先切回原工作区再重发（防在错区执行），记录已保留');return}
-  if(t.agent){$('agentMode').checked=true;$('agentChip').classList.add('on');
-    lsSet('apkstudio_agent_mode','1')}
-  toast('重新发送上次中断任务（原任务可能已部分执行，先看快照/文件再确认结果）');
+  if(chatBusy()||stopGateBlocked||unpackInFlight>0||manualBusy>0||termBusyNow()||
+     (typeof editSaving!=='undefined'&&editSaving)||
+     (queueHold&&chatQueue.length)){
+    toast('当前有任务/队列未处理，待恢复任务记录已保留（含中途插入与原模式），等空闲后再点重新发送');
+    return;}
+  /* 恢复原工作模式，不按当前开关换模式执行。持久化失败时 workMode
+   * 内存态仍生效；切换后复核，仍不对就保留记录不发送，绝不按 pack
+   * 误执行 inject 任务（或反之） */
+  if(t.workMode&&(t.workMode==='inject'||t.workMode==='pack')&&t.workMode!==workMode()){
+    setWorkMode(t.workMode,true);
+    if(workMode()!==t.workMode){
+      toast('原任务工作模式恢复失败，待恢复任务记录已保留，未发送');return}
+    toast('已恢复原任务工作模式：'+(t.workMode==='inject'?'插件注入（不改包）':'改包'));}
+  var injects=Array.isArray(t.injects)
+    ?t.injects.filter(function(x){return typeof x==='string'&&x}):[];
+  var resumeToken='resume'+(++seq)+'_'+Date.now();
+  pendingResume=t.agent?{id:resumeToken,text:t.text,injects:injects,
+    workMode:t.workMode||workMode(),wsPath:wsPath}:null;
+  $('agentMode').checked=!!t.agent;
+  $('agentChip').classList.toggle('on',!!t.agent);
+  lsSet('apkstudio_agent_mode',t.agent?'1':'0');
+  toast('重新发送上次中断任务'+(injects.length?'（带回 '+injects.length+' 条中途插入要求）':'')+
+    '（原任务可能已部分执行，先看快照/文件再确认结果）');
   var ok=false;
-  try{ok=sendChat(t.text)}catch(e){ok=false}
-  if(!ok){toast('重发未被受理，待恢复任务记录已保留');return}
-  // sendChat 真正启动时会 persist 新的在途记录覆盖旧的，不能误删；
-  // 只是排队时任务已进持久化队列，清掉旧记录即可。
+  try{ok=sendChat(t.text,false,resumeToken)}catch(e){ok=false}
+  if(!ok){pendingResume=null;toast('重发未被受理，待恢复任务记录已保留');return}
   var started=(typeof activeReq!=='undefined'&&activeReq&&activeReq.text===t.text)||
     (typeof agentRun!=='undefined'&&agentRun&&agentRun.text===t.text);
-  if(!started){
-    var now=pendingTask();
-    if(now&&now.text===t.text&&now.startedAt===t.startedAt)persistPendingTask(null);
-  }
+  if(!started){ /* 只进了队列：令牌不随队列走，清掉防同文本串话；
+     * 待恢复记录保留，队列里的纯文本不带 injects/原模式冒充恢复 */
+    pendingResume=null;
+    toast('重发只进了队列，待恢复记录已保留；等空闲后点重新发送带回插入要求与原模式');return}
+  /* 已启动：新在途记录由 sendChat/sendAgent 覆盖写入（含 injects/workMode） */
 }
-function discardPendingTask(){persistPendingTask(null);toast('已丢弃上次中断任务记录')}
+function discardPendingTask(){pendingResume=null;persistPendingTask(null);
+  toast('已丢弃上次中断任务记录')}
 (function restore(){
   var s=lsJson('apkstudio_autosave',null);
   if(isObj(s)){
+    persistSeq=Math.max(persistSeq,+s.seq||0); /* seq 跨重启单调，不回退 */
+    var pvRestore=adoptRestoredPromptVersion(s.promptVersion); /* 恢复先判定，后面任何写都不盖新戳 */
     chatHistory=validHistory(s.history);
+    /* 迭代7：上次流式半截已节流落盘——恢复时并入历史并标注中断，
+     * 随即 autosave 清掉 partial 防下次重复并入；已在历史里则不重复。
+     * 半截为空不编造。pendingTask 若与半截同题，清掉防重发重复提问，
+     * 用户可直接发「继续」。 */
+    var sp=isObj(s.partial)?s.partial:null;
+    var rolePartialNote='';
+    if(sp&&(sp.kind==='planner'||sp.kind==='reviewer')){
+      /* 角色半截隔离：不并入主对话历史冒充主 Agent 回答，只明示并清掉；
+       * 明示卡等历史渲染完再追加，否则被 innerHTML 覆盖 */
+      rolePartialNote='上次 '+(sp.kind==='planner'?'Planner 规划':'Reviewer 审查')+
+        '被中断，半截未当作主 Agent 回答并入历史（不宣称已完成该角色）';
+      s.partial=null;s.seq=(+s.seq||0)+1;persistSeq=Math.max(persistSeq,s.seq);
+      lsSet('apkstudio_autosave',JSON.stringify(s)); /* promptVersion 原样保留 */
+      sp=null;
+    }
+    if(sp&&typeof sp.text==='string'&&sp.text&&
+       typeof sp.answer==='string'&&sp.answer.trim()){
+      var lastA=chatHistory.length?chatHistory[chatHistory.length-1]:null;
+      var lastU=chatHistory.length>1?chatHistory[chatHistory.length-2]:null;
+      var already=lastA&&lastA.role==='assistant'&&lastU&&lastU.role==='user'&&
+        lastU.content===sp.text&&lastA.content.indexOf(sp.answer.slice(0,80))===0;
+      if(!already){
+        chatHistory.push({role:'user',content:sp.text});
+        chatHistory.push({role:'assistant',content:sp.answer+
+          '\n（此回答上次被中断，以上为已收到的半截文本，未答完；可发送「继续」）'});
+        if(chatHistory.length>20)chatHistory=chatHistory.slice(-20);
+      }
+      var pt0=pendingTask();
+      /* chat 半截同题清 pending 防重复提问；agent 半截保留 pending
+       * （含快照 id 与重发入口，半截已入历史由用户决定是否重发） */
+      if(pt0&&pt0.text===sp.text&&sp.kind!=='agent')persistPendingTask(null);
+      clearPartial(null);
+      /* 原地更新存档：并入后的 history 写回、partial 清空，其余字段
+       * （wsPath/current/report 尚未恢复）原样保留，绝不在恢复早期
+       * autosave 把它们写空。seq 递增标明这是更新的一次落盘。 */
+      s.history=validHistory(chatHistory);s.partial=null;
+      s.seq=(+s.seq||0)+1;persistSeq=Math.max(persistSeq,s.seq);
+      /* 不盖新戳：s.promptVersion 原样保留，等用户真发下一条再换 */
+      lsSet('apkstudio_autosave',JSON.stringify(s));
+    }
     if(chatHistory.length)
       $('chatLog').innerHTML=chatHistory.map(function(m){
         return m.role==='user'?'<div class="chat-me">'+esc(m.content)+'</div>':'<div class="chat-ai md">'+mdLite(m.content)+'</div>'}).join('');
+    /* 迭代8：恢复存档提示词版本判定（当前版不打扰，未记录不误报过期） */
+    if(rolePartialNote)
+      chatSink.html='<div class="queue-item">ℹ️ '+esc(rolePartialNote)+'</div>';
+    if(chatHistory.length&&pvRestore.state!=='current')
+      chatSink.html='<div class="queue-item">ℹ️ '+esc(pvRestore.note)+'</div>';
     var savedWs=typeof s.wsPath==='string'?s.wsPath:'';
     var savedCurrent=sanitizeCurrent(s.current);
     var savedReport=sanitizeReport(s.report);
@@ -1363,7 +1618,11 @@ function discardPendingTask(){persistPendingTask(null);toast('已丢弃上次中
   // 排队消息恢复：显示但不自动发送，等用户点继续（防被杀后重开突然执行）
   var q=lsJson('apkstudio_queue',null);
   if(isObj(q)&&Array.isArray(q.queue)){
-    chatQueue=q.queue.filter(function(x){return typeof x==='string'&&x}).slice(0,50);
+    var _qAll=q.queue.filter(function(x){return typeof x==='string'&&x});
+    chatQueue=_qAll.slice(0,CHAT_QUEUE_MAX);
+    if(_qAll.length>chatQueue.length)
+      setTimeout(function(){toast('恢复队列超过上限 '+CHAT_QUEUE_MAX+' 条，只恢复前 '+
+        chatQueue.length+' 条，其余 '+(_qAll.length-chatQueue.length)+' 条未恢复（明示不静默）')},600);
     insertHeadCount=Math.max(0,Math.min(chatQueue.length,+q.insertHead||0));
     if(chatQueue.length){queueHold=true;queueHoldReason='上次未发送完';renderQueue()}
   }
@@ -1374,6 +1633,8 @@ function discardPendingTask(){persistPendingTask(null);toast('已丢弃上次中
       esc(new Date(+pt.startedAt||Date.now()).toLocaleString())+'）：'+esc(pt.text.slice(0,200))+
       (pt.text.length>200?'…（共 '+pt.text.length+' 字）':'')+
       (pt.snapId?'\n快照 '+esc(pt.snapId)+'（工作区 '+esc(pt.wsPath||'')+'），可先看变更/回滚':'')+
+      (pt.workMode?'\n原工作模式：'+(pt.workMode==='inject'?'插件注入（不改包）':'改包')+'（重发按原模式，不换模式）':'')+
+      (Array.isArray(pt.injects)&&pt.injects.length?'\n含 '+pt.injects.length+' 条中途插入要求，重发时带回':'')+
       '\n<button class="ghost" onclick="resumePendingTask()">重新发送</button> '+
       '<button class="ghost" onclick="discardPendingTask()">丢弃</button></div>';
   }
@@ -1393,7 +1654,7 @@ function resetEditorState(){
   editPath='';editorDirty=false;editNext=0;editTotal=0;hexOffset=0;hexTotal=0;hexEnd=0;editBase=null;editStale=false;
   setEditMode('none');
   var ec=$('editorCard');if(ec)ec.style.display='none';
-  var ed=$('editor');if(ed)ed.value='';
+  var ed=$('editor');if(ed)ed.value='';refreshEditorView();
   var ip=$('imgPreview');if(ip)ip.innerHTML='';
   ['loadMoreBtn','loadAllBtn','hexPrevBtn','hexNextBtn'].forEach(function(id){
     var e=$(id);if(e)e.style.display='none'});
@@ -1445,7 +1706,7 @@ function openWorkspace(apkPath,pkg,name,curObj){
     $('wsTitle').textContent=prev.wsTitle;
     if(prev.editPath){
       editPath=prev.editPath;editBase=prev.editBase;editNext=prev.editNext;editTotal=prev.editTotal;
-      editorDirty=prev.editorDirty;$('editor').value=prev.editorValue;
+      editorDirty=prev.editorDirty;$('editor').value=prev.editorValue;refreshEditorView();
       $('editorCard').style.display='block';
       $('editorTitle').textContent=prev.editPath.split('/').pop()+(editorDirty?' ●未保存':'');
       setEditMode(prev.editMode);
@@ -1661,6 +1922,9 @@ function renderFiles(){
       if(sort==='mtime')return (b.mtime||0)-(a.mtime||0);
       return a.name.toLowerCase()<b.name.toLowerCase()?-1:1});
     fl.innerHTML=files.length>500?'<div class="small">共 '+files.length+' 项，只显示前 500（已截断显示）</div>':(files.length?'':'空目录');
+    /* 迭代10：500 行先拼 DocumentFragment 再一次挂载，避免逐行 append
+     * 反复触发布局；无 fragment 的环境回退逐行（行为不变）。 */
+    var frag=(document.createDocumentFragment?document.createDocumentFragment():null);
     files.slice(0,500).forEach(function(f){
       var row=document.createElement('div');row.className='file-row';
       row.innerHTML='<div class="file-ico"></div><div class="nm"></div><div class="sz"></div><span style="padding:4px 8px">⋯</span>';
@@ -1670,7 +1934,8 @@ function renderFiles(){
       row.querySelector('.sz').textContent=f.dir?'':fmtSize(f.size);
       row.onclick=function(){openFile(f.path,f.dir)};
       row.lastChild.onclick=function(e){e.stopPropagation();fileMenu(f.path)};
-      fl.appendChild(row)});
+      (frag||fl).appendChild(row)});
+    if(frag)fl.appendChild(frag);
   });
 }
 function markEditorStale(reason){
@@ -1711,9 +1976,9 @@ function loadHexPage(path,offset,gen){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
     h=String(h||'');
-    if(h.indexOf('ERROR')===0){$('editor').value=h;setEditMode('error');
+    if(h.indexOf('ERROR')===0){$('editor').value=h;setEditMode('error');refreshEditorView();
       $('editorHint').textContent=path+' · hex 读取失败';return}
-    $('editor').value=h;
+    $('editor').value=h;refreshEditorView();
     var m=h.match(/\[共 (\d+) 字节，本段 (\d+)-(\d+)\]/);
     if(m){hexTotal=parseInt(m[1],10);hexOffset=parseInt(m[2],10);hexEnd=parseInt(m[3],10)}
     else{hexOffset=offset;hexEnd=offset+HEX_PAGE;hexTotal=0}
@@ -1743,19 +2008,19 @@ function openFile(path,isDir){
   $('editorTitle').textContent=path.split('/').pop();
   $('imgPreview').innerHTML='';refreshLoadBtns(false);
   $('hexPrevBtn').style.display='none';$('hexNextBtn').style.display='none';
-  editorDirty=false;$('editor').oninput=markDirty;$('editor').value='加载中…';
+  editorDirty=false;$('editor').oninput=function(){markDirty();syncEditorGutter()};$('editor').value='加载中…';refreshEditorView();
   $('editorHint').textContent=path+' · 加载中…';
   if(/\.(png|jpe?g|webp|gif)$/.test(ln)){
     var url=String(B.imageDataUrl(path)||'');
     if(gen!==fileGen)return;
     if(url.indexOf('data:')===0)$('imgPreview').innerHTML='<img src="'+url+'" style="max-width:100%;border-radius:12px">';
     else $('imgPreview').textContent=url;
-    $('editor').value='（图片预览，只读，不能保存）';setEditMode('image');
+    $('editor').value='（图片预览，只读，不能保存）';setEditMode('image');refreshEditorView();
     $('editorHint').textContent=path+' · 图片预览（只读）';
     return;
   }
   if(ln.endsWith('androidmanifest.xml')){
-    $('editor').value='（二进制 AXML，只读预览，不能文本保存。用 Manifest 结构化编辑）';
+    $('editor').value='（二进制 AXML，只读预览，不能文本保存。用 Manifest 结构化编辑）';refreshEditorView();
     setEditMode('manifest');$('editorHint').textContent=path+' · Manifest 预览（只读）';
     switchPage('analysis');manifestLoad();return;
   }
@@ -1764,11 +2029,11 @@ function openFile(path,isDir){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
     if(String(r).indexOf('ERROR')===0){loadHexPage(path,0,gen);return}
-    var d;try{d=JSON.parse(r)}catch(e){setEditMode('error');$('editor').value=String(r);return}
+    var d;try{d=JSON.parse(r)}catch(e){setEditMode('error');$('editor').value=String(r);refreshEditorView();return}
     var bad=validRange(d,0);
-    if(bad){setEditMode('error');$('editor').value='ERROR: '+bad;
+    if(bad){setEditMode('error');$('editor').value='ERROR: '+bad;refreshEditorView();
       $('editorHint').textContent=path+' · 读取校验失败';return}
-    $('editor').value=d.content;editNext=+d.next;editTotal=+d.total;
+    $('editor').value=d.content;editNext=+d.next;editTotal=+d.total;refreshEditorView();
     editBase=d.truncated?null:d.content;
     setEditMode(d.truncated?'text-partial':'text-full');
     refreshLoadBtns(d.truncated);
@@ -1790,7 +2055,7 @@ function loadMoreFile(){
     var bad=validRange(d,expected,expectedTotal);
     if(bad){toast(bad);editStale=true;refreshLoadBtns(true);
       $('editorHint').textContent=editorHintText(' · ⚠️ '+bad);return}
-    $('editor').value+=d.content;editNext=+d.next;editTotal=+d.total;
+    $('editor').value+=d.content;editNext=+d.next;editTotal=+d.total;refreshEditorView();
     if(!d.truncated)editBase=$('editor').value;
     setEditMode(d.truncated?'text-partial':'text-full');
     refreshLoadBtns(d.truncated);
@@ -1817,7 +2082,7 @@ function loadAllFile(){
       var bad=validRange(d,expected,expectedTotal);
       if(bad){editLoading=false;toast(bad);editStale=true;refreshLoadBtns(true);
         $('editorHint').textContent=editorHintText(' · ⚠️ '+bad);return}
-      $('editor').value+=d.content;editNext=+d.next;editTotal=+d.total;
+      $('editor').value+=d.content;editNext=+d.next;editTotal=+d.total;refreshEditorView();
       if(!d.truncated)editBase=$('editor').value;
       setEditMode(d.truncated?'text-partial':'text-full');
       if(d.truncated){refreshLoadBtns(true);
@@ -2068,7 +2333,8 @@ function parseResult(r){
       if(o&&['verified','unverified','partial','failed'].indexOf(o.status)>=0)
         return {status:o.status,label:o.statusLabel||resultLabel(o.status),
           message:String(o.message||''),checks:Array.isArray(o.checks)?o.checks:[],
-          warnings:Array.isArray(o.warnings)?o.warnings:[],structured:true,raw:text};
+          warnings:Array.isArray(o.warnings)?o.warnings:[],structured:true,raw:text,
+          data:o}; // 保留后端结构化字段（如 signing），前端只呈现不臆造
     }catch(e){}
   }
   var tier=text.match(/^\[状态:\s*(verified|unverified|partial|failed)\b[^\]]*\]\s*/);
@@ -2087,6 +2353,65 @@ function parseResult(r){
   return {status:'unverified',label:resultLabel('unverified'),
     message:text.replace(/^OK\s*/,''),checks:[],warnings:[],
     structured:false,raw:text};
+}
+/* 迭代8 重打包签名回退真实判定（前端呈现层）。
+ * 后端设计字段（需 Java 配合，见报告）：pack 结果 JSON 顶层
+ *   signing:{requestedMode:'custom'|'debug', mode:'custom'|'debug',
+ *     fallback:boolean, fallbackReason:string, alias:string,
+ *     certSha256:string, certSubject:string, schemes:['v1','v2','v3']}
+ * 现后端无此字段：只呈现 message 原文里明示的别名/指纹/自定义或测试
+ * 签名字样，fallback 一律报 unknown（未确认），绝不前端臆造「未回退」
+ * 或「签名成功」。唯一可判定的不一致：用户请求了自定义 keystore 而
+ * message 明示测试签名——那是原文证据，标 mismatch 并警告。 */
+function packSigningInfo(pr,requestedCustom){
+  pr=pr||{};var msg=String(pr.message||'');
+  var aliasM=msg.match(/签名别名:\s*(\S+)/);
+  var certM=msg.match(/证书 SHA-256 指纹:\s*([0-9A-Fa-f:]+)/);
+  var literal={alias:aliasM?aliasM[1]:'',certSha256:certM?certM[1]:'',
+    custom:msg.indexOf('已用自定义 keystore 签名')>=0,
+    debug:msg.indexOf('测试签名')>=0};
+  var s=(pr.data&&isObj(pr.data.signing))?pr.data.signing:null;
+  if(s){
+    var mode=(s.mode==='custom'||s.mode==='debug')?s.mode:'';
+    var req=(s.requestedMode==='custom'||s.requestedMode==='debug')?s.requestedMode:'';
+    var fb=(typeof s.fallback==='boolean')?s.fallback:null;
+    if(!mode||fb===null)
+      return {structured:true,state:'incomplete',mode:mode,requestedMode:req,
+        fallback:'unknown',alias:strOr(s.alias)||literal.alias,
+        certSha256:strOr(s.certSha256)||literal.certSha256,
+        reason:strOr(s.fallbackReason),
+        text:'签名：后端 signing 字段不完整（mode/fallback 缺失），签名方式与是否回退未确认，不报签名成功'};
+    if(fb)
+      return {structured:true,state:'fallback',mode:mode,requestedMode:req,
+        fallback:true,alias:strOr(s.alias)||literal.alias,
+        certSha256:strOr(s.certSha256)||literal.certSha256,
+        reason:strOr(s.fallbackReason),
+        text:'⚠️ 签名已回退：请求 '+(req||'未知')+' → 实际 '+mode+
+          (s.fallbackReason?'，原因：'+s.fallbackReason:'，后端未给回退原因')+
+          '；产物不是按请求签名方式签的，安装/升级前注意签名不一致'};
+    return {structured:true,state:'as-requested',mode:mode,requestedMode:req,
+      fallback:false,alias:strOr(s.alias)||literal.alias,
+      certSha256:strOr(s.certSha256)||literal.certSha256,reason:'',
+      text:'签名：'+(mode==='custom'?'自定义 keystore':'内置测试签名')+
+        '（后端 signing 字段确认，未回退'+(req?'，请求 '+req:'')+'）'};
+  }
+  if(requestedCustom&&literal.debug&&!literal.custom)
+    return {structured:false,state:'mismatch',mode:'debug',requestedMode:'custom',
+      fallback:'unknown',alias:literal.alias,certSha256:literal.certSha256,reason:'',
+      text:'⚠️ 签名与请求不一致：已填自定义 keystore，但产物 message 明示测试签名'+
+        (literal.alias?'（别名 '+literal.alias+'）':'')+
+        '；后端未返回 signing 结构化字段，是否回退/为何未按自定义签名未确认，不得宣称自定义签名成功'};
+  var parts=[];
+  if(literal.custom)parts.push('message 明示已用自定义 keystore 签名');
+  else if(literal.debug)parts.push('message 明示测试签名（与原版不同，安装前先卸载原版）');
+  else parts.push('message 未明示签名方式');
+  if(literal.alias)parts.push('别名 '+literal.alias);
+  return {structured:false,state:'unconfirmed',
+    mode:literal.custom?'custom':(literal.debug?'debug':''),
+    requestedMode:requestedCustom?'custom':'debug',
+    fallback:'unknown',alias:literal.alias,certSha256:literal.certSha256,reason:'',
+    text:'签名：'+parts.join('，')+
+      '；后端未返回 signing 结构化字段，是否回退未确认（前端不臆造）'};
 }
 function formatResult(r){
   var p=(r&&typeof r==='object'&&r.status)?r:parseResult(r);
@@ -2445,6 +2770,7 @@ function packVersion(v,onDone){
       var pr=parseResult(r);
       var warns=manifestWarningsOf(r);
       var text=formatResult(pr);
+      if(pr.status!=='failed')text+='\n'+packSigningInfo(pr,!!ks[0]).text;
       if(pr.status==='failed'&&/倒退/.test(pr.message)){
         var cur=(pr.message.match(/当前\s*([0-9]+)/)||[])[1];
         text+='\n可操作改法（二选一）：① 把 versionCode 输入框改成大于当前值'+(cur?' '+cur:'')+
@@ -2764,12 +3090,13 @@ function mcpPost(m,bodyObj,sessionId,opts){
     onId:function(id){if(run)run.mcpHttpId=id}
   }).then(function(r){
     delete mcpPending[pendId];
+    if(r.unconfirmed&&run)run.unconfirmedStop=true; /* MCP 取消未确认不吞 */
     var sid='';
     try{var hj=JSON.parse(r.headers||'{}');
       sid=hj['mcp-session-id']||hj['Mcp-Session-Id']||''}catch(e){}
     return {ok:r.ok,status:r.status,data:parseMcpBody(r.body,bodyObj.id),
       body:String(r.body||''),sessionId:sid||sessionId||'',
-      cancelled:!!r.cancelled,timedOut:!!r.timedOut};
+      cancelled:!!r.cancelled,timedOut:!!r.timedOut,unconfirmed:!!r.unconfirmed};
   });
 }
 var mcpReqSeq=0;
@@ -2803,13 +3130,19 @@ function mcpSaveServer(idx,orig,fields){
 function mcpInitialize(m,opts){
   return mcpRpc(m,'initialize',{protocolVersion:'2024-11-05',capabilities:{},
     clientInfo:{name:'apk-ai-studio',version:APP_VERSION}},'',opts).then(function(r){
-    if(r.cancelled)return {ok:false,cancelled:true,error:'已取消'};
+    if(r.cancelled)return {ok:false,cancelled:true,unconfirmed:!!r.unconfirmed,
+      error:'已取消'+(r.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'')};
+    if(r.timedOut)return {ok:false,timedOut:true,unconfirmed:!!r.unconfirmed,
+      error:'initialize 超时'+(r.unconfirmed?'（Java 未确认终止，迟到结果已丢弃）':'（已取消并确认）')};
     if(!r.ok||!isObj(r.data)||r.data.error||!isObj(r.data.result))
       return {ok:false,error:'initialize 失败（结构不合法）：'+mcpErrText(r),status:r.status};
     var sid=r.sessionId||'';
     return mcpNotify(m,sid,opts).then(function(nr){
       var warn='';
-      if(nr.cancelled)return {ok:false,cancelled:true,error:'已取消'};
+      if(nr.cancelled)return {ok:false,cancelled:true,unconfirmed:!!nr.unconfirmed,
+        error:'已取消'+(nr.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'')};
+      if(nr.timedOut)return {ok:false,timedOut:true,unconfirmed:!!nr.unconfirmed,
+        error:'notifications/initialized 超时'+(nr.unconfirmed?'（Java 未确认终止，迟到结果已丢弃）':'（已取消并确认）')};
       if(nr.sessionId)sid=nr.sessionId; // session 轮换：后续请求用新 id
       if(!nr.ok||(nr.data&&nr.data.error))
         warn='notifications/initialized 失败：'+mcpErrText(nr)+'（已继续拉工具，部分服务器不支持通知时可忽略）';
@@ -2817,7 +3150,10 @@ function mcpInitialize(m,opts){
       function nextPage(){
         var params=cursor?{cursor:cursor}:{};
         return mcpRpc(m,'tools/list',params,sid,opts).then(function(r2){
-          if(r2.cancelled)return {ok:false,cancelled:true,error:'已取消'};
+          if(r2.cancelled)return {ok:false,cancelled:true,unconfirmed:!!r2.unconfirmed,
+            error:'已取消'+(r2.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'')};
+          if(r2.timedOut)return {ok:false,timedOut:true,unconfirmed:!!r2.unconfirmed,
+            error:'tools/list 超时'+(r2.unconfirmed?'（Java 未确认终止，迟到结果已丢弃）':'（已取消并确认）')};
           if(!r2.ok||!isObj(r2.data)||r2.data.error||!isObj(r2.data.result)||
              !Array.isArray(r2.data.result.tools))
             return {ok:false,error:'tools/list 失败（结构不合法，tools 不是数组）：'+mcpErrText(r2),status:r2.status,sessionId:sid};
@@ -2922,12 +3258,16 @@ function callMcpToolInner(fullName,args,run){
   function doCall(sessionId,retried,retry429){
     return mcpRpc(m,'tools/call',{name:toolName,arguments:args||{}},sessionId,opts)
     .then(function(r){
-      if(r.cancelled)return 'ERROR: MCP 调用已取消';
+      if(r.cancelled)return 'ERROR: MCP 调用已取消'
+        +(r.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'');
       if(r.sessionId&&r.sessionId!==sessionId)
         mcpSaveServer(serverIndex,m,{sessionId:r.sessionId}); // session 轮换回存（服务器已删则不存）
       if(!retried&&mcpSessionInvalid(r,!!sessionId)){
         return mcpInitialize(m,opts).then(function(init){
-          if(init.cancelled)return 'ERROR: MCP 调用已取消';
+          if(init.cancelled)return 'ERROR: MCP 调用已取消'
+            +(init.unconfirmed?'（Java 未确认终止，不宣称已确认停止）':'');
+          if(init.timedOut)return 'ERROR: MCP 重新连接超时'
+            +(init.unconfirmed?'未确认终止（Java 未在宽限内确认，迟到结果已丢弃）':'（已取消并确认）');
           if(!init.ok)return 'ERROR: MCP session 失效且重新连接失败：'+init.error;
           mcpSaveServer(serverIndex,m,{tools:init.tools,sessionId:init.sessionId});
           return doCall(init.sessionId,true).then(function(txt){
@@ -2935,10 +3275,22 @@ function callMcpToolInner(fullName,args,run){
         });
       }
       // 429=未受理可安全重试（5xx/断网可能已执行有副作用，不自动重发防重复）
-      if(r.status===429&&(retry429||0)<2)
-        return new Promise(function(res){setTimeout(function(){
-          res(doCall(sessionId,retried,(retry429||0)+1))},2000*((retry429||0)+1))});
-      if(r.timedOut)return 'ERROR: MCP 调用超时（已取消并确认），可重试或换工具';
+      if(r.status===429&&(retry429||0)<2){
+        if(run&&run.stopped)return 'ERROR: MCP 调用已取消（429 重试等待期停止，未重发）';
+        return new Promise(function(res){
+          var pendId='mcpRetry'+(++seq);
+          var timer=setTimeout(function(){
+            delete mcpPending[pendId];
+            if(run&&run.stopped){res('ERROR: MCP 调用已取消（429 重试等待期停止，未重发）');return}
+            res(doCall(sessionId,retried,(retry429||0)+1));
+          },2000*((retry429||0)+1));
+          if(run)mcpPending[pendId]={run:run,cancel:function(){
+            clearTimeout(timer);delete mcpPending[pendId];
+            res('ERROR: MCP 调用已取消（429 重试等待期停止，未重发）');}};
+        });}
+      if(r.timedOut)return r.unconfirmed
+        ?'ERROR: MCP 调用超时未确认终止（Java 未在宽限内确认，迟到结果已丢弃）'
+        :'ERROR: MCP 调用超时（已取消并确认），可重试或换工具';
       if(r.data&&r.data.error)return 'ERROR: MCP 调用失败：'+mcpErrText(r);
       if(!r.ok)return 'ERROR: MCP 调用失败 HTTP '+r.status+' '+String(r.body||'').slice(0,1000);
       if(r.data&&isObj(r.data.result)){
@@ -2985,6 +3337,13 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'resource_lookup',description:'按资源名或 ID 查 resources.arsc 条目与引用',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}},
  {type:'function',function:{name:'validate_changes',description:'校验当前工作区修改：Manifest 解析/dex 结构/arsc 复读逐项报告，未验证明示',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'ai_memory_rebuild',description:'由真实分析重建工作区 .ai/ 项目记忆七文件（带时间与来源）',parameters:{type:'object',properties:{}}}},
+ {type:'function',function:{name:'smali_export',description:'导出类或方法的 smali 文本（自研反汇编子集，未覆盖指令/try 以标记明示，含标记拒绝补丁；非 baksmali/JADX）',parameters:{type:'object',properties:{className:{type:'string'},methodName:{type:'string'},signature:{type:'string'},dexName:{type:'string'}},required:['className']}}},
+ {type:'function',function:{name:'smali_validate',description:'校验 smali 文本（类/方法/指令片段），错误带行号，超出汇编子集明示',parameters:{type:'object',properties:{text:{type:'string'}},required:['text']}}},
+ {type:'function',function:{name:'smali_patch_method',description:'方法级 smali 补丁：汇编子集写回 dex，不长于原 insns 原地写、更长仅无 map_list 的 dex 可重定位加长（带 map_list 的真实 dex 拒绝，ART 会拒载尾部追加）、引用须已存在、try 方法拒绝；内存校验通过才落盘并复读验证，失败不落盘',parameters:{type:'object',properties:{className:{type:'string'},methodName:{type:'string'},signature:{type:'string'},smali:{type:'string'},dexName:{type:'string'}},required:['className','methodName','smali']}}},
+ {type:'function',function:{name:'arsc_entries',description:'列 resources.arsc 字符串条目（resId/package/type/key/config/value）',parameters:{type:'object',properties:{limit:{type:'integer'}}}}},
+ {type:'function',function:{name:'arsc_entry_edit',description:'按 resId 改已有字符串资源条目值（任意长度，整池重建，落盘复读+一致性检查；新增资源条目未实现）',parameters:{type:'object',properties:{resId:{type:'string'},value:{type:'string'}},required:['resId','value']}}},
+ {type:'function',function:{name:'arsc_replace_any_length',description:'arsc 全局池整串精确匹配任意长度替换（整池重建，落盘复读+一致性检查）',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
+ {type:'function',function:{name:'arsc_consistency',description:'resources.arsc 结构与引用一致性检查',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'lsposed_plugin_list',description:'列插件中心现有 LSPosed 插件配置（按目标包分组，报已打开/已关闭数；用户在插件中心改的开关以此为准）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志、method_hook 方法 Hook（须 cls+method，可 log_args 记录参数、return_value 修改返回值）或 toast 屏幕提示（text 提示文字，默认注入成功，Hook Activity.onCreate 弹 Toast）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','method_hook','toast']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},return_value:{type:'string',description:'method_hook 返回值规格 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void，留空只记录不替换'},log_args:{type:'boolean',description:'记录方法参数与原返回值'},enabled:{type:'boolean'}},required:['action']}}},
  {type:'function',function:{name:'lsposed_probe_log',description:'抓 BRIDGE_OK/INJECTED/HOOK_FAIL 注入日志（带时间标注）确认插件是否真进目标进程；旧日志/无时间不得宣称注入成功',parameters:{type:'object',properties:{}}}}
@@ -3035,10 +3394,25 @@ var TOOL_CATEGORY={},READONLY_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(
 function toolEnvelope(name,result){
   if(typeof TaskEngine==='undefined'||!TaskEngine.makeEnvelope)return String(result);
   var pr=parseResult(result);
+  /* 信封本身限长 1200：旧版默认 8000 生成后再整串 slice(0,6000)，
+   * 会把信封 JSON 从中间截断成非法 JSON 回给模型 */
   return TaskEngine.envelopeToJson(TaskEngine.makeEnvelope({
     operation:name,status:pr.status,
     success:pr.status==='verified',
-    data:pr.message,error:pr.status==='failed'?pr.message:null}));
+    data:pr.message,error:pr.status==='failed'?pr.message:null,
+    maxLength:1200}),1200);
+}
+/* Envelope 接线：回模型的结果首行带统一信封（status/success 档位），
+ * partial/unverified 的 success=false，模型不得宣称成功。 */
+function toolResultForModel(name,result){
+  var text=String(result==null?'':result);
+  var env=toolEnvelope(name,text);
+  if(env===text)return text.slice(0,6000);
+  var head='[工具信封] '+env+'\n';
+  if(head.length+text.length<=6000)return head+text;
+  var room=Math.max(0,6000-head.length-60);
+  return head+text.slice(0,room)+
+    '\n…(工具结果共 '+text.length+' 字，已截断显示前 '+room+' 字，信封完整未截)';
 }
 function schemaTypeName(v){
   if(v===null)return 'null';if(Array.isArray(v))return 'array';return typeof v}
@@ -3127,8 +3501,11 @@ function validateToolArgs(name,args){
   return '';
 }
 var CONFIRM_TOOLS={};Object.keys(TOOL_SPECS).forEach(function(n){if(TOOL_SPECS[n].confirm)CONFIRM_TOOLS[n]=1});
-function confirmToolIfNeeded(name,args){
-  if(!confirmExecOn())return true;
+function confirmToolIfNeeded(name,args,run){
+  var collab=!!(run&&run.modeCfg&&run.modeCfg.confirmBeforeWrite);
+  if(!confirmExecOn()&&!collab)return true;
+  if(collab&&!confirmExecOn()&&typeof toolIsWrite==='function'&&!toolIsWrite(name))
+    return true; /* 协作模式只确认写操作，只读不打扰 */
   /* write_file/replace_text 的确认延后到 diff 预览之后（见 confirmDiffIfNeeded），
      不在看 diff 前先确认、预览后无拒绝机会。 */
   if(name==='write_file'||name==='replace_text')return true;
@@ -3138,9 +3515,10 @@ function confirmToolIfNeeded(name,args){
 }
 /* diff 审批：确认开关开时先展开 diff 预览再 confirm，拒绝不落盘；
    开关关时仍展开预览记录、直接执行。返回 {ok,el}，el 供事后更新成败标签。 */
-function confirmDiffIfNeeded(path,oldStr,newStr){
-  var el=showDiff(path,oldStr,newStr,confirmExecOn()?'落盘前预览·待确认':'落盘前预览');
-  if(!confirmExecOn())return {ok:true,el:el};
+function confirmDiffIfNeeded(path,oldStr,newStr,run){
+  var needConfirm=confirmExecOn()||!!(run&&run.modeCfg&&run.modeCfg.confirmBeforeWrite);
+  var el=showDiff(path,oldStr,newStr,needConfirm?'落盘前预览·待确认':'落盘前预览');
+  if(!needConfirm)return {ok:true,el:el};
   if(confirm('AI 要修改 '+path+'，diff 已在上方对话区展开预览（未落盘）。\n确定写入？'))
     return {ok:true,el:el};
   if(!updateDiffLabel(el,'已拒绝·未落盘'))
@@ -3151,7 +3529,44 @@ function diffOutcome(el,path,okLabel,failLabel,ok){
   if(updateDiffLabel(el,ok?okLabel:failLabel))return;
   chatSink.html='<div class="queue-item">'+(ok?'✅ ':'❌ ')+esc(path)+'（'+esc(ok?okLabel:failLabel)+'）</div>';
 }
+/* 迭代9 写操作串行锁：所有非只读工具（含能力未知的 MCP，保守按写）
+ * 共用一把 FIFO 锁，diff 预览确认也在锁内（预览与落盘之间不被另一写
+ * 操作插队改文件）。只读工具不进锁可并行。排队等待明示，不假装已执行。
+ * 锁实现 TaskEngine.createWriteLock（task.js 纯逻辑，有单测）。 */
+var toolWriteLock=(typeof TaskEngine!=='undefined'&&TaskEngine.createWriteLock)
+  ?TaskEngine.createWriteLock():null;
+function toolIsWrite(name){
+  name=String(name||'');
+  if(name.indexOf('mcp__')===0)return true;
+  var spec=TOOL_SPECS[name];
+  if(!spec)return true; // 未知工具保守按写串行
+  return !spec.readOnly;
+}
 function runToolAsync(name,args,run){
+  if(run&&run.stopped)return Promise.resolve('ERROR: 已取消（未执行 '+name+'）');
+  if(!toolWriteLock||!toolIsWrite(name))return runToolAsyncInner(name,args,run);
+  var owner=(run&&run.snapOwner)||'manual';
+  var acquireP=toolWriteLock.acquire(owner,String(name),function(wait){
+    chatSink.html='<div class="queue-item queue-head">⏳ 写操作排队等待串行锁（FIFO）：'+esc(name)+
+      '（当前持有 '+(wait.holder?esc(wait.holder.label):'?')+
+      '，队列 '+wait.queueLength+'；点停止可取消等待，未执行不假装）</div>';
+  });
+  if(run){ /* 停止时取消等待者，不占死 chain */
+    if(!run.lockCancelFns)run.lockCancelFns=[];
+    run.lockCancelFns.push(acquireP.cancel);
+  }
+  return acquireP.then(function(release){
+    if(run&&run.stopped){release();return 'ERROR: 已取消（等待写锁期间停止，未执行 '+name+'）'}
+    return Promise.resolve().then(function(){return runToolAsyncInner(name,args,run)})
+      .then(function(r){release();return r},
+            function(e){release();throw e});
+  },function(e){
+    if(e&&e.code==='LOCK_CANCELLED')
+      return 'ERROR: 已取消（等待写串行锁时停止，未执行 '+name+'）';
+    throw e;
+  });
+}
+function runToolAsyncInner(name,args,run){
   return new Promise(function(resolve){
     try{
       name=String(name||'');
@@ -3160,7 +3575,7 @@ function runToolAsync(name,args,run){
       if(verr){resolve('ERROR: '+verr);return}
       var modeBlock=modeToolBlockReason(name,args,run&&run.workMode,wsPath);
       if(modeBlock){resolve('ERROR: '+modeBlock);return}
-      if(!confirmToolIfNeeded(name,args)){resolve('用户拒绝');return}
+      if(!confirmToolIfNeeded(name,args,run)){resolve('用户拒绝');return}
       if(name.indexOf('mcp__')===0){
         // MCP 拒绝/抛错走 ERROR 回传，Promise 必须 settle（旧版无 catch 会挂死 Agent）
         Promise.resolve().then(function(){return callMcpTool(name,args,run)})
@@ -3171,7 +3586,7 @@ function runToolAsync(name,args,run){
       if(name==='project_memory_write'){
         var plan=projectMemoryWritePlan(projectMemory(),args.content,args.mode,!!wsPath);
         if(plan.error){resolve('ERROR: '+plan.error);return}
-        if(!lsSet(projectStoreKey('project_memory'),plan.value)){resolve('ERROR: 项目记忆写入本机存储失败');return}
+        if(!projectStoreSet('project_memory',plan.value)){resolve('ERROR: 项目记忆写入本机存储失败');return}
         loadProjectMemoryUi();
         resolve('项目记忆已保存到当前工作区（'+plan.mode+'，共 '+plan.value.length+' 字）；仅存本机。');return}
       if(name==='lsposed_plugin_list'){resolve(lsposedAiList());return}
@@ -3244,11 +3659,11 @@ function runToolAsync(name,args,run){
         // 不把新内容整表当新增行冒充 diff；确认开关开时仍须先确认才落盘
         var diffEl=null;
         if(oldErr){
-          if(confirmExecOn()&&!confirm('AI 要写入 '+args.path+'，旧内容不可读、diff 不可比（'+
+          if((confirmExecOn()||(run&&run.modeCfg&&run.modeCfg.confirmBeforeWrite))&&!confirm('AI 要写入 '+args.path+'，旧内容不可读、diff 不可比（'+
               oldErr.slice(0,120)+'）。\n确定写入？'))
             return '用户拒绝（旧内容不可读、diff 不可比，未落盘）';
         }else{
-          var appr=confirmDiffIfNeeded(args.path,oldStr,args.content);
+          var appr=confirmDiffIfNeeded(args.path,oldStr,args.content,run);
           diffEl=appr.el;
           if(!appr.ok)return '用户拒绝（已预览 diff，未落盘）';
           if(run&&run.stopped){diffOutcome(diffEl,args.path,'已写入','已取消·未落盘',false);
@@ -3275,7 +3690,7 @@ function runToolAsync(name,args,run){
           if(oldStr.indexOf('ERROR')!==0){
             var parts=oldStr.split(args.expected_old);
             if(parts.length-1===(args.expected_count||1)){
-              var appr2=confirmDiffIfNeeded(patchPath,oldStr,parts.join(args.replacement));
+              var appr2=confirmDiffIfNeeded(patchPath,oldStr,parts.join(args.replacement),run);
               diffEl=appr2.el;previewed=true;
               if(!appr2.ok)return '用户拒绝（已预览 diff，未落盘）';
             }else if(confirmExecOn()&&!confirm('AI 要精确补丁 '+patchPath+
@@ -3321,6 +3736,9 @@ function runToolAsync(name,args,run){
             var pr=parseResult(r);
             var m=pr.message.match(/产物路径: (.+)/);
             var text=formatResult(pr);
+            if(pr.status!=='failed')
+              text+='\n'+packSigningInfo(pr,!!$('ksPath').value.trim()).text+
+                '\n（签名回退判定只认后端 signing 字段/message 原文；未确认时不要向用户宣称按请求签名成功）';
             var packPath=m?m[1].trim():'';
             if(packPath&&/\.apk$/i.test(packPath)&&packPath.indexOf('…')<0&&pr.status!=='failed'){
               lastPackPath=packPath;
@@ -3376,6 +3794,13 @@ function runToolAsync(name,args,run){
       else if(name==='dex_index')call=bridgeCall('dexIndex',[wsPath],run);
       else if(name==='dex_xref')call=bridgeCall('dexXref',[wsPath,args.kind,args.query],run);
       else if(name==='method_detail')call=bridgeCall('methodDetail',[wsPath,args.className,args.methodName],run);
+      else if(name==='smali_export')call=bridgeCall('smaliExport',[wsPath,args.className,args.methodName||'',args.signature||'',args.dexName||''],run);
+      else if(name==='smali_validate')call=bridgeCall('smaliValidate',[args.text],run).then(function(r){return formatResult(r)});
+      else if(name==='smali_patch_method')call=bridgeCall('smaliPatch',[wsPath,args.className,args.methodName,args.signature||'',args.smali,args.dexName||''],run).then(function(r){return formatResult(r)});
+      else if(name==='arsc_entries')call=bridgeCall('arscEntries',[wsPath,args.limit||200],run);
+      else if(name==='arsc_entry_edit')call=bridgeCall('arscEntryEdit',[wsPath,String(args.resId),args.value],run).then(function(r){return formatResult(r)});
+      else if(name==='arsc_replace_any_length')call=bridgeCall('arscReplaceAnyLength',[wsPath,args.old,args.new],run).then(function(r){return formatResult(r)});
+      else if(name==='arsc_consistency')call=bridgeCall('arscConsistency',[wsPath],run).then(function(r){return formatResult(r)});
       else if(name==='compare_apk')call=bridgeCall('compareApk',[args.a,args.b],run);
       else if(name==='workspace_stats')call=bridgeCall('workspaceStats',[wsPath],run);
       else if(name==='build_history')call=bridgeCall('buildHistory',[wsPath],run);
@@ -3409,6 +3834,9 @@ function stopAgent(){
   else if(run.httpId&&B&&B.httpCancel)safeCancel(function(){B.httpCancel(run.httpId)});
   safeCancel(function(){cancelMcpRequests(run)}); // 只取消本 run 的 MCP，等真实回调
   safeCancel(function(){cancelBridgeByOwner(run)}); // 快照/工具：等 __bridgeCallback
+  if(run.lockCancelFns)run.lockCancelFns.slice().forEach(function(fn){
+    safeCancel(fn)}); /* 写锁等待者直接取消，未执行的写不排队复活 */
+  if(run.retryTimer){clearTimeout(run.retryTimer);run.retryTimer=null}
   if(B&&B.cancelAgentCalls)safeCancel(function(){B.cancelAgentCalls()});
   if(run.finished)return; // 取消同步回调已收尾
   if(!agentInFlight(run)){
@@ -3778,42 +4206,90 @@ function agentModeCfg(){
   if(isNaN(rr)||rr<0)rr=5;rr=Math.min(rr,20);
   var tt=parseInt(lsGet('apkstudio_tool_timeout')||'300',10);
   if(isNaN(tt)||tt<10)tt=300;tt=Math.min(tt,3600);
-  return {mode:m,repairRounds:rr,toolTimeoutSec:tt};
+  /* 模式配置真实生效项：maxParallel 管同批只读并行上限；
+   * collab 写前确认；repairRounds 管 HTTP 429/5xx 自动重试上限；
+   * toolTimeoutSec 管 run_command/终端/注册表（长工具按规格上限，明示）。 */
+  return {mode:m,repairRounds:rr,toolTimeoutSec:tt,
+    maxParallel:m==='expert'?1:(m==='collab'?2:3),
+    confirmBeforeWrite:m==='collab'||m==='expert'};
 }
 function saveAgentModeSel(){
-  var m=$('agentModeSel');if(m)lsSet('apkstudio_agent_mode_sel',m.value);
-  var r=$('repairRounds');if(r)lsSet('apkstudio_repair_rounds',String(r.value||'5'));
-  var t=$('toolTimeoutSec');if(t)lsSet('apkstudio_tool_timeout',String(t.value||'300'));
-  renderTaskCenter();toast('Agent 模式已保存：'+agentModeCfg().mode);
+  var ok=true;
+  var m=$('agentModeSel');if(m&&!lsSet('apkstudio_agent_mode_sel',m.value))ok=false;
+  var r=$('repairRounds');if(r&&!lsSet('apkstudio_repair_rounds',String(r.value||'5')))ok=false;
+  var t=$('toolTimeoutSec');if(t&&!lsSet('apkstudio_tool_timeout',String(t.value||'300')))ok=false;
+  renderTaskCenter(); /* 输入框回滚到真存档值 */
+  if(!ok){toast('Agent 模式保存失败（本机存储不可用/配额不足），未全部保存，当前生效：'+
+    agentModeCfg().mode+' · 修复 '+agentModeCfg().repairRounds+' 轮 · 工具超时 '+
+    agentModeCfg().toolTimeoutSec+' 秒');return}
+  toast('Agent 模式已保存：'+agentModeCfg().mode+'（下个任务生效；修复重试上限 '+
+    agentModeCfg().repairRounds+' 轮，只读并行上限 '+agentModeCfg().maxParallel+'）');
 }
 function taskPlanV35(){
-  var p=lsJson(projectStoreKey('task_plan_v35'),null);
+  var p=projectStoreJson('task_plan_v35',null);
   return isObj(p)&&Array.isArray(p.steps)?p:null;
 }
 function saveTaskPlan(goal,steps){
   if(!Array.isArray(steps)||!steps.length)return 'ERROR: task_plan steps 不能为空';
-  var norm=steps.slice(0,100).map(function(x,i){
+  if(steps.length>100)return 'ERROR: task_plan steps 最多 100 步，收到 '+steps.length+' 步，已拒绝未保存';
+  for(var di=0;di<steps.length;di++){
+    var dx=steps[di];
+    var dxFields=isObj(dx)?['dependsOn','deps','dependencies']
+      .filter(function(k){return dx[k]!==undefined}):[];
+    var dxDeps=dxFields.length?dx[dxFields[0]]:undefined;
+    if(isObj(dx)&&dxFields.some(function(k){
+         return !Array.isArray(dx[k])||
+           dx[k].some(function(d){return typeof d!=='string'||!d})}))
+      return 'ERROR: task_plan 步骤 '+(dx.id||('s'+(di+1)))+
+        ' 的 dependsOn 须为步骤 id 字符串数组，收到非数组/非字符串已拒绝未保存（不静默丢依赖）';
+    if(dxFields.length>1&&dxFields.some(function(k){
+         var a=dx[k],b=dxDeps;return a.some(function(d){return b.indexOf(d)<0})||b.some(function(d){return a.indexOf(d)<0})}))
+      return 'ERROR: task_plan 步骤 '+(dx.id||('s'+(di+1)))+
+        ' 同时给了 dependsOn/deps/dependencies 且不一致，已拒绝未保存（不静默丢依赖）';
+  }
+  var norm=steps.map(function(x,i){
     x=isObj(x)?x:{title:String(x)};
+    var tool=String(x.tool||'');
     return {id:String(x.id||('s'+(i+1))),title:String(x.title||x.text||'步骤'+(i+1)).slice(0,300),
-      dependsOn:Array.isArray(x.dependsOn)?x.dependsOn.map(String):[],
-      tool:String(x.tool||''),risk:String(x.risk||''),verify:String(x.verify||''),
-      artifact:String(x.artifact||''),readOnly:x.readOnly===true,
+      dependsOn:Array.isArray(x.dependsOn)?x.dependsOn.slice():Array.isArray(x.deps)?x.deps.slice():Array.isArray(x.dependencies)?x.dependencies.slice():[],
+      tool:tool,risk:String(x.risk||''),verify:String(x.verify||x.verification||''),
+      artifact:String(x.artifact||''),
+      /* readOnly 按工具规格，不信模型自报：write_file 报 true 仍是写；
+       * 无工具的纯步骤才用自报值，未知工具按写处理 */
+      readOnly:tool?!!(TOOL_SPECS[tool]&&TOOL_SPECS[tool].readOnly)
+        :(typeof x.readOnly==='boolean'?x.readOnly:false),
+      optional:x.optional===true,
       status:'queued',output:'',error:'',startedAt:0,endedAt:0};});
-  var ids={};for(var i=0;i<norm.length;i++){
-    if(ids[norm[i].id])return 'ERROR: task_plan 步骤 id 重复: '+norm[i].id;
-    ids[norm[i].id]=1;}
-  for(var j=0;j<norm.length;j++)for(var k=0;k<norm[j].dependsOn.length;k++)
-    if(!ids[norm[j].dependsOn[k]])return 'ERROR: task_plan 依赖不存在: '+norm[j].dependsOn[k];
-  if(typeof topoSortSteps==='function'){
-    var sorted=topoSortSteps(norm);
-    if(!sorted||sorted.length!==norm.length)return 'ERROR: task_plan 依赖成环，已拒绝';}
-  var plan={goal:String(goal||'').slice(0,1000),steps:norm,createdAt:Date.now(),
-    mode:agentModeCfg().mode,repairRounds:agentModeCfg().repairRounds};
-  if(!lsSet(projectStoreKey('task_plan_v35'),JSON.stringify(plan)))
-    return 'ERROR: 任务计划保存失败（存储不可用）';
+  /* Scheduler/Planner 接线：重复 id/自依赖/缺失依赖/依赖环/未知工具一律拒绝，
+   * 不保存、不宣称已写入。validatePlan 校验，topoSort 给执行序。 */
+  var order=null,warnings=[];
+  if(typeof TaskEngine!=='undefined'&&TaskEngine.validatePlan){
+    var known=AGENT_TOOLS_V26.map(function(t){return t.function.name})
+      .concat(Object.keys(mcpTools||{}),['result_validate']);
+    var v=TaskEngine.validatePlan(norm.map(function(x){
+      return Object.assign({},x,{verification:x.verify,
+        expectedArtifacts:x.artifact?[x.artifact]:[]})}),
+      {knownTools:known});
+    if(!v.ok)return 'ERROR: task_plan 校验拒绝，未保存：'+v.errors.join('；');
+    order=v.order;warnings=v.warnings||[];
+  }else{
+    var ids={};for(var i=0;i<norm.length;i++){
+      if(ids[norm[i].id])return 'ERROR: task_plan 步骤 id 重复: '+norm[i].id;
+      ids[norm[i].id]=1;}
+    for(var j=0;j<norm.length;j++)for(var k=0;k<norm[j].dependsOn.length;k++)
+      if(!ids[norm[j].dependsOn[k]])return 'ERROR: task_plan 依赖不存在: '+norm[j].dependsOn[k];
+  }
+  var cfg=agentModeCfg();
+  var plan={goal:String(goal||'').slice(0,1000),steps:norm,order:order,
+    createdAt:Date.now(),mode:cfg.mode,repairRounds:cfg.repairRounds};
+  if(!projectStoreSet('task_plan_v35',JSON.stringify(plan)))
+    return 'ERROR: 任务计划保存失败（本机存储不可用/配额不足），未写入';
   renderTaskCenter();
   return '结构化计划已保存（'+norm.length+' 步，模式 '+plan.mode+
-    '，自动修复上限 '+plan.repairRounds+' 轮）；按依赖顺序执行，写操作串行、只读可并行，逐步用 task_step 更新状态。';
+    '，自动修复重试上限 '+plan.repairRounds+' 轮）；按依赖顺序执行，'+
+    '同批连续只读工具真并行（上限 '+cfg.maxParallel+'）、写工具 FIFO 串行锁，'+
+    '逐步用 task_step 更新状态（标 done 须带 output 证据）。'+
+    (warnings.length?'\n⚠️ 计划警告：'+warnings.slice(0,5).join('；'):'');
 }
 function updateTaskStep(id,status,output,error){
   var plan=taskPlanV35();if(!plan)return 'ERROR: 暂无结构化计划，先 task_plan';
@@ -3821,16 +4297,40 @@ function updateTaskStep(id,status,output,error){
   if(allowed.indexOf(status)<0)return 'ERROR: status 须为 '+allowed.join('/');
   var step=null;plan.steps.forEach(function(x){if(x.id===String(id))step=x});
   if(!step)return 'ERROR: 步骤不存在: '+id;
-  if(status==='done'&&step.dependsOn.some(function(d){
-    var dep=plan.steps.filter(function(x){return x.id===d})[0];
-    return dep&&dep.status!=='done'&&dep.status!=='skipped'}))
-    return 'ERROR: 依赖未完成，不能标 done（防假完成）';
+  var transitions={queued:['running','paused','skipped','cancelled','done','failed'],
+    running:['paused','done','failed','cancelled'],
+    paused:['queued','running','skipped','cancelled','failed'],
+    done:[],failed:['queued','skipped'],skipped:['queued'],cancelled:['queued']};
+  if(step.status!==status&&!(transitions[step.status]||[]).includes(status))
+    return 'ERROR: 步骤 '+id+' 状态为 '+step.status+'，不能转到 '+status+
+      '（终态 done 不可改；failed/skipped/cancelled 先回 queued 重做）';
+  function depBlockers(){
+    return (step.dependsOn||[]).filter(function(d){
+      var dep=plan.steps.filter(function(x){return x.id===d})[0];
+      if(!dep)return true;
+      if(dep.status==='done')return false;
+      if(dep.status==='skipped'&&dep.optional)return false;
+      return true;});}
+  if(status==='running'&&depBlockers().length)
+    return 'ERROR: 依赖未完成（'+depBlockers().join(',')+'），不能标 running';
+  if(status==='done'){
+    if(depBlockers().length)
+      return 'ERROR: 依赖未完成（'+depBlockers().join(',')+
+        '），不能标 done（防假完成；skipped 仅 optional 步骤可满足依赖）';
+    var evidence=(output!==undefined?String(output):String(step.output||'')).trim();
+    if(!evidence)
+      return 'ERROR: 标 done 须带 output 证据（产物路径/验证结果），无证据不标完成';
+    if(error!==undefined&&String(error).trim())
+      return 'ERROR: 标 done 不能同时带 error；失败请标 failed';
+  }
   step.status=status;
   if(output!==undefined)step.output=String(output).slice(0,2000);
   if(error!==undefined)step.error=String(error).slice(0,2000);
   if(status==='running'&&!step.startedAt)step.startedAt=Date.now();
   if(['done','failed','skipped','cancelled'].indexOf(status)>=0)step.endedAt=Date.now();
-  lsSet(projectStoreKey('task_plan_v35'),JSON.stringify(plan));
+  if(!projectStoreSet('task_plan_v35',JSON.stringify(plan))){
+    renderTaskCenter(); /* 回读旧存档显示，不假装已更新 */
+    return 'ERROR: 步骤状态保存失败（本机存储不可用/配额不足），未保存，仍为旧状态';}
   renderTaskCenter();
   var done=plan.steps.filter(function(x){return x.status==='done'}).length;
   return '步骤 '+id+' → '+status+'（进度 '+done+'/'+plan.steps.length+
@@ -3842,12 +4342,43 @@ function renderTaskCenter(){
   var r=$('repairRounds');if(r)r.value=cfg.repairRounds;
   var t=$('toolTimeoutSec');if(t)t.value=cfg.toolTimeoutSec;
   var hint=$('agentModeHint');
-  if(hint)hint.textContent=cfg.mode==='auto'?'自动：自主规划/执行/验证，高影响或不明确时暂停询问'
-    :cfg.mode==='collab'?'协作：分析自主，大规模重构/高影响操作先说明'
-    :'专家：模型/工具/轮数/超时按配置执行';
+  if(hint)hint.textContent=(cfg.mode==='auto'
+    ?'自动：自主规划/执行/验证；同批只读并行上限 3，写 FIFO 串行'
+    :cfg.mode==='collab'
+    ?'协作：只读并行上限 2；写操作执行前确认（diff/参数预览）'
+    :'专家：单步串行（并行上限 1），写前确认')+
+    '；自动修复=HTTP 429/5xx 重试上限 '+cfg.repairRounds+' 轮（0=不重试）；'+
+    '单工具超时 '+cfg.toolTimeoutSec+' 秒用于 run_command/终端/注册表，'+
+    'pack/install 等长工具按规格上限。配置下个任务生效。';
+  renderRoleProfileSelects();renderMultiAgentChip();
   var out=$('taskPlanOut');if(!out)return;
   var plan=taskPlanV35();
-  if(!plan){out.textContent='暂无结构化计划（Agent 用 task_plan 工具创建）';return}
+  var multi=multiAgentState();
+  var lockState=(typeof toolWriteLock!=='undefined'&&toolWriteLock)?toolWriteLock.state():null;
+  var extra='';
+  if(multi){
+    extra+='<br>🧑‍🤝‍🧑 多 Agent：Planner '+
+      esc((multi.planner&&multi.planner.status)||'未运行')+
+      (multi.planner&&multi.planner.model?'（'+esc(multi.planner.model)+'）':'')+
+      ' · Reviewer '+esc((multi.reviewer&&multi.reviewer.status)||'未运行')+
+      (multi.reviewer&&multi.reviewer.model?'（'+esc(multi.reviewer.model)+'）':'')+
+      (multi.reviewer&&multi.reviewer.verdict?' · 结论 '+esc(multi.reviewer.verdict):'');
+  }
+  if(lockState&&(lockState.locked||lockState.queueLength))
+    extra+='<br>🔒 写串行锁：'+(lockState.locked?'持有 '+esc(lockState.holder.label):'空闲')+
+      '，排队 '+lockState.queueLength;
+  if(!plan){out.innerHTML='暂无结构化计划（Agent 用 task_plan 工具创建）'+extra;return}
+  /* Scheduler 接线：显示下一批可运行步骤（依赖满足、只读可并行/写串行） */
+  if(typeof TaskEngine!=='undefined'&&TaskEngine.createScheduler){
+    try{
+      var sched=TaskEngine.createScheduler({steps:plan.steps.map(function(x){
+        return Object.assign({},x,{verification:x.verify})})},
+        {mode:cfg.mode,maxParallel:cfg.maxParallel,depSatisfiedBySkipped:false});
+      var nxt=sched.nextRunnable(cfg.maxParallel);
+      if(nxt.length)extra+='<br>▶️ 下一批可运行：'+nxt.map(function(x){
+        return esc(x.id)+(x.readOnly?'(只读)':'(写·串行)')}).join('、');
+    }catch(e){extra+='<br>⚠️ 计划调度校验异常：'+esc(e.message||e)}
+  }
   var done=plan.steps.filter(function(x){return x.status==='done'}).length;
   var icon={queued:'⏳',running:'▶️',paused:'⏸',done:'✅',failed:'❌',skipped:'⏭',cancelled:'⛔'};
   out.innerHTML='<b>目标：</b>'+esc(plan.goal)+'<br>进度 '+done+'/'+plan.steps.length+
@@ -3855,7 +4386,7 @@ function renderTaskCenter(){
       return (icon[x.status]||'•')+' '+esc(x.id)+' '+esc(x.title)+
         (x.tool?' · 工具 '+esc(x.tool):'')+
         (x.dependsOn.length?' · 依赖 '+esc(x.dependsOn.join(',')):'')+
-        (x.error?' · 错误 '+esc(x.error.slice(0,120)):'')}).join('<br>');
+        (x.error?' · 错误 '+esc(x.error.slice(0,120)):'')}).join('<br>')+extra;
 }
 function taskCenterPause(){if(typeof pauseAgent==='function')pauseAgent();
   else toast('当前无可暂停的 Agent 任务（暂停在对话页 Agent 运行时可用）')}
