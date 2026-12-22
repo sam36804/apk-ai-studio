@@ -78,7 +78,18 @@ public class MainActivity extends Activity {
     }
 
     private void drainJsQueue() {
+        int drained = 0;
         while (true) {
+            // 节流：单帧最多投递 20 条，余下下一帧，防高频重绘打满 UI
+            if (++drained > 20) {
+                synchronized (jsQueue) {
+                    if (jsQueue.isEmpty()) { jsDrainScheduled = false; return; }
+                }
+                if (webView != null) webView.postDelayed(new Runnable() {
+                    public void run() { drainJsQueue(); }
+                }, 16);
+                return;
+            }
             String js;
             synchronized (jsQueue) {
                 js = jsQueue.poll();
@@ -195,6 +206,18 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() { moveTaskToBack(true); }
 
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // 系统内存压力时先释放 dex 索引缓存（可重建），降 OOM 闪退概率；
+        // 不清任务/快照，任务恢复记录在 localStorage 不受影响。
+        try { if (bridge != null) bridge.trimMemory(); } catch (Throwable ignored) {}
+    }
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        try { if (bridge != null) bridge.trimMemory(); } catch (Throwable ignored) {}
+    }
     @Override
     protected void onDestroy() {
         KeepAliveService.setWanted(false);
@@ -1322,6 +1345,18 @@ public class MainActivity extends Activity {
         /** dex 索引单条目哈希缓存：同内容 dex 不重复读入/重建（v3.9.3）。 */
         private final DexIndexCache<DexIndex> dexIndexCache =
                 new DexIndexCache<DexIndex>();
+        /** 内存压力降载：清 dex 索引缓存（租约中的等释放后 close）。 */
+        public void trimMemory() { dexIndexCache.clear(); }
+        /** OOM 兜底：释放 dex 缓存 + 诊断数字 + 裁剪快照提示，
+         *  任务记录已落盘可重开恢复，不硬扛二次 OOM。 */
+        private String oomDiagnostic() {
+            trimMemory();
+            System.gc();
+            return "（OOM 兜底：已释放 dex 索引缓存，堆已用 "
+                    + MemoryGuard.usedHeap() + "/" + MemoryGuard.maxHeap()
+                    + "；请缩小分析范围/清理快照后重试，"
+                    + "中断任务重开 App 可恢复发送）";
+        }
         /**
          * 统一 per-workspace 锁：打包/编辑/shell/合并/解包/快照回滚/
          * fileOp/manifestEdit/arsc/dex 替换全部同一把（可中断等待）。
@@ -1612,7 +1647,8 @@ public class MainActivity extends Activity {
         private void emitBridgeCallback(String id, String result) {
             jsCallback("window.__bridgeCallback && window.__bridgeCallback("
                     + JSONObject.quote(id) + ","
-                    + JSONObject.quote(result == null ? "" : result) + ")");
+                    + JSONObject.quote(MemoryGuard.truncateForWebView(
+                            result == null ? "" : result)) + ")");
         }
 
         @JavascriptInterface
@@ -1665,8 +1701,7 @@ public class MainActivity extends Activity {
                         result = "ERROR: " + e.getClass().getSimpleName()
                                 + (m == null || m.isEmpty() ? "" : ": " + m)
                                 + (e instanceof OutOfMemoryError
-                                    ? "（内存不足：dex 索引已按文件哈希缓存，"
-                                      + "请关掉其他应用后重试，或缩小分析范围）"
+                                    ? oomDiagnostic()
                                     : "");
                     } finally {
                         currentCallId.remove();
@@ -5823,6 +5858,12 @@ public class MainActivity extends Activity {
                         new ArrayList<String>();
                 int total = 0;
                 int substringTotal = 0;
+                long dexTotal = 0;
+                for (File f : dexes) dexTotal += f.length();
+                if (!MemoryGuard.canHoldWhole(MemoryGuard.usedHeap(),
+                        MemoryGuard.maxHeap(), dexTotal))
+                    return Verify.failed(MemoryGuard.refuseMessage(
+                            "全部 dex 预检", dexTotal));
                 for (File f : dexes) {
                     checkInterrupted();
                     byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
@@ -6605,7 +6646,7 @@ public class MainActivity extends Activity {
                 if (!activeSnap.set(ws, id, owner, ticket))
                     return Verify.failed("快照创建失败: 已有更新的任务登记，"
                             + "本快照未生效（无快照不可回滚）");
-                // cleanLimits 接线：自动保留最近 10 个完好快照（损坏/active/
+                // cleanLimits 接线：自动保留最近 3 个/总量<=300MB/30天，保底最近1个（损坏/active/
                 // .begin 不删）；本次快照与当前 active 都保护，迟到旧 begin
                 // 的清理不误删新任务 active。清理失败不影响快照已创建。
                 try {
@@ -6614,7 +6655,9 @@ public class MainActivity extends Activity {
                     protect.add(id);
                     String cur = activeSnap.protectIdFor(ws);
                     if (cur != null) protect.add(cur);
-                    Snapshot.cleanLimits(new File(ws), 10, 0, 0, protect);
+                    Snapshot.cleanLimits(new File(ws), 3,
+                            300L * 1024 * 1024, 30L * 24 * 3600 * 1000,
+                            protect, 1);
                 } catch (Exception ignored) {}
                 return id;
             } catch (Exception e) {
@@ -6755,6 +6798,19 @@ public class MainActivity extends Activity {
                     new DexIndexCache.Loader<DexIndex>() {
                 public DexIndex load() throws Throwable {
                     checkInterrupted();
+                    // 内存守卫：堆高压先 GC 复查，临界仍高则明示拒绝建
+                    // 索引，不硬扛到 OOM 闪退中断任务（索引可稍后重试）。
+                    if (MemoryGuard.heapPressure(MemoryGuard.usedHeap(),
+                            MemoryGuard.maxHeap())) {
+                        System.gc();
+                        if (MemoryGuard.heapCritical(MemoryGuard.usedHeap(),
+                                MemoryGuard.maxHeap()))
+                            throw new IllegalStateException(
+                                "内存守卫：堆已用 " + MemoryGuard.usedHeap()
+                                + "/" + MemoryGuard.maxHeap()
+                                + "，暂不建 dex 索引以防 OOM 闪退，"
+                                + "请关掉其他应用或稍后重试");
+                    }
                     try {
                         return DexIndex.fromFiles(fs);
                     } catch (IllegalStateException e) {
@@ -7579,6 +7635,10 @@ public class MainActivity extends Activity {
                 StringBuilder sb = new StringBuilder();
                 File arsc = new File(ws, "resources.arsc");
                 if (arsc.exists()) {
+                    if (!MemoryGuard.canHoldWhole(MemoryGuard.usedHeap(),
+                            MemoryGuard.maxHeap(), arsc.length()))
+                        return "ERROR: " + MemoryGuard.refuseMessage(
+                                "resources.arsc", arsc.length());
                     byte[] data = java.nio.file.Files.readAllBytes(arsc.toPath());
                     java.util.List<Arsc.Entry> hits = Arsc.listStrings(data, q, 100);
                     sb.append("arsc 字符串命中 ").append(hits.size())

@@ -84,6 +84,13 @@ public class HookEntry extends XposedModule {
     private final java.util.Set<String> hookedMethodKeys =
             new java.util.HashSet<String>();
     private String processName = "";
+    /** 每包最新配置键（seq|pkg|哈希）：有界重试只重试最新配置，
+     *  被新配置取代的旧重试直接放弃，不复活已关插件。 */
+    private final java.util.Map<String, String> latestConfigKeyByPkg =
+            new java.util.HashMap<String, String>();
+    /** 已排程重试键（pkg|配置键）：attach 兜底与重试链不重复排。 */
+    private final java.util.Set<String> retryPending =
+            new java.util.HashSet<String>();
 
     public HookEntry() {}
 
@@ -204,6 +211,11 @@ public class HookEntry extends XposedModule {
     }
 
     private void applyConfig(String text, String pkg, ClassLoader cl) {
+        applyConfig(text, pkg, cl, 0);
+    }
+
+    private void applyConfig(final String text, final String pkg,
+                             final ClassLoader cl, final int attempt) {
         long seq = PluginConfig.seqOf(text);
         // 旧 seq 晚到忽略：新配置已关掉的插件不被旧配置复活。
         synchronized (latestSeqByPkg) {
@@ -228,6 +240,9 @@ public class HookEntry extends XposedModule {
                 return;
             }
             appliedConfigs.add(guardKey);
+        }
+        synchronized (latestConfigKeyByPkg) {
+            latestConfigKeyByPkg.put(pkg, guardKey);
         }
         List<PluginConfig.Plugin> active = PluginConfig.applicable(
                 PluginConfig.parse(text), pkg);
@@ -294,6 +309,56 @@ public class HookEntry extends XposedModule {
             log("[LSPilot] INJECTED config apply partial, guard released"
                     + " for attach retry seq=" + seq
                     + " pkg=" + pkg + " pid=" + Process.myPid());
+            scheduleHookRetry(text, pkg, cl, guardKey, attempt);
+        }
+    }
+
+    /** 动态类有界重试：目标类未加载时延迟重应用同一配置，
+     *  间隔/上限见 PluginConfig.hookRetryDelayMs；已被新配置
+     *  取代则放弃（latestConfigKeyByPkg 不符），防旧配置复活。 */
+    private void scheduleHookRetry(final String text, final String pkg,
+                                   final ClassLoader cl,
+                                   final String guardKey,
+                                   final int attempt) {
+        final long delay = PluginConfig.hookRetryDelayMs(attempt);
+        if (delay < 0) {
+            log("[LSPilot] HOOK_FAIL hook retry exhausted attempts="
+                    + attempt + " pkg=" + pkg
+                    + " pid=" + Process.myPid());
+            return;
+        }
+        final String retryKey = pkg + "|" + guardKey;
+        synchronized (retryPending) {
+            if (!retryPending.add(retryKey)) return;
+        }
+        try {
+            new Handler(Looper.getMainLooper()).postDelayed(
+                    new Runnable() {
+                @Override public void run() {
+                    synchronized (retryPending) {
+                        retryPending.remove(retryKey);
+                    }
+                    synchronized (latestConfigKeyByPkg) {
+                        if (!guardKey.equals(
+                                latestConfigKeyByPkg.get(pkg))) {
+                            log("[LSPilot] INJECTED hook retry skipped"
+                                    + " superseded pkg=" + pkg);
+                            return;
+                        }
+                    }
+                    log("[LSPilot] INJECTED hook retry attempt="
+                            + (attempt + 1) + " pkg=" + pkg
+                            + " pid=" + Process.myPid());
+                    applyConfig(text, pkg, cl, attempt + 1);
+                }
+            }, delay);
+            log("[LSPilot] INJECTED hook retry scheduled attempt="
+                    + (attempt + 1) + " delayMs=" + delay
+                    + " pkg=" + pkg);
+        } catch (Throwable t) {
+            synchronized (retryPending) { retryPending.remove(retryKey); }
+            log("[LSPilot] HOOK_FAIL hook retry schedule failed pkg="
+                    + pkg + " err=" + t);
         }
     }
 
@@ -564,11 +629,10 @@ public class HookEntry extends XposedModule {
             int count = 0;
             int failed = 0;
             int skipped = 0;
-            for (Method m : clazz.getDeclaredMethods()) {
-                if (!p.method.equals(m.getName())) continue;
-                if (!PluginConfig.signatureMatches(p.signature, m))
-                    continue;
-                if (m.isSynthetic() || m.isBridge()) continue;
+            // 继承方法：父类/接口声明也解析（最近声明优先，
+            // 私有/异包包私有不取），见 PluginConfig。
+            for (Method m : PluginConfig.resolveHookMethods(
+                    clazz, p.method, p.signature)) {
                 count++;
                 if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)
                         && p.returnSpec != null
@@ -588,7 +652,7 @@ public class HookEntry extends XposedModule {
                     }
                 }
                 String overloadKey = pkg + "|" + PluginConfig.identityKey(p) + "|"
-                        + p.cls + "." + p.method
+                        + m.getDeclaringClass().getName() + "." + p.method
                         + PluginConfig.methodSignature(m);
                 synchronized (hookedMethodKeys) {
                     if (hookedMethodKeys.contains(overloadKey))

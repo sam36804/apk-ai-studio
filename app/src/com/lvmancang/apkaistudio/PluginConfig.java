@@ -321,6 +321,88 @@ public final class PluginConfig {
     }
 
     /**
+     * 继承方法解析（v4.4.19）：插件填子类、方法实际声明在父类/
+     * 接口时也能 Hook，不再只查 getDeclaredMethods 报无此方法。
+     * 顺序：目标类→父类链→接口（类声明优先于接口 default，
+     * 与 Java 派发一致）；同名同参数（不含返回值，协变重写）
+     * 只取最近声明，防父子类双装拦截器重复触发。跳过
+     * synthetic/bridge/abstract（无方法体）；继承来的 private
+     * 不取（那不是子类成员，Hook 它会波及所有子类），包私有
+     * 只在与目标类同包时取。签名过滤沿用 signatureMatches。
+     * 某层 getDeclaredMethods 因参数类型缺失抛 LinkageError
+     * 时跳过该层继续，不让一层坏掉全盘失败。
+     */
+    public static List<java.lang.reflect.Method> resolveHookMethods(
+            Class<?> clazz, String name, String signature) {
+        List<java.lang.reflect.Method> out =
+                new ArrayList<java.lang.reflect.Method>();
+        if (clazz == null || name == null || name.isEmpty()) return out;
+        List<Class<?>> order = new ArrayList<Class<?>>();
+        for (Class<?> c = clazz; c != null; c = c.getSuperclass())
+            order.add(c);
+        // 接口 BFS：类链各层接口及其父接口，排在类链之后
+        java.util.Set<Class<?>> seenIface =
+                new java.util.HashSet<Class<?>>();
+        List<Class<?>> queue = new ArrayList<Class<?>>();
+        for (Class<?> c : order)
+            for (Class<?> i : c.getInterfaces())
+                if (seenIface.add(i)) queue.add(i);
+        for (int qi = 0; qi < queue.size(); qi++) {
+            Class<?> i = queue.get(qi);
+            order.add(i);
+            for (Class<?> p : i.getInterfaces())
+                if (seenIface.add(p)) queue.add(p);
+        }
+        java.util.Set<String> seenSig = new java.util.HashSet<String>();
+        String targetPkg = packageOf(clazz);
+        for (Class<?> decl : order) {
+            java.lang.reflect.Method[] ms;
+            try { ms = decl.getDeclaredMethods(); }
+            catch (Throwable t) { continue; }
+            for (java.lang.reflect.Method m : ms) {
+                if (!name.equals(m.getName())) continue;
+                if (m.isSynthetic() || m.isBridge()) continue;
+                int mod = m.getModifiers();
+                if (java.lang.reflect.Modifier.isAbstract(mod)) continue;
+                if (decl != clazz) {
+                    if (java.lang.reflect.Modifier.isPrivate(mod))
+                        continue;
+                    boolean pkgPrivate =
+                            !java.lang.reflect.Modifier.isPublic(mod)
+                            && !java.lang.reflect.Modifier.isProtected(mod);
+                    if (pkgPrivate && !targetPkg.equals(packageOf(decl)))
+                        continue;
+                }
+                if (!signatureMatches(signature, m)) continue;
+                String sig = methodSignature(m);
+                String key = name + sig.substring(0, sig.indexOf(')') + 1);
+                if (!seenSig.add(key)) continue;
+                out.add(m);
+            }
+        }
+        return out;
+    }
+
+    private static String packageOf(Class<?> c) {
+        String n = c.getName();
+        int dot = n.lastIndexOf('.');
+        return dot < 0 ? "" : n.substring(0, dot);
+    }
+
+    /**
+     * 动态类有界重试间隔（v4.4.19）：目标类在 packageReady/
+     * attach 时还没加载（动态 dex/懒加载）时，旧逻辑只靠
+     * attach 兜底重试一次，之后永不生效。attempt 为已重试
+     * 次数（0 起），返回下次延迟 ms；超限返回 -1 停止，
+     * 不无限轮询目标进程。
+     */
+    public static long hookRetryDelayMs(int attempt) {
+        long[] delays = {2000L, 5000L, 15000L, 30000L};
+        if (attempt < 0 || attempt >= delays.length) return -1L;
+        return delays[attempt];
+    }
+
+    /**
      * 回调门控（纯逻辑）：该插件身份是否仍在当前生效清单里。
      * 旧配置先装的 Hook 撤不掉，靠回调时查这里：插件被关掉、
      * 删除、改类/方法/文字后，旧回调直接放行原方法、不打日志、

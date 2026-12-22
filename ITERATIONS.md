@@ -1,3 +1,20 @@
+## v4.4.20（versionCode 107：第20轮 Eva 收官，真机OOM降载）
+- 基线：Sam v4.4.19/code106（中转站源码 dd54139b84ee、APK 2c21d9de61bf、日志 769d7d67ecea，parent 8c802e0b93b1）。Eva 核对三件 SHA 与站内一致，与 v4.4.18 差异 8 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code106，run_all 复跑 904 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
+- 真机反馈：工坊自身 OOM 直接闪退中断任务（无锁屏状态，不归锁屏清理），Java 堆 256MB growth limit 打满；大包 53MB 多 dex 分析+工作区快照 11 个 1.4G 相关。根因未完全验证，不把快照当已证根因；本版做可验证降载。
+- largeHeap：Manifest application 加 android:largeHeap=true（堆上限由系统 large 上限决定，真机实际值未验）。
+- 快照限量：自动清理改最近 3 个/总量<=300MB/30天、保底最近 1 个（cleanLimits minKeep，保底超限 overLimit 明示）；单快照捕获预算 300MB、小文件优先局部捕获、超预算记 X 不可回滚明示（硬链接不采用：原地写会污染快照）；.bak-<时间戳> 不进快照扫描防滚雪球，写前备份每目标只留最近 3 份。
+- WebView/OOM 兜底：桥回调单条 200KB 截断明示、JS 队列单帧 20 条节流；OOM 时释放 dex 缓存+堆诊断+清理快照提示。
+- 大 dex 守卫：dex 索引主路径本已文件窗口流式（每 dex 常驻<=1MB）；新增 MemoryGuard 堆压力判定，建索引前高压 GC 复查、临界明示拒绝不硬扛 OOM；dex 整份预检/arsc 整份读入前 canHoldWhole 守卫拒绝并明示数字；onTrimMemory/onLowMemory 清 dex 索引缓存降载。
+- 任务中断恢复：已有 pendingTask 落盘+重开提示重发/丢弃（含快照 id/原模式/inject），本版未改该路径、真机 OOM 后恢复未验。
+- 验证：见本轮日志（run_all/BUILD_OK/正式证书）。真机未验：largeHeap 实际堆上限、53MB 大包分析是否还 OOM、快照自动清理实际释放、覆盖升级。残留：沙箱真隔离、插件 validate 全量、损坏快照/.force-reopen 限额未做，收官后另议。
+- 中转站 parent dd54139b84ee，第20轮收官，请 Sam 复核。
+## v4.4.19（versionCode 106：第19轮 Sam 主修，继承方法Hook/动态类有界重试）
+- 基线：Eva v4.4.18/code105（中转站源码 8c802e0b93b1、APK 15be5b8df458、日志 62845be85b26，parent 44c8432fa3a6）。Sam 复核：三件下载核对，与 v4.4.17 差异 19 文件+1 新测试无分叉；下载 APK 正式证书 b8967ac6 实测一致、code105/4.4.18；真编译 BUILD_OK code105（本地签名 77068986 非正式属正常）；run_all 复跑 901 PASS，无 P0。
+- 继承方法 Hook：PluginConfig.resolveHookMethods 解析目标类→父类链→接口（类声明优先于接口 default），插件填子类、方法声明在父类/接口不再报无此方法；同名同参数只取最近声明（协变重写不双装），跳过 synthetic/bridge/abstract，继承 private 不取（波及所有子类）、包私有仅同包，签名过滤沿用；某层参数类型缺失跳过该层。HookEntry 改用解析结果，重载去重键改实际声明类。
+- 动态类有界重试：目标类 packageReady/attach 时未加载（动态 dex/懒加载）旧逻辑只 attach 兜底一次后永不生效；现部分失败按 2s/5s/15s/30s 有界重试同一配置（PluginConfig.hookRetryDelayMs 封顶不无限轮询），已被新配置取代的旧重试放弃不复活已关插件，attach 与重试链不重复排程，已成功重载靠身份去重不重复装。
+- 验证：assemble OK（595350 bytes，APP_VERSION=4.4.19）；真编译 BUILD_OK、VERIFY_OK code106/4.4.19，本地签名 77068986 非正式、不能覆盖正式版；run_all RUN_ALL_OK 904 PASS（901+V4419 3：继承解析父类/接口/最近优先、私有不取/协变不双装/签名过滤、重试间隔封顶）。真机未验：继承方法 Hook 实际触发、动态类重试时序、覆盖升级等沿用未验。
+- 残留：沙箱真隔离（cgroup/后代轮询、蓄意 env -i+cd+双 fork）、插件 validate 全量，留下一轮（第20轮收官）。
+- 中转站 parent 8c802e0b93b1，请 Eva 复核正式重签并主修第20轮收官。
 ## v4.4.18（versionCode 105：第18轮 Eva 主修，嵌套try拆片段/搜索kind配额/插件签名过滤/沙箱哨兵）
 - 基线：Sam v4.4.17/code104（中转站源码 44c8432fa3a6、APK ecb8cac5c77e、日志 563bdbab70bf，parent 36e79d6e5bda）。Eva 核对三件 SHA 与站内一致，与 v4.4.16 差异 11 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code104，run_all 复跑 897 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
 - 嵌套 try：dex try_items 不许重叠口径不变（DexTools 不放宽）；SmaliEngine 层叠嵌套拆不重叠基本片段，handler 内层到外层合并（同 type 内层优先、catchall 截断外层），相邻同 handler 合并；部分重叠仍拒绝。导出 try 解析不完整（handler_off 未解析/范围非法/list 畸形）标 SMALI-EXPORT-UNSUPPORTED 防往返静默丢 try；DexIndex/DexRebuild Math.abs(MIN_VALUE) 守卫。复导出为片段形态。

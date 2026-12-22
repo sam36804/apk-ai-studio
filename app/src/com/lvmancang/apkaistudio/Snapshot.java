@@ -71,6 +71,9 @@ public class Snapshot {
     private static final String META = "meta.properties";
     private static final String CAPTURED = "captured.txt";
     private static final String FILES = "files";
+    /** 单快照捕获预算（P0 降载）：整区 shell 捕获不再无上限复制
+     *  2.2GB 工作区；超预算文件记 X 不可回滚并明示。测试可调小。 */
+    public static volatile long captureBudgetBytes = 300L * 1024 * 1024;
 
     /** 顶层排除表（与 Packer 打包排除的顶层项保持一致）。 */
     private static final String[] EXCLUDED_TOP = {
@@ -311,7 +314,9 @@ public class Snapshot {
             captureRel(root, dir, rel);
         } else {
             Map<String, String> captured = readCaptured(dir);
-            captureOne(root, dir, rel, readMeta(dir), captured);
+            long used = dirSize(new File(dir, FILES));
+            captureOne(root, dir, rel, readMeta(dir), captured,
+                    Math.max(0, captureBudgetBytes - used));
             writeCaptured(dir, captured);
         }
     }
@@ -540,6 +545,15 @@ public class Snapshot {
     public static synchronized String cleanLimits(File ws, int maxCount,
                                                   long maxTotalBytes, long maxAgeMillis,
                                                   java.util.Set<String> protectIds) {
+        return cleanLimits(ws, maxCount, maxTotalBytes, maxAgeMillis,
+                protectIds, 0);
+    }
+    /** 同 cleanLimits，另保底最近 minKeep 个完好快照永不删（字节/年龄
+     *  超限也只报告 overLimit，不删最近回滚点）。 */
+    public static synchronized String cleanLimits(File ws, int maxCount,
+                                                  long maxTotalBytes, long maxAgeMillis,
+                                                  java.util.Set<String> protectIds,
+                                                  int minKeep) {
         File root = requireWs(ws);
         List<String> valid = new ArrayList<String>();
         Map<String, Long> sizes = new LinkedHashMap<String, Long>();
@@ -556,6 +570,14 @@ public class Snapshot {
             } catch (RuntimeException e) {
                 corrupt++;
             }
+        }
+        // 保底最近 minKeep 个：并入 protect（计入占用、跳过删除）
+        if (minKeep > 0 && !valid.isEmpty()) {
+            java.util.Set<String> merged = new java.util.HashSet<String>();
+            if (protectIds != null) merged.addAll(protectIds);
+            for (int i = Math.max(0, valid.size() - minKeep);
+                    i < valid.size(); i++) merged.add(valid.get(i));
+            protectIds = merged;
         }
         // protect 不在最近 maxCount 个里时额外保留（与 clean 的 keep+protect 一致）
         int countLimit = maxCount;
@@ -609,6 +631,9 @@ public class Snapshot {
             if (!kept.isEmpty()) r += " protectedActive=" + joinComma(kept);
         }
         if (deleteFailed) r += " deleteFailed=1";
+        boolean stillOver = (maxTotalBytes > 0 && total > maxTotalBytes)
+                || (maxCount >= 0 && valid.size() > countLimit);
+        if (stillOver) r += " overLimit=1 totalBytes=" + total;
         return r;
     }
 
@@ -746,10 +771,23 @@ public class Snapshot {
         Scan now = scan(root, meta.files);
         Set<String> keys = new LinkedHashSet<String>(meta.files.keySet());
         keys.addAll(now.files.keySet());
-        for (String rel : keys) {
+        java.util.List<String> sorted = new java.util.ArrayList<String>(keys);
+        // 局部优先：小文件先捕获，预算内尽量多文件可回滚；大文件超预算记 X
+        java.util.Collections.sort(sorted, new java.util.Comparator<String>() {
+            public int compare(String a, String b) {
+                Entry ea = meta.files.get(a), eb = meta.files.get(b);
+                long sa = ea == null ? 0 : ea.size;
+                long sb = eb == null ? 0 : eb.size;
+                return sa < sb ? -1 : (sa > sb ? 1 : a.compareTo(b));
+            }
+        });
+        long budget = captureBudgetBytes;
+        long used = dirSize(new File(dir, FILES));
+        for (String rel : sorted) {
             if (prefix != null && !rel.equals(prefix)
                     && !rel.startsWith(prefix + "/")) continue;
-            captureOne(root, dir, rel, meta, captured);
+            used += captureOne(root, dir, rel, meta, captured,
+                    Math.max(0, budget - used));
         }
         for (String rel : now.links.keySet()) {
             if (prefix != null && !rel.startsWith(prefix + "/")) continue;
@@ -758,13 +796,17 @@ public class Snapshot {
         writeCaptured(dir, captured);
     }
 
-    private static void captureOne(File root, File dir, String rel,
-                                   Meta meta, Map<String, String> captured) {
-        if (captured.containsKey(rel)) return; // 只存第一次
+    /** 返回本次实际复制字节数（预算扣减用）。超预算记 X 不复制。 */
+    private static long captureOne(File root, File dir, String rel,
+                                   Meta meta, Map<String, String> captured,
+                                   long budgetLeft) {
+        if (captured.containsKey(rel)) return 0; // 只存第一次
         Entry before = meta.files.get(rel);
         File cur = new File(root, rel);
         if (before == null) {
             captured.put(rel, "A"); // 任务前不存在，回滚时删除
+        } else if (before.size > budgetLeft) {
+            captured.put(rel, "X"); // 超单快照捕获预算，不复制（降载明示）
         } else if (!cur.isFile() || isSymlink(cur)) {
             captured.put(rel, "X"); // 已被删/换成链接或目录，来不及捕获
         } else if (cur.length() != before.size
@@ -781,7 +823,7 @@ public class Snapshot {
             if (!sha256(tmp).equals(before.sha256)) {
                 tmp.delete();
                 captured.put(rel, "X"); // 复制期间被改，副本不可信
-                return;
+                return 0;
             }
             if (dest.exists()) dest.delete();
             if (!tmp.renameTo(dest)) {
@@ -789,7 +831,9 @@ public class Snapshot {
                 tmp.delete();
             }
             captured.put(rel, "C");
+            return before.size;
         }
+        return 0;
     }
 
     private static String rollbackChange(File root, File dir, Meta meta,
@@ -1375,7 +1419,14 @@ public class Snapshot {
         for (String ex : EXCLUDED_TOP) {
             if (ex.equals(top)) return true;
         }
-        return false;
+        // 写前备份 <名>.bak-<14位时间戳>[-序号] 不进快照扫描：
+        // 否则历代 .bak 被每个新快照再复制一份滚雪球（真机 1.4G 相关）。
+        String base = rel.substring(rel.lastIndexOf('/') + 1);
+        return base.matches(".*\\.bak-[0-9]{14}(-[0-9]+)?");
+    }
+    /** 是否写前备份命名（供 .bak 保留上限清理与测试）。 */
+    public static boolean isBakName(String name) {
+        return name != null && name.matches(".*\\.bak-[0-9]{14}(-[0-9]+)?");
     }
 
     private static void ensureInside(File parent, File child) {

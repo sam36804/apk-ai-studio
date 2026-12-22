@@ -3391,7 +3391,29 @@ public class SmaliEngine {
                 tmp.delete();
             }
         }
+        pruneBak(dir, target.getName(), 3);
         return snapshot.getAbsolutePath();
+    }
+    /** .bak 保留上限：同目标只留最近 keep 份写前备份，旧的删。
+     *  删除失败不影响已写回结果（下次再清），不抛错冒充写失败。 */
+    static void pruneBak(File dir, String targetName, int keep) {
+        try {
+            File[] kids = dir.listFiles();
+            if (kids == null) return;
+            java.util.List<File> baks = new java.util.ArrayList<File>();
+            String prefix = targetName + ".bak-";
+            for (File f : kids)
+                if (f.isFile() && f.getName().startsWith(prefix)
+                        && Snapshot.isBakName(f.getName())) baks.add(f);
+            java.util.Collections.sort(baks,
+                    new java.util.Comparator<File>() {
+                        public int compare(File a, File b) {
+                            return a.getName().compareTo(b.getName());
+                        }
+                    });
+            for (int i = 0; i < baks.size() - Math.max(0, keep); i++)
+                baks.get(i).delete();
+        } catch (Throwable ignored) {}
     }
 
     /**
