@@ -1647,8 +1647,96 @@ public class MainActivity extends Activity {
         private void emitBridgeCallback(String id, String result) {
             jsCallback("window.__bridgeCallback && window.__bridgeCallback("
                     + JSONObject.quote(id) + ","
-                    + JSONObject.quote(MemoryGuard.truncateForWebView(
+                    + JSONObject.quote(trimBridgeResult(
                             result == null ? "" : result)) + ")");
+        }
+        /** 桥回调限长：纯文本可硬截断并明示；结构化 JSON 绝不切字符串
+         *  （v4.4.20 切坏 JSON 致大文本/搜索/目录解析失败），须解析后
+         *  按条目删减数组尾部、截长字符串字段，标 truncated 再序列化。 */
+        private String trimBridgeResult(String result) {
+            if (result.length() <= MemoryGuard.WEBVIEW_MAX_CHARS) return result;
+            String t = result.trim();
+            try {
+                if (t.startsWith("{")) {
+                    JSONObject o = new JSONObject(t);
+                    trimJsonValue(o, 0);
+                    o.put("truncated", true);
+                    o.put("_truncatedForWebView", true);
+                    String out = o.toString();
+                    if (out.length() <= MemoryGuard.WEBVIEW_MAX_CHARS) return out;
+                    // 仍超限：只留可解析的明示错误结构，不切 JSON
+                    JSONObject e = new JSONObject();
+                    e.put("error", "结果过大（" + result.length()
+                            + " 字）已按条目截断仍超限，请缩小范围/分块读取");
+                    e.put("hits", new JSONArray());
+                    e.put("truncated", true);
+                    e.put("_truncatedForWebView", true);
+                    return e.toString();
+                }
+                if (t.startsWith("[")) {
+                    JSONArray a = new JSONArray(t);
+                    int omitted = trimJsonArray(a);
+                    JSONObject sentinel = new JSONObject();
+                    sentinel.put("_truncatedForWebView", true);
+                    sentinel.put("_omitted", omitted);
+                    a.put(sentinel);
+                    String out = a.toString();
+                    if (out.length() <= MemoryGuard.WEBVIEW_MAX_CHARS) return out;
+                    JSONArray e = new JSONArray();
+                    e.put(sentinel);
+                    return e.toString();
+                }
+            } catch (Exception ignored) {
+                // 形似 JSON 但解析失败：返回可解析明示结构，不把切坏串给前端
+                if (t.startsWith("{") || t.startsWith("["))
+                    return "{\"error\":\"结果过大且结构解析失败，已截断，请缩小范围/分块读取\","
+                            + "\"hits\":[],\"truncated\":true,\"_truncatedForWebView\":true}";
+            }
+            return MemoryGuard.truncateForWebView(result);
+        }
+        private int trimJsonArray(JSONArray a) throws Exception {
+            int omitted = 0;
+            // 先逐条截长字符串/嵌套，再从尾部按条目删减至限内（留哨兵余量）
+            for (int i = 0; i < a.length(); i++) {
+                Object el = a.opt(i);
+                if (el instanceof String && ((String) el).length() > 8000) {
+                    String es = (String) el;
+                    a.put(i, es.substring(0, 8000) + "…(条目共 " + es.length() + " 字，已截断)");
+                } else trimJsonValue(el, 1);
+            }
+            while (a.length() > 0
+                    && a.toString().length() > MemoryGuard.WEBVIEW_MAX_CHARS - 512) {
+                int drop = Math.max(1, a.length() / 4);
+                for (int i = 0; i < drop && a.length() > 0; i++) {
+                    a.remove(a.length() - 1); omitted++;
+                }
+            }
+            return omitted;
+        }
+        private void trimJsonValue(Object v, int depth) throws Exception {
+            if (depth > 6) return;
+            if (v instanceof JSONObject) {
+                JSONObject o = (JSONObject) v;
+                Iterator<String> keys = o.keys();
+                java.util.List<String> ks = new ArrayList<>();
+                while (keys.hasNext()) ks.add(keys.next());
+                for (String k : ks) {
+                    Object child = o.opt(k);
+                    if (child instanceof String
+                            && ((String) child).length() > 8000
+                            && !"content".equals(k)) {
+                        String cs = (String) child;
+                        o.put(k, cs.substring(0, 8000)
+                                + "…(字段共 " + cs.length() + " 字，已截断)");
+                    } else if (child instanceof JSONArray) {
+                        trimJsonArray((JSONArray) child);
+                    } else {
+                        trimJsonValue(child, depth + 1);
+                    }
+                }
+            } else if (v instanceof JSONArray) {
+                trimJsonArray((JSONArray) v);
+            }
         }
 
         @JavascriptInterface
@@ -1843,7 +1931,7 @@ public class MainActivity extends Activity {
             if ("openWorkspaceSplits".equals(m)) return openWorkspaceSplits(a.optString(0), a.optString(1), a.optString(2), a.optBoolean(3));
             if ("reopenMerge".equals(m)) return reopenMerge(a.optString(0), a.optString(1));
             if ("readFile".equals(m)) return readFile(a.optString(0));
-            if ("readFileRange".equals(m)) return readFileRange(a.optString(0), a.optLong(1), a.optInt(2, 200000));
+            if ("readFileRange".equals(m)) return readFileRange(a.optString(0), a.optLong(1), a.optInt(2, MemoryGuard.FILE_RANGE_MAX_BYTES));
             if ("writeFile".equals(m)) return writeFile(a.optString(0), a.optString(1));
             if ("replaceText".equals(m))
                 return replaceText(a.optString(0), a.optString(1),
@@ -5244,7 +5332,7 @@ public class MainActivity extends Activity {
                 checkInterrupted();
                 File f = new File(path);
                 if (!f.isFile()) return "ERROR: 文件不存在";
-                int len = Math.max(256, Math.min(500000, length));
+                int len = Math.max(256, Math.min(MemoryGuard.FILE_RANGE_MAX_BYTES, length));
                 long total = f.length();
                 long off = Math.max(0, Math.min(offset, total));
                 java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r");
@@ -5293,18 +5381,30 @@ public class MainActivity extends Activity {
                     } catch (java.nio.charset.CharacterCodingException ce) {
                         return "ERROR: 不是 UTF-8 文本（可能二进制或其它编码），用十六进制查看";
                     }
-                    long next = off + consumed;
-                    JSONObject o = new JSONObject();
-                    o.put("content", content);
-                    o.put("offset", off);
-                    o.put("total", total);
-                    o.put("totalBytes", total);
-                    o.put("returnedBytes", consumed);
-                    o.put("next", next);
-                    o.put("nextOffset", next);
-                    o.put("eof", next >= total);
-                    o.put("truncated", next < total);
-                    return o.toString();
+                    // JSON 转义极端膨胀（控制字符）时缩短本段重建，
+                    // 保证整串不超桥上限、next 与实际 content 严格一致，
+                    // 绝不靠桥层切 JSON（v4.4.21）。
+                    while (true) {
+                        long next = off + consumed;
+                        JSONObject o = new JSONObject();
+                        o.put("content", content);
+                        o.put("offset", off);
+                        o.put("total", total);
+                        o.put("totalBytes", total);
+                        o.put("returnedBytes", consumed);
+                        o.put("next", next);
+                        o.put("nextOffset", next);
+                        o.put("eof", next >= total);
+                        o.put("truncated", next < total);
+                        String out = o.toString();
+                        if (out.length() <= MemoryGuard.WEBVIEW_MAX_CHARS
+                                || consumed <= 1024) return out;
+                        int cut = consumed / 2;
+                        while (cut > 0 && (data[cut] & 0xC0) == 0x80) cut--;
+                        if (cut <= 0) return out;
+                        consumed = cut;
+                        content = new String(data, 0, consumed, "UTF-8");
+                    }
                 } finally { raf.close(); }
             } catch (InterruptedException e) { return "ERROR: 已取消"; }
             catch (Exception e) { return "ERROR: " + e.getMessage(); }

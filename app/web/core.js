@@ -2,7 +2,7 @@
 
 window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='4.4.20'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='4.4.21'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';

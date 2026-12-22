@@ -1,3 +1,8 @@
+## v4.4.21（versionCode 108：桥回调截断严重bug修复）
+- 修 v4.4.20 桥回调 200KB 硬截断切坏 JSON：结构化结果解析后按条目删减数组尾部/截长字段、标 truncated 再序列化，绝不切 JSON 字符串；纯文本仍截断并带可识别标记。
+- 编辑器分段读 200000→65536 字节（Java 侧同步钳制 64KB），readFileRange 返回 JSON 转义膨胀时缩短本段重建、next 与 content 一致；200KB 以上大文本可分段打开拼回。
+- 搜索/目录结果按条目截断（目录哨兵 _truncatedForWebView/_omitted 前端明示）；write_file/replace_text 旧内容被截断时识别标记、diff 标不可比不冒充。
+- 新增 V4421JavaTest（大文件分段/标记/接线）。真机未验：大文本真机打开保存、搜索目录大结果、覆盖升级。
 ## v4.4.20（versionCode 107：第20轮 Eva 收官，真机OOM降载）
 - 基线：Sam v4.4.19/code106（中转站源码 dd54139b84ee、APK 2c21d9de61bf、日志 769d7d67ecea，parent 8c802e0b93b1）。Eva 核对三件 SHA 与站内一致，与 v4.4.18 差异 8 文件+1 新测试无分叉、无个人提示词/私人域名/Key；正式证书重签 BUILD_OK code106，run_all 复跑 904 PASS。Sam 本地签名非正式，本版正式证书 b8967ac6。
 - 真机反馈：工坊自身 OOM 直接闪退中断任务（无锁屏状态，不归锁屏清理），Java 堆 256MB growth limit 打满；大包 53MB 多 dex 分析+工作区快照 11 个 1.4G 相关。根因未完全验证，不把快照当已证根因；本版做可验证降载。

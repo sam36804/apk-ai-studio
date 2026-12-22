@@ -28,11 +28,21 @@ public final class MemoryGuard {
     /** WebView 单条回调上限 200KB 字符：超限截断并明示原长，
      *  防大工具输出整串进 WebView 高频重绘/OOM。 */
     public static final int WEBVIEW_MAX_CHARS = 200 * 1024;
+    /** 编辑器/分段读单段字节上限 64KB：JSON 转义后仍远低于桥回调上限，
+     *  避免 200KB 段 + 转义超限被桥截断切坏 JSON（v4.4.21 严重 bug）。 */
+    public static final int FILE_RANGE_MAX_BYTES = 64 * 1024;
+    /** 纯文本截断标记：前端据此识别旧内容被截断、diff 不可比。 */
+    public static final String TRUNCATE_MARKER = "已截断至 " + WEBVIEW_MAX_CHARS + " 字防 WebView OOM";
+    public static boolean isTruncatedForWebView(String s) {
+        return s != null && s.contains(TRUNCATE_MARKER);
+    }
+    /** 仅用于纯文本结果。结构化 JSON 禁止走这里硬切（会切坏 JSON），
+     *  桥层须按条目结构化截断后再序列化。 */
     public static String truncateForWebView(String s) {
         if (s == null || s.length() <= WEBVIEW_MAX_CHARS) return s;
         return s.substring(0, WEBVIEW_MAX_CHARS)
-                + "\n…(输出共 " + s.length() + " 字，已截断至 "
-                + WEBVIEW_MAX_CHARS + " 字防 WebView OOM，完整内容请分块读取)";
+                + "\n…(输出共 " + s.length() + " 字，" + TRUNCATE_MARKER
+                + "，完整内容请分块读取)";
     }
     public static long usedHeap() {
         Runtime r = Runtime.getRuntime();

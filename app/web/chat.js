@@ -2113,7 +2113,7 @@ function openFile(path,isDir){
     switchPage('analysis');manifestLoad();return;
   }
   editLoading=true;var token=++editLoadSeq;
-  bridgeCall('readFileRange',[path,0,200000]).then(function(r){
+  bridgeCall('readFileRange',[path,0,65536]).then(function(r){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
     if(String(r).indexOf('ERROR')===0){loadHexPage(path,0,gen);return}
@@ -2134,7 +2134,7 @@ function loadMoreFile(){
   if(editMode!=='text-partial'||editLoading)return;
   var gen=fileGen,path=editPath,expected=editNext,expectedTotal=editTotal;
   editLoading=true;var token=++editLoadSeq;refreshLoadBtns(true);
-  bridgeCall('readFileRange',[path,expected,200000]).then(function(r){
+  bridgeCall('readFileRange',[path,expected,65536]).then(function(r){
     if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
     editLoading=false;
     if(editNext!==expected){refreshLoadBtns(editMode==='text-partial');return}
@@ -2161,7 +2161,7 @@ function loadAllFile(){
     if(editMode!=='text-partial'){editLoading=false;refreshLoadBtns(false);
       $('editorHint').textContent=editorHintText();return}
     var expected=editNext;
-    bridgeCall('readFileRange',[path,expected,200000]).then(function(r){
+    bridgeCall('readFileRange',[path,expected,65536]).then(function(r){
       if(token!==editLoadSeq||gen!==fileGen||editPath!==path)return;
       if(editNext!==expected){editLoading=false;refreshLoadBtns(editMode==='text-partial');return}
       if(String(r).indexOf('ERROR')===0){editLoading=false;toast(r);
@@ -2222,7 +2222,7 @@ function saveFile(){
   // 不用旧编辑器内容静默覆盖新文件。（校验与写入之间仍有极小竞态，互斥已挡住本应用内并发）
   var disk='',off=0,total=-1;
   (function readStep(){
-    bridgeCall('readFileRange',[path,off,200000]).then(function(r){
+    bridgeCall('readFileRange',[path,off,65536]).then(function(r){
       if(String(r).indexOf('ERROR')===0){
         doneSaving();setEditMode(editMode);
         toast('保存前校验失败，未写入：'+String(r).slice(0,200));return}
@@ -3788,10 +3788,12 @@ function runToolAsyncInner(name,args,run){
           if(String(r).indexOf('ERROR')===0)return r;
           try{var arr=JSON.parse(r);
             if(!Array.isArray(arr))return 'ERROR: list_dir 结果结构不合法';
+            var omitted=0;arr=arr.filter(function(f){if(isObj(f)&&f._truncatedForWebView){omitted=+f._omitted||0;return false}return true});
             var lines=arr.filter(function(f){return isObj(f)}).map(function(f){
               return (f.dir?'[dir] ':'')+strOr(f.path||f.name)+(f.dir?'':' '+fmtSize(+f.size||0))+
                 (f.modified?' [已改]':'')});
             return lines.slice(0,500).join('\n')+
+              (omitted?'\n…（目录过大，桥层已按条目截断，省略 '+omitted+' 项）':'')+
               (lines.length>500?'\n…（共 '+lines.length+' 项，只显示前 500，已截断）':'')||'（空目录）';
           }catch(e){return String(r)}});
       else if(name==='read_file'){
@@ -3840,6 +3842,8 @@ function runToolAsyncInner(name,args,run){
         if(run&&run.stopped)return 'ERROR: 已取消';
         var oldStr=String(old==null?'':old);
         var oldErr=oldStr.indexOf('ERROR')===0?oldStr:'';
+        if(!oldErr&&oldStr.indexOf('已截断至 204800 字防 WebView OOM')>=0)
+          oldErr='旧内容超过桥回调上限已被截断，diff 不可比';
         // 读不到旧文件（不存在/二进制/过大）时 diff 无从比对：明示不可比，
         // 不把新内容整表当新增行冒充 diff；确认开关开时仍须先确认才落盘
         var diffEl=null;
@@ -3872,7 +3876,11 @@ function runToolAsyncInner(name,args,run){
           if(run&&run.stopped)return 'ERROR: 已取消';
           var oldStr=String(old==null?'':old);
           var diffEl=null,previewed=false;
-          if(oldStr.indexOf('ERROR')!==0){
+          if(oldStr.indexOf('已截断至 204800 字防 WebView OOM')>=0){
+            if(confirmExecOn()&&!confirm('AI 要精确补丁 '+patchPath+
+                '，旧内容已被桥截断、diff 不可比（后端仍按完整文件精确匹配校验）。\n确定执行？'))
+              return '用户拒绝（旧内容截断、diff 不可比，未落盘）';
+          }else if(oldStr.indexOf('ERROR')!==0){
             var parts=oldStr.split(args.expected_old);
             if(parts.length-1===(args.expected_count||1)){
               var appr2=confirmDiffIfNeeded(patchPath,oldStr,parts.join(args.replacement),run);
