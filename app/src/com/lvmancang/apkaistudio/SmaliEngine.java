@@ -171,8 +171,36 @@ public class SmaliEngine {
      * 文本头注释会明示；未覆盖指令以 {@link #UNSUPPORTED_MARKER} 注释标出。
      * 类未定义抛 IllegalArgumentException。
      */
+    /** 封顶导出结果（v4.4.27）：边生成边封顶，超限 truncated 明示，
+     *  文本带 UNSUPPORTED 标记不可拿去补丁。 */
+    public static class ExportResult {
+        public String text = "";
+        public boolean truncated;
+        public int totalMethods;
+        public int exportedMethods;
+        public int totalFields;
+        public int exportedFields;
+    }
+
     public static String exportClass(byte[] dex, String className) {
-        DexIndex index = DexIndex.of(dex);
+        return exportClassCapped(dex, className,
+                Integer.MAX_VALUE, Integer.MAX_VALUE).text;
+    }
+
+    public static ExportResult exportClassCapped(byte[] dex, String className,
+                                                 int maxChars,
+                                                 int maxMethods) {
+        return exportClassCapped(DexIndex.of(dex), className,
+                maxChars, maxMethods);
+    }
+
+    /** 整类导出封顶：方法数/总字符任一超限即停（不先全量生成再截断），
+     *  已导出部分保留 + 截断标记；大类应按方法导出。单方法渲染前先
+     *  按反汇编行长估算，估算超剩余预算不渲染该方法。 */
+    public static ExportResult exportClassCapped(DexIndex index,
+                                                 String className,
+                                                 int maxChars,
+                                                 int maxMethods) {
         DexIndex.ClassEntry entry = index.classEntry(className);
         if (entry == null || !entry.defined) {
             throw new IllegalArgumentException("class not defined in dex: " + className);
@@ -182,6 +210,9 @@ public class SmaliEngine {
         Map<String, DexIndex.MethodEntry> methodsByFull = new HashMap<String, DexIndex.MethodEntry>();
         for (DexIndex.MethodEntry m : index.methods()) methodsByFull.put(m.full, m);
 
+        ExportResult r = new ExportResult();
+        r.totalMethods = entry.definedMethods.size();
+        r.totalFields = entry.definedFields.size();
         StringBuilder sb = new StringBuilder();
         sb.append("# exported by SmaliEngine (subset; annotations/static values/debug not included)\n");
         sb.append(".class");
@@ -198,19 +229,47 @@ public class SmaliEngine {
         }
         for (String full : entry.definedFields) {
             DexIndex.FieldEntry f = fieldsByFull.get(full);
+            String nameType = full.substring(full.indexOf("->") + 2);
+            int est = nameType.length() + 64;
+            if (sb.length() + est > maxChars) { r.truncated = true; break; }
             sb.append("\n.field");
             if (f != null && f.accessFlagsText.length() > 0) {
                 sb.append(' ').append(f.accessFlagsText);
             }
-            String nameType = full.substring(full.indexOf("->") + 2);
             sb.append(' ').append(nameType).append('\n');
+            r.exportedFields++;
         }
-        for (String full : entry.definedMethods) {
-            DexIndex.MethodEntry m = methodsByFull.get(full);
-            if (m == null) continue;
-            sb.append('\n').append(renderMethod(index.methodDetail(m)));
+        if (!r.truncated) {
+            for (String full : entry.definedMethods) {
+                if (r.exportedMethods >= maxMethods) {
+                    r.truncated = true;
+                    break;
+                }
+                DexIndex.MethodEntry m = methodsByFull.get(full);
+                if (m == null) continue;
+                DexIndex.MethodDetail d = index.methodDetail(m);
+                long est = 512;
+                for (String line : d.disassembly) est += line.length() + 16;
+                if (sb.length() + est > maxChars) {
+                    r.truncated = true;
+                    break;
+                }
+                sb.append('\n').append(renderMethod(d));
+                r.exportedMethods++;
+            }
         }
-        return sb.toString();
+        if (r.truncated) {
+            sb.append("\n# ").append(UNSUPPORTED_MARKER)
+              .append(" 整类导出已截断（字段 ").append(r.exportedFields)
+              .append('/').append(r.totalFields)
+              .append("，方法 ").append(r.exportedMethods)
+              .append('/').append(r.totalMethods)
+              .append("，字符上限 ").append(maxChars)
+              .append("，方法上限 ").append(maxMethods)
+              .append("）：大类请按方法导出，不要用截断文本补丁\n");
+        }
+        r.text = sb.toString();
+        return r;
     }
 
     /**
@@ -219,7 +278,24 @@ public class SmaliEngine {
      */
     public static String exportMethod(byte[] dex, String className, String methodName,
                                       String signature) {
-        DexIndex index = DexIndex.of(dex);
+        return exportMethodCapped(dex, className, methodName, signature,
+                Integer.MAX_VALUE).text;
+    }
+
+    public static ExportResult exportMethodCapped(byte[] dex, String className,
+                                                  String methodName,
+                                                  String signature,
+                                                  int maxChars) {
+        return exportMethodCapped(DexIndex.of(dex), className, methodName,
+                signature, maxChars);
+    }
+
+    /** 单方法封顶：渲染前估算，超限只给方法头 + 截断标记不全量生成。 */
+    public static ExportResult exportMethodCapped(DexIndex index,
+                                                  String className,
+                                                  String methodName,
+                                                  String signature,
+                                                  int maxChars) {
         DexIndex.MethodDetail d = index.methodDetail(className, methodName, signature);
         if (d == null) {
             throw new IllegalArgumentException("method not found: " + className
@@ -228,7 +304,22 @@ public class SmaliEngine {
         if (!d.defined) {
             throw new IllegalArgumentException("method referenced-only, not defined: " + d.full);
         }
-        return renderMethod(d);
+        ExportResult r = new ExportResult();
+        r.totalMethods = 1;
+        long est = 512;
+        for (String line : d.disassembly) est += line.length() + 16;
+        if (est > maxChars) {
+            r.truncated = true;
+            r.text = ".method " + d.name + d.signature + "\n"
+                    + "# " + UNSUPPORTED_MARKER + " 单方法导出已截断（估算 "
+                    + est + " 字符，上限 " + maxChars
+                    + "，指令 " + d.disassembly.size()
+                    + " 行）：不要用截断文本补丁\n.end method\n";
+            return r;
+        }
+        r.text = renderMethod(d);
+        r.exportedMethods = 1;
+        return r;
     }
 
     /** target 形如 "Lcom/example/Main;->run()V"（签名可省略，唯一时）。 */

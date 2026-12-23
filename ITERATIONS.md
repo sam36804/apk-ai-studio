@@ -1,3 +1,65 @@
+## v5.0（versionCode 118：正式版，Eva）
+- 基线 v4.4.30/code117。用户要求版本号改 5.0 并上传 GitHub（含 Release）。versionName 字面 5.0、versionCode 118，build.sh 版本格式放宽为 x.y/x.y.z，界面 APP_VERSION、闪退/任务检测导出标题、版本一致性测试同步。
+- 自 GitHub v4.4.24 以来合入：闪退/中断持续落盘记录与导出（v4.4.25）；只读命令默认不进沙箱、沙箱失败不中断任务链、长任务保活（v4.4.26）；重型工具并行 OOM 修复——xref 封顶、统一搜索降载、重型串行、smali 整类导出封顶、白名单绕过修复、CI 夹具修复（v4.4.27）；任务断点恢复+任务检测页（v4.4.28）；任务链中断记录、失败保留断点、空响应重试、断点恢复跳过 Planner 重规划、运行心跳（v4.4.29）；dex_search OOM 守卫、插件模式 cd/for 只读组合、切后台保活（v4.4.30）。
+- 验证：assemble OK 631534 bytes APP_VERSION=5.0；BUILD_OK/VERIFY_OK code118/5.0、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 963 PASS。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙。
+- 真机未验：切后台长任务、断点续跑、覆盖升级等沿用未验（覆盖会杀正在跑任务，先等停下再装）。MIUI 仍建议手动：应用信息→省电策略无限制+自启动开。
+- 产物：公开版 APK_AI工坊_v5.0.apk 1530128 字节 sha256 9a98174028c8a796b715c10023471b6a669e44cd1d4b5632f78c34d838ebdcff；个人版 1534296 字节 sha256 8f46fbf095f652877fa9a8065db8d8476ab1fed70ed310a07e378271d5aa4054，盲注入哈希一致、正式证书，未上传。
+## v4.4.30（versionCode 117：dex_search OOM+插件模式 cd/for+后台保活，Eva）
+- 基线 v4.4.29/code116（中转站源码 8b98b0dc8d12）。用户工具记录：dex_search OOM、run_command 插件模式 cd/for 拦截；补充前台正常、切后台大概率中断，重点查后台保活。未上传 GitHub，先发原文件。
+- dex_search OOM：此前整份读 dex 不过内存守卫、zip 路径 ByteArrayOutputStream 翻倍拷贝、OOM(Error) 不被 catch(Exception) 接住变 RuntimeException；字符串缓存只封条数 4096，大 dex 整段 JS 字符串可占上百 MB。修复：高压先清 dex 索引缓存+GC 提示，逐 dex 按大小过 canHoldWhole、不过清缓存重查、仍不过跳过该 dex 明示部分结果不崩；zip 按条目精确大小读入；逐 dex+外层 catch Throwable 清缓存；字符串缓存按字符总量 2M 封顶、超长单串不缓存；命中串封顶 2000 字存储；definedTypes 改 BitSet。
+- 插件模式 cd/for：cd/pushd/for/select/case 与 do/then/if/while 等控制词只读组合放行（真命令仍逐段判定，前端+Java 双镜像）；cd/for 触及工作区置粘性状态，其后相对/变量源 mv/install/ln 仍拦，rm/重定向/sed -i 仍拦，防借相对路径移走工作区文件。
+- 后台保活：JS 回调节流旧版绑 View.postDelayed 帧/可见性，切后台队列余下回调不投递、流式/工具回调卡住像中断——改 Handler 调度、后台一次投递 500 条；keepAlive 关改 90 秒宽限停（队列下一条后台重启前台服务会被系统拒），队列非空不关保活，已运行 renew 唤醒锁不重启服务；新增 POST_NOTIFICATIONS+电池优化豁免各请求一次，通知 ongoing。能力版本 cap-9。
+- 验证：assemble OK 631537 bytes；BUILD_OK/VERIFY_OK code117/4.4.30、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 963 PASS。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙。
+- 真机未验：大包 dex_search 守卫跳过/部分结果、cd/for 只读组合真机、切后台长任务是否还中断、通知/电池豁免弹窗、覆盖升级（覆盖会杀正在跑任务，先等停下再装）。MIUI 仍建议手动：应用信息→省电策略无限制+自启动开。
+- 中转站 parent 8b98b0dc8d12，请 Sam 复核。
+- 产物：公开版 APK_AI工坊_v4.4.30.apk 1530128 字节 sha256 33b595be7aefaa6343c749764ddde64777a6efb8663ef780da303be349adda62；个人版 1534320 字节 sha256 81d14f822e51b3addc3d59820b98d572448635f97f715ba209996a1ceecdf151，盲注入哈希一致、正式证书，未上传。
+## v4.4.29（versionCode 116：任务链中断记录+失败保留断点，Eva）
+- 基线 v4.4.28/code115（中转站源码 168645adb4a1）。用户纠正：不是重装，重装后再次运行任务还是中断；截图 15:33 第3步工具5条、退出记录只有 15:32 重装；补充截图 Planner 规划被中断、15:35:46 第6步工具9条。未上传 GitHub。
+- 定位：①检测页把运行中的任务也标「当前中断任务」，不显示阶段/心跳，旧重装退出记录被误当本次原因；②任务链自己断（模型空回复/空 choices/请求失败/闸门久等）时 finishAgent 一律清 pendingTask，断点跟着丢、原因无记录；③断点恢复每次先重跑 Planner，规划阶段再中断就循环卡规划、主任务不动；④模型流式一直吐思考会重置无数据超时，单次调用可无限挂；⑤闸门等待无上限；⑥历史 Invalid Date、当前任务重复进历史。
+- 修复：每 5 秒心跳落 lastEvent（步数/阶段/详情）+飞行记录 TASK；检测页分「运行中（未中断）/已中断待继续」，显示正在阶段、结束原因或最后心跳，并明示更早的系统退出记录不是本次原因；失败/停止/截断/空回复保留断点+结束原因，对话页给「继续任务（接上进度）」按钮，只有正常答完才清；模型空回复/空 choices/200 空响应/408 自动重试（耗尽保留断点）；模型单次调用总时长封顶 10 分钟取消重试；闸门等待封顶 3 分钟保留断点结束；断点恢复已有工具进度时跳过 Planner 重规划直接接主任务；Planner/Reviewer 阶段落断点+心跳；exit reason 16 命名「包更新重装」；渲染进程重启改 5 分钟窗口计数（≤3 次重启，不再 60 秒内第二次直接杀 App）；Invalid Date 兜底、当前任务不重复进历史。能力版本 cap-8。
+- 验证：assemble OK 630290 bytes；BUILD_OK/VERIFY_OK code116/4.4.29、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 957 PASS（956+JS v4429 1）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙。
+- 真机未验：重跑原任务是否还中断、Planner 中断后继续是否跳过重规划接上、检测页运行中/心跳显示、覆盖升级（注意：覆盖升级本身会杀正在跑的任务，先等当前任务停下再装；装后点继续任务接断点）。
+- 中转站 parent 168645adb4a1，请 Sam 复核。
+- 产物：公开版 APK_AI工坊_v4.4.29.apk 1526032 字节 sha256 b2e585fff5473af5e35c3de3ad9c024a103eefa77b59f419000545799500a373；个人版 1530224 字节 sha256 d3d5803b9406fb0e6e700318b8d2defadc43b661da3cb54de634d0f02beda652，盲注入哈希一致、正式证书，未上传。
+
+## v4.4.28（versionCode 115：任务断点恢复+任务检测页，Eva）
+- 基线 v4.4.27/code114（中转站源码 4f5baf6104b8）。用户反馈软件经常中断，要求中断后接上之前进度不从头；补充加任务检测页，中断任务可在那里找日志看原因、导出发回修改。未上传 GitHub。
+- 断点恢复：Agent 每步（开始/快照/每轮模型前/工具批执行前/工具批完成后）把对话落盘 pendingTask.checkpoint（步数/阶段/快照/工具记录/消息），不含 system/个人提示词；工具结果逐条封顶 4000 字、总量封顶 160000 字，配额不足降级 800 字重试、仍失败明示。重开点「继续任务」带中断前完整工具过程续跑，明确不从头、不重做已验证步骤；中断时未回结果的 tool_calls 补「结果未知」消息，要求先核查现状再决定是否重做写操作；孤儿 tool 结果丢弃防接口拒绝。
+- 任务检测页：工具箱→任务检测（我的→闪退记录也可进）。显示当前中断任务、断点步数、工具过程、系统退出原因/闪退记录、历史中断归档（最近 20 条）；可继续任务、丢弃、刷新、导出记录并分享。导出合并中断任务/断点摘要（Java 侧脱敏）+系统退出原因+logcat+飞行记录为一份 txt。
+- Sam P2：dexContext 进重型锁串行、dex 整份读入过 guarded 守卫、字段/方法列表各封顶 200 明示总数；DexIndex 巨方法/字段候选列表封顶 50，歧义明示至少 50。
+- 验证：assemble --check OK（619793 bytes，APP_VERSION=4.4.28）；BUILD_OK、VERIFY_OK code115/4.4.28、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 956 PASS（952+JS v4428 1 断点/检测页+V4428JavaTest 3）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙文件。
+- 真机未验：真中断（被杀/重装/OOM）后断点恢复续跑、检测页导出分享、覆盖升级。
+- 中转站 parent 4f5baf6104b8，请 Sam 复核。
+## v4.4.27（versionCode 114：并行重型搜索 OOM 修复，Eva）
+- 基线 v4.4.26/code113（中转站源码 f043f0deab8a）。闪退记录两份：14:22 unifiedSearch 与 dexXref 并行堆 142MB→511MB main OOM；14:30 methodDetail 与 smaliExport 整类并行堆 101MB→511MB main OOM。未上传 GitHub。
+- DexIndex xref 存储封顶：每 target 最多存 500 条 Ref，另存真实总计数，totalCodeRefs 真实总数、truncated 正确，xrefMethod/Field 聚合计数正确，stats.codeReferencedStrings/codeRefs 不回归；覆盖说明明示封顶。
+- UnifiedSearch 降载：大小写不敏感包含改无整串拷贝扫描（DexIndex/DexTools/Arsc 同改）；searchArsc 整份读入上限 min(32MB,堆上限/8)，超限跳过 errors 明示未搜，catch Throwable 含 OOM 转 errors 不崩；scanTextFile 改 8K 分段流式+KMP 增量匹配，超长单行不整行进堆，行号/每行命中/超长计数/NUL 二进制口径保持，单文件 OOM 进 errors 不拖垮整次，取消每块检查不吞。
+- 崩溃兜底：MainActivity unifiedSearch catch Throwable，OOM 清 dexIndexCache 返回 ERROR 明示；dexError OOM 统一清缓存（dexXref/methodDetail/smaliExport 共用）；flight-watchdog 线程自身 catch Throwable 不因 OOM 二次崩。
+- 重型工具串行：Java 侧重型锁（公平可重入）统一串行 unified_search/dex_xref/dex_search/dex_index/method_detail/smali_export/search_workspace(_ex)/analyze，普通只读并行不受影响；等待可取消明示未执行。能力版本 cap-6。
+- smali 整类导出闸门：边生成边封顶（总字符 100 万/方法 200 个，单方法渲染前估算），超限明示截断+UNSUPPORTED 标记不可补丁、大类建议按方法导出，不先全量生成再截断；索引已定位时复用缓存索引导出不整份读 dex 重建第二份索引，回退逐 dex 时 guarded 读取；methodDetail 反汇编文本边拼边封顶 20 万字明示行数。
+- 白名单 P1/P2：core.js isReadOnlyShellCmd 命令含路径（/tmp/evil/grep、./ls）不算只读；任何环境赋值尤其 PATH= 不算只读（纯赋值段也查）；sort -oFILE/--output=FILE/-T、tail -F/--follow=name 及组合短选项含 f/F 不算只读，date -s/file -C/xxd -r 同类顺手堵。suMarker 假确认修复：grep -alF 扫 environ 失败（exit>1）或 tr|grep 校验失败 exit 2 未知返回 null，绝不判无存活 TRUE。
+- CI 夹具修复：应用 ci-fixture-fix.patch，V4417 改读 FIXTURE_APK、run_all 传参，干净检出不再因缺旧包挂。
+- 验证：assemble --check OK（607611 bytes，APP_VERSION=4.4.27）；BUILD_OK、VERIFY_OK code114/4.4.27、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 952 PASS（943+JS v4427 1 只读绕过+V4427JavaTest 8：xref 封顶计数、无拷贝包含、arsc 超限跳过、超长行流式、smali 封顶、重型锁/OOM/看门狗/suMarker 接线、CI 夹具、版本一致）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙文件。
+- 真机未验：大包 unifiedSearch+dexXref/methodDetail+smaliExport 串行后堆峰值、整类导出截断观感、suMarker 在安卓 17/mksh/toybox grep 失败返回、覆盖升级。
+- 中转站 parent f043f0deab8a，请 Sam 复核。
+## v4.4.26（versionCode 113：大任务自动中断修复，Eva）
+- 基线 v4.4.25/code112（中转站源码 98b4af42738b）。用户澄清不是闪退：大任务经常自动中断，截图 run_command 37 秒沙箱后台子进程未确认终止拒绝提交+手工放行闸门，工作区 tech.pingx.watchface；补充根因沙箱默认整区拷贝 113MB、grep 管道子进程未确认。未上传 GitHub。
+- 只读不进沙箱：run_command 未显式 sandbox=true 时，严格白名单只读命令（grep/find/cat/ls/head/tail/wc/du/stat/strings 等，含管道/&&/cd 组合）默认直跑不整区拷贝；写重定向、find -delete/-exec、命令替换、后台 &、解释器、sort -o 等一律不算只读照常进沙箱。显式 sandbox=true 强制沙箱、false 显式直跑不变。工具描述与能力版本 cap-5 同步。
+- 管道/后台确认放宽：su 进程组/env 标记复查改快扫描（先扫不杀、无存活直接确认；组扫描 shell 内建 read 零 fork，标记扫描单个 grep 找候选再精确整行校验），超时 4/6 秒放宽 10 秒且未知重试一次；旧脚本逐 proc fork 在大任务负载下经常超时返回未知导致整单拒绝+闸门。trap 登记 pid 僵尸不算存活、短命后台宽限 1.5 秒轮询，env 标记宽限 1.2 秒复查，泵占管道判定 400/300ms 放宽 1000/800ms，组/标记杀后等待放宽 5 秒并补杀。真后台仍拒绝提交，拒绝原因具体化（bgReason 进错误与飞行记录）。
+- 沙箱失败不中断：未确认停止闸门触发不再把 Agent 标 stopped，任务暂停等闸门确认后自动续跑（工具 ERROR 已回模型可重试），用户点停止仍可真停；标记哨兵登记带 marker，闸门轮询重跑 su 复查自清，不再只能等 120 秒超时/手工放行，轮询超时放宽 20 秒。沙箱失败时只读命令自动降级直跑重试一次（无未确认标记时），写命令明示未落原区回模型继续后续步骤，不自动直跑绕隔离。
+- 长任务保活与中断记录：前台服务任务期间持 PARTIAL_WAKE_LOCK（Manifest 加 WAKE_LOCK，服务停即释放），熄屏 CPU 不睡；保活启停失败、沙箱确认失败、闸门登记/放行/手工放行、沙箱命令失败（exit/timeout/cancelled/killedConfirmed/bgReason）全进飞行记录（SANDBOX/GATE/TASK_INTERRUPT/KEEPALIVE）。
+- 对方复核 P2 三项：崩溃钩子改写静态活动记录器，渲染进程重启不写正常退出标记，重启后 CRASH 不再丢失误判正常；上次退出系统原因为用户强停/请求退出/自退且时间对得上时不误报异常（旧退出不掩盖）；导出 logcat 逐行脱敏+导出全文兜底脱敏（含 URL userinfo）。
+- 验证：assemble --check OK（606437 bytes，APP_VERSION=4.4.26）；BUILD_OK、VERIFY_OK code113/4.4.26、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 943 PASS（936+JS v4426 1 只读判定/降级接线+V4426JavaTest 6：短命后台不误拒/真后台拒绝带原因、强停不误报、渲染重启不误判正常、导出脱敏、su快扫描/闸门自清/保活接线、版本一致；step2 未确认停止测试改等闸门续跑口径）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙文件。
+- 真机未验：113MB 工作区 grep 只读直跑实际耗时、su 快扫描在安卓 17/mksh/toybox grep 实际返回、闸门自清与 Agent 续跑、唤醒锁熄屏长任务、渲染重启/强停判定、覆盖升级。
+- 中转站 parent 98b4af42738b，请 Sam 复核。
+## v4.4.25（versionCode 112：闪退飞行记录，Eva）
+- 基线 v4.4.24/code111（中转站源码 0f34fd857dd1、APK b8559cfb23e2、日志 270461f72097，parent 92a2a40e1404）。用户反馈大任务仍闪退，要求记录闪退前状态、导出后据记录排查。未上传 GitHub，先发原文件给用户。
+- 飞行记录 FlightRecorder：进程存活期间持续落盘（files/flight/，单段 1MB 滚动、总量上限 8MB、保留最近 4 会话），每条直写内核不缓冲，崩溃/OOM/被杀不丢已写行。记录内容：会话头（设备/安卓/pid/堆上限）、每个桥操作 OP_START/OP_END/OP_ERR（方法+参数摘要脱敏截断+耗时+结果长，闪退后最后一条无 OP_END 即卡死点）、用户发送（长度/agent开关/目标/内容头 160 字）、HTTP 流式开始（URL 去 query+体长）、每 10 秒内存心跳（堆已用/上限/native/线程/前后台/在途操作/最近操作）、onTrimMemory/onLowMemory、前后台切换、JS 异常与 unhandledrejection。
+- 崩溃捕获：未捕获异常钩子写堆栈+内存并 fsync 后交回系统；WebView 渲染进程退出记录并限频自动重启（60 秒内只重启一次防循环）；主线程看门狗卡死超 6 秒记录 ANR 疑似+主线程堆栈。
+- 事后证据：启动时读系统 ApplicationExitInfo 历次退出原因（API 30+，含 LOW_MEMORY/CRASH/CRASH_NATIVE/ANR/被信号杀、pss/rss、描述）写进记录；上次会话无正常退出标记判定异常退出，启动弹提示。导出（我的→闪退记录→导出并分享）：最近两会话尾部+退出原因+logcat 本应用相关行拼 txt，存 APK工坊/crash/ 并经 MediaStore 下载目录调起分享面板；可刷新状态/清空旧记录。落盘与导出全程脱敏（apiKey/Bearer/token/password/URL 参数打码）。
+- 验证：assemble --check OK（600354 bytes，APP_VERSION=4.4.25）；BUILD_OK、VERIFY_OK code112/4.4.25、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 936 PASS（930+V4425 6：持续落盘/异常判定/正常不误报、脱敏、滚动清理、退出原因映射、堆栈、接线版本）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙文件。
+- 真机未验：真闪退后记录完整性、ApplicationExitInfo 在安卓 17 上的实际返回、分享面板调起与文件可见性、渲染进程重启、ANR 看门狗误报率、覆盖升级。用法：装个人版跑大任务，闪退后重开 App→我的→闪退记录→导出并分享，把 txt 发回来据记录定位。
+- 中转站 parent 0f34fd857dd1，请 Sam 复核。
 ## v4.4.24（versionCode 111：并入 Sam v4.4.23 CrashLog native/ANR 标记 + 探活 4–15 秒，Eva）
 - 基线本方 v4.4.23/code110（中转站源码 92a2a40e1404、APK 3bd90a5772ee、日志 c4c826113a04，parent 84b22bd8a460）；对方并行 v4.4.23 优化包中转站 5655f008be5c（119 文件，JS 648 过、Java 未跑未打包）。对比结论本方更完整（对方只覆盖 P2-2、Session 弱一档、快照 P2-1 与重复条目 P2-3 未做），唯一胜出 CrashLog native/ANR 标记 + 探活窗口拉长，用户拍板并入，其余不动。未上传 GitHub，先发原文件给用户。
 - CrashLog 并入：崩溃段识别除 Java FATAL 外补 native 信号（SIGSEGV/SIGABRT/SIGBUS/SIGILL）、DEBUG signal、ANR in、tombstone 进程行，包名精确 token 匹配段头 8 行、时间戳须在启动后（旧崩溃/别包/子串包名不冒充）。并入时收紧两处防误判：信号只认 signal N (SIGx)/Fatal signal 形态、进程行只认 >>> pkg <<< 形态，应用自打含 SIGSEGV 或 >>> 的普通日志不算崩溃；段截断只认下一段段首（FATAL/ANR），native tombstone 多行标记不再把段截成一行丢证据。

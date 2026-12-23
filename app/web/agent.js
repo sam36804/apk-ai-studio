@@ -32,7 +32,16 @@ function sendAgent(text,s,resumeToken){
     (!pendingResume.wsPath||pendingResume.wsPath===wsPath))?pendingResume:null;
   var taskWorkMode=resumeState&&resumeState.workMode?resumeState.workMode:workMode();
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt();
-  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+  var resumeCkpt=(resumeState&&typeof validCheckpoint==='function')
+    ?validCheckpoint({checkpoint:resumeState.checkpoint,snapId:resumeState.snapId}):null;
+  var sysMsg={role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx};
+  var msgs=resumeCkpt
+    ?[sysMsg].concat(resumeCkpt.msgs).concat([{role:'user',content:
+      '【断点恢复】上次任务在第 '+resumeCkpt.step+' 步附近中断（进程被杀/闪退/重装等），'+
+      '以上是中断前的完整工具过程。不要从头开始、不要重做已完成且已验证的步骤；'+
+      '从中断处继续。标为「结果未知」的工具可能已部分执行，先核查工作区/目标现状再决定是否重做，'+
+      '写操作尤其不要盲目重复。'+(resumeCkpt.snapId?'中断前快照 '+resumeCkpt.snapId+' 仍可回滚。':'')}])
+    :[sysMsg]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
@@ -42,19 +51,39 @@ function sendAgent(text,s,resumeToken){
     finished:false,toolLog:[],finish:null,snapId:'',snapWs:'',snapOwner:'r'+(++seq)+'_'+Date.now(),
     unconfirmedStop:false,pendingBridge:{},statusEl:null,stopTimer:null,
     text:text,pendingInject:[],resume:null,workMode:taskWorkMode,modeCfg:modeCfg,
+    startedAt:Date.now(),phaseDetail:'快照中',modelStartedAt:0,gateWaitSince:0,emptyRetries:0,
     multi:(typeof multiAgentOn==='function'&&multiAgentOn())?
       {planner:{status:'pending'},reviewer:{status:'pending'},startedAt:Date.now()}:null};
   if(resumeState){
     run.pendingInject=(resumeState.injects||[]).slice(); /* 中断恢复带回插入要求 */
+    if(resumeCkpt){run.step=resumeCkpt.step;run.toolLog=resumeCkpt.toolLog.slice();
+      run._resumedFromStep=resumeCkpt.step;}
     pendingResume=null; /* 一次性令牌用完即清，同文本新任务不串话 */
   }
   agentRun=run;
   persistPendingTask({kind:'agent',text:text,wsPath:wsPath,pkg:knownPkg(),
     startedAt:Date.now(),agent:true,snapId:'',
     injects:run.pendingInject.slice(),workMode:taskWorkMode});
+  if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'start');
+  if(typeof recordTaskEvent==='function')recordTaskEvent(run,'start',
+    resumeCkpt?'断点恢复接上第 '+resumeCkpt.step+' 步':'任务开始');
+  /* 心跳：每 5 秒落 lastEvent+状态已用时。进程/页面被杀后检测页
+   * 能看到最后心跳停在哪一步哪个阶段，不再拿旧退出记录猜原因；
+   * 模型单次调用总时长封顶 10 分钟（流式一直吐思考也会重置
+   * 无数据超时，此前可无限挂着像中断），超时取消走重试/保留断点。 */
+  run.heartbeatTimer=setInterval(function(){
+    if(agentRun!==run||run.finished)return;
+    if(typeof recordTaskEvent==='function')
+      recordTaskEvent(run,run.phase,run.phaseDetail);
+    if(run.httpPending&&run.modelStartedAt&&
+       Date.now()-run.modelStartedAt>600000&&run.httpCancelFn){
+      run._modelWatchdog=true;
+      statusEl.textContent='⏱ 模型单次调用超 10 分钟，取消并重试/保留断点…';
+      try{run.httpCancelFn()}catch(e){}}
+  },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
-  statusEl.textContent='🤖 Agent 执行中…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+'，快照中，可点停止）';
+  statusEl.textContent='🤖 Agent '+(resumeCkpt?'断点恢复（接上第 '+resumeCkpt.step+' 步，不从头）':'执行中')+'…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+'，快照中，可点停止）';
   $('chatLog').appendChild(statusEl);
   run.statusEl=statusEl;
   function finishAgent(finalText){
@@ -65,7 +94,8 @@ function sendAgent(text,s,resumeToken){
     if(run.multi&&!run._reviewDone&&!run.stopped&&!run.aborted&&
        !run.unconfirmedStop&&agentRun===run&&
        finalText&&String(finalText).charAt(0)!=='('){
-      run._reviewDone=true;run.phase='reviewer';
+      run._reviewDone=true;run.phase='reviewer';run.modelStartedAt=Date.now();
+      if(typeof recordTaskEvent==='function')recordTaskEvent(run,'reviewer','Reviewer 独立审查中');
       /* 主答先落盘为 agent partial：审查中被杀也能恢复主答，
        * Reviewer 半截不得覆盖它冒充/顶掉主回答 */
       setPartial(run,{kind:'agent',text:text,answer:String(finalText),at:Date.now()});
@@ -92,6 +122,7 @@ function sendAgent(text,s,resumeToken){
       return;
     }
     run.finished=true;run.phase='done';
+    if(run.heartbeatTimer)clearInterval(run.heartbeatTimer);
     clearPartialForRun(run); /* 含 Planner/Reviewer 角色半截 owner */
     if(run.stopTimer)clearInterval(run.stopTimer);
     if(agentRun!==run)return; // 旧 run 迟到收尾：不碰全局、不 pump、不清新 run 的 active
@@ -104,8 +135,29 @@ function sendAgent(text,s,resumeToken){
       :(run.reviewVerdict==='failed'?'⚠️ Agent 已答完，Reviewer 未完成审查（不宣称已审查）'
       :(run.truncated?'⚠️ Agent 回复被截断':'✅ Agent 完成'))))));
     var discard=run.discard,toolLog=run.toolLog.slice(),mySnap=run.snapId;
+    /* v4.4.29：失败/停止/截断/空回复保留断点+结束原因，可点
+     * 继续任务接上；只有正常答完才清 pending（旧版一律清，
+     * 任务链一断进度全丢、检测页无原因）。 */
+    var disp=(typeof agentEndDisposition==='function')
+      ?agentEndDisposition(finalText,run):{keep:false,reason:'正常完成'};
     var pt=pendingTask();
-    if(pt&&pt.kind==='agent'&&pt.text===text)persistPendingTask(null);
+    if(pt&&pt.kind==='agent'&&pt.text===text){
+      if(disp.keep){
+        pt.endReason=disp.reason;pt.endedAt=Date.now();
+        pt.lastEvent={at:Date.now(),phase:'ended',step:run.step||0,
+          detail:disp.reason};
+        persistPendingTask(pt);
+        if(typeof persistCheckpoint==='function')
+          persistCheckpoint(run,msgs,'ended');
+        pt=pendingTask();
+        if(pt){pt.endReason=disp.reason;pt.endedAt=Date.now();
+          persistPendingTask(pt);}
+      }else persistPendingTask(null);
+    }
+    if(typeof recordTaskEvent==='function'&&!disp.keep)
+      recordTaskEvent(run,'done','正常完成');
+    try{if(B&&B.flightLogJs)B.flightLogJs('TASK','结束 step='+
+      (run.step||0)+' 保留断点='+disp.keep+' 原因='+disp.reason)}catch(e){}
     if(!discard&&run.pendingInject&&run.pendingInject.length){
       // 未被带入的插入要求（停止/审查阶段插入等）一律转队首，不丢失
       // 插入要求还没带入就停止：转到队首，不丢失
@@ -140,6 +192,14 @@ function sendAgent(text,s,resumeToken){
           toast('快照在工作区 '+snapWsAtFinish+'，先切回该工作区再回滚（防回滚错区）');return}
         switchPage('files');snapChanges(mySnap,snapWsAtFinish)};
       $('chatLog').appendChild(card);
+    }
+    if(disp.keep&&!discard){
+      var contCard=document.createElement('div');contCard.className='chat-ai';
+      contCard.innerHTML='⚠️ 任务未完成（'+esc(disp.reason)+'），断点已保留到第 '+
+        (run.step||0)+' 步。 <button class="ghost">▶ 继续任务（接上进度）</button>';
+      contCard.querySelector('button').onclick=function(){
+        if(typeof resumePendingTask==='function')resumePendingTask()};
+      $('chatLog').appendChild(contCard);
     }
     try{pumpQueue()}catch(e){toast('下一条排队消息启动失败：'+((e&&e.message)||e))}
   }
@@ -186,6 +246,7 @@ function sendAgent(text,s,resumeToken){
     var pt2=pendingTask();
     if(pt2&&pt2.kind==='agent'&&pt2.text===text){pt2.snapId=snapId;pt2.wsPath=snapWs;
       persistPendingTask(pt2)}
+    if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'snapshot');
     msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。'
       +(snapScope?'\n'+snapScope:'')
       +'\n工作区外/排除区路径的写操作结果会标注不在回滚范围，须向用户明示。';
@@ -206,10 +267,23 @@ function sendAgent(text,s,resumeToken){
    * 主 Agent 按原任务继续（不宣称有计划）；解析出步骤则写入共享
    * task 状态（task_plan_v35 + todo），主 Agent 按计划执行并更新。 */
   function startLoop(){
+    /* 断点恢复已有工具进度：跳过 Planner 重规划。旧版每次继续
+     * 都先重跑 Planner，规划阶段再被中断就循环卡在规划、主任务
+     * 一步不动（15:35 Planner 中断实证）；原计划已在断点消息里。 */
+    if(resumeCkpt&&(resumeCkpt.step>0||resumeCkpt.toolLog.length)){
+      if(typeof recordTaskEvent==='function')recordTaskEvent(run,'resume',
+        '断点恢复跳过 Planner 重规划，接上第 '+resumeCkpt.step+' 步');
+      var skipEl=document.createElement('div');skipEl.className='queue-item';
+      skipEl.textContent='▶ 断点恢复：已有第 '+resumeCkpt.step+
+        ' 步进度，跳过 Planner 重规划，直接接上主任务';
+      $('chatLog').appendChild(skipEl);
+      loop();return}
     if(!run.multi){loop();return}
     if(agentRun!==run||run.finished)return;
     if(run.stopped){finishAgent('(被用户停止)');return}
-    run.phase='planner';
+    run.phase='planner';run.modelStartedAt=Date.now();
+    if(typeof recordTaskEvent==='function')recordTaskEvent(run,'planner','Planner 独立规划中');
+    if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'planner');
     statusEl.textContent='🧑‍🤝‍🧑 Planner 独立规划中…（可点停止）';
     runPlanner(run,text,ctx,memoryText).then(function(plan){
       if(agentRun!==run||run.finished)return;
@@ -266,8 +340,31 @@ function sendAgent(text,s,resumeToken){
   }
   function loopInner(){
     if(agentRun!==run||run.finished)return;
-    if(run.unconfirmedStop){finishAgent('(未确认停止：进程树终止未确认，确认前不开始下一任务)');return}
     if(run.stopped){finishAgent('(被用户停止)');return}
+    if(run.unconfirmedStop){
+      // v4.4.26：等闸门确认后自动续跑，不再整任务中断。闸门由
+      // pollKillConfirm 轮询 Java 复查自清（或超时/手工放行）；
+      // 等待期间保持 busy+前台保活，用户点停止走 stopped 收尾。
+      if(stopGateBlocked){
+        if(!run.gateWaitSince)run.gateWaitSince=Date.now();
+        if(Date.now()-run.gateWaitSince>180000){
+          /* 闸门久等封顶：保留断点结束本轮，不无限挂着像中断；
+           * 手工放行闸门后点继续任务接上。 */
+          finishAgent('(未确认停止闸门等待超 3 分钟，断点已保留；手工放行闸门后点继续任务)');
+          return;}
+        statusEl.textContent='⏸ 未确认停止：等进程树确认终止后自动继续（已等 '+
+          Math.round((Date.now()-run.gateWaitSince)/1000)+
+          ' 秒，超 3 分钟保留断点结束；可点停止，或手工放行闸门）…';
+        if(!run._gateWaitLogged){run._gateWaitLogged=true;
+          try{if(B&&B.flightLogJs)B.flightLogJs('GATE','Agent 等待闸门确认 step='+run.step)}catch(e){}}
+        setTimeout(function(){
+          if(agentRun===run&&!run.finished)loop()},2000);
+        return;
+      }
+      run.unconfirmedStop=false;run._gateWaitLogged=false;run.gateWaitSince=0;
+      statusEl.textContent='▶ 进程树已确认，Agent 自动继续…';
+      try{if(B&&B.flightLogJs)B.flightLogJs('GATE','Agent 闸门放行自动续跑 step='+run.step)}catch(e){}
+    }
     if(run.pendingInject&&run.pendingInject.length){
       var injects=run.pendingInject.splice(0);
       injects.forEach(function(x){
@@ -291,7 +388,10 @@ function sendAgent(text,s,resumeToken){
       pauseEl.querySelector('button').onclick=function(){run.resume()};
       return;
     }
-    run.phase='model';run.httpPending=true;
+    run.phase='model';run.httpPending=true;run.modelStartedAt=Date.now();
+    run.phaseDetail='等待模型（第 '+run.step+' 步）';
+    if(typeof recordTaskEvent==='function')recordTaskEvent(run,'model',run.phaseDetail);
+    if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'model');
     statusEl.textContent='🤖 Agent 第 '+run.step+' 步：等待模型…';
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
     var streamEl=null;
@@ -324,6 +424,19 @@ function sendAgent(text,s,resumeToken){
       run.httpPending=false;run.httpCancelFn=null;
       if(agentRun!==run||run.finished)return;
       run.phase='tool';
+      if(r.cancelled&&run._modelWatchdog&&!run.stopped){
+        run._modelWatchdog=false;
+        var wdLimit=run.modeCfg?run.modeCfg.repairRounds:3;
+        if((run.retries||0)<wdLimit){
+          run.retries=(run.retries||0)+1;run.step--;
+          statusEl.textContent='⏱ 模型调用超时已取消，第 '+run.retries+'/'+
+            wdLimit+' 次重试…';
+          if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
+            '模型单次调用超 10 分钟取消重试 '+run.retries+'/'+wdLimit);
+          run.retryTimer=setTimeout(function(){run.retryTimer=null;
+            if(agentRun===run&&!run.finished)loop()},2000);return;}
+        finishAgent('(模型单次调用多次超时，断点已保留，可点继续任务重试)');
+        return;}
       if(run.stopped||r.cancelled){
         var partialText=(r.acc&&r.acc.content)?r.acc.content:'';
         if(partialText&&!run.discard){
@@ -339,7 +452,8 @@ function sendAgent(text,s,resumeToken){
           ?'('+stopNote+'；以下为停止前已收到的半截回答，未答完)\n'+partialText
           :'('+stopNote+')');return}
       var retryLimit=run.modeCfg?run.modeCfg.repairRounds:3;
-      if(!r.ok&&(r.status===429||r.status>=500||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<retryLimit){
+      var emptyResp=!r.ok&&r.status===200&&/空响应|只有思考|无正文|不是合法 JSON/.test(String(r.body||''));
+      if(!r.ok&&(r.status===408||r.status===429||r.status>=500||emptyResp||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<retryLimit){
         run.retries=(run.retries||0)+1;run.step--;
         statusEl.textContent='🤖 HTTP '+r.status+'，第 '+run.retries+'/'+retryLimit+
           ' 次自动修复重试…（可点停止，等待期停止立即收尾）';
@@ -361,6 +475,14 @@ function sendAgent(text,s,resumeToken){
         $('chatLog').appendChild(rawEl);
         finishAgent('(响应不是 JSON，任务未完成)');return}
       var choice=aiChoiceOf(d);
+      if(choice.error&&/空|无 choices/.test(choice.error)&&
+         (run.emptyRetries||0)<(run.modeCfg?run.modeCfg.repairRounds:3)){
+        run.emptyRetries=(run.emptyRetries||0)+1;run.step--;
+        statusEl.textContent='🤖 模型空响应，第 '+run.emptyRetries+' 次自动重试…';
+        if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
+          '模型空响应重试 '+run.emptyRetries);
+        run.retryTimer=setTimeout(function(){run.retryTimer=null;
+          if(agentRun===run&&!run.finished)loop()},600);return;}
       if(choice.error){
         var errEl2=document.createElement('div');errEl2.className='chat-ai';
         errEl2.textContent='Agent 请求失败（HTTP 200 错误/空响应，不报成功）：'+choice.error.slice(0,500);
@@ -382,6 +504,17 @@ function sendAgent(text,s,resumeToken){
       if(!calls.length&&run.pendingInject&&run.pendingInject.length){
         msgs.push({role:'assistant',content:contentText});
         loop();return}
+      if(!calls.length&&!contentText.trim()){
+        /* 空回复无工具：旧版直接当完成结束、任务像被中断。
+         * 自动重试并明确要求继续，耗尽保留断点。 */
+        if((run.emptyRetries||0)<(run.modeCfg?run.modeCfg.repairRounds:3)){
+          run.emptyRetries=(run.emptyRetries||0)+1;
+          msgs.push({role:'user',content:'【系统】你上一条回复为空且未调用工具，任务未完成。请从当前进度继续：需要信息就调用工具，已完成就给出完整结论，不要空回复。'});
+          statusEl.textContent='🤖 模型空回复，第 '+run.emptyRetries+' 次自动重试…';
+          if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
+            '模型空回复无工具重试 '+run.emptyRetries);
+          loop();return;}
+        finishAgent('(模型连续空回复，断点已保留，可点继续任务)');return;}
       if(!calls.length){
         if(choice.finishReason==='length'){
           chatSink.html='<div class="queue-item">⚠️ 回复因长度上限被截断，任务可能未完成，可发送“继续”</div>';
@@ -425,6 +558,7 @@ function sendAgent(text,s,resumeToken){
       });
       msgs.push({role:'assistant',content:contentText,
         tool_calls:norm.map(function(n){return n.call})});
+      if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'tool');
       /* 同批工具执行：连续只读真并行（上限 modeCfg.maxParallel，
        * Scheduler.canRunParallelDetail 判定），写工具/畸形调用串行屏障；
        * 结果按原顺序回 msgs，配对不乱。 */
@@ -440,6 +574,8 @@ function sendAgent(text,s,resumeToken){
           return Promise.resolve({n:n,content:'ERROR: 畸形 tool_call 已跳过、未执行：'+n.error+
             '。请重新以合法 tool_calls 调用（function.name 必填，arguments 须为合法 JSON 对象字符串），或直接文字回答。'});
         }
+        run.phaseDetail='工具 '+n.name+' 执行中（第 '+run.step+' 步）';
+        if(typeof recordTaskEvent==='function')recordTaskEvent(run,'tool',run.phaseDetail);
         var card=document.createElement('div');card.className='queue-item';
         var t0=Date.now();
         card.textContent='🔧 '+n.name+' '+JSON.stringify(n.args).slice(0,120)+' · 执行中 0s';
@@ -492,7 +628,9 @@ function sendAgent(text,s,resumeToken){
           });
         });
       });
-      chain.then(function(){loop()}).catch(function(e){
+      chain.then(function(){
+        if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'tool-done');
+        loop()}).catch(function(e){
         // chain 任何意外抛错都 finish 收尾，队列不被占死
         if(agentRun===run&&!run.finished)
           finishAgent('(Agent 内部错误，已结束本任务：'+((e&&e.message)||e)+')');

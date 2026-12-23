@@ -79,7 +79,7 @@ public class Arsc {
         List<Entry> out = new ArrayList<Entry>();
         for (int i = 0; i < t.pool.strings.size() && out.size() < limit; i++) {
             String s = t.pool.strings.get(i);
-            if (kw == null || s.toLowerCase(Locale.ROOT).contains(kw)) out.add(new Entry(i, s));
+            if (kw == null || containsKw(s, kw)) out.add(new Entry(i, s));
         }
         return out;
     }
@@ -91,7 +91,7 @@ public class Arsc {
         String kw = keyword.toLowerCase(Locale.ROOT);
         int n = 0;
         for (String s : t.pool.strings) {
-            if (s.toLowerCase(Locale.ROOT).contains(kw)) n++;
+            if (containsKw(s, kw)) n++;
         }
         return n;
     }
@@ -110,7 +110,7 @@ public class Arsc {
         StringSearch r = new StringSearch();
         for (int i = 0; i < t.pool.strings.size(); i++) {
             String v = t.pool.strings.get(i);
-            if (kw == null || v.toLowerCase(Locale.ROOT).contains(kw)) {
+            if (kw == null || containsKw(v, kw)) {
                 r.total++;
                 if (r.entries.size() < limit) r.entries.add(new Entry(i, v));
             }
@@ -848,8 +848,15 @@ public class Arsc {
         return Float.toString(f);
     }
 
+    /** 大小写不敏感包含，无整串拷贝（v4.4.27）。kwLower 须已小写。 */
     private static boolean containsKw(String s, String kwLower) {
-        return s != null && s.toLowerCase(Locale.ROOT).contains(kwLower);
+        if (s == null || kwLower == null) return false;
+        int n = s.length(), m = kwLower.length();
+        if (m == 0) return true;
+        if (m > n) return false;
+        for (int i = 0; i <= n - m; i++)
+            if (s.regionMatches(true, i, kwLower, 0, m)) return true;
+        return false;
     }
 
     /**

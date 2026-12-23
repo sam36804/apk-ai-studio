@@ -943,6 +943,17 @@ public class DexTools {
      * 方法命中形如 "Lcom/foo/Bar;->onCreate(Landroid/os/Bundle;)V"（含所属类）；
      * 字符串命中为字符串本身。hits 最多 limit 条，total 为命中总数。
      */
+    /** 大小写不敏感包含，无整串拷贝（v4.4.27）。kwLower 须已小写。 */
+    static boolean containsIgnoreCase(String text, String kwLower) {
+        if (text == null || kwLower == null) return false;
+        int n = text.length(), m = kwLower.length();
+        if (m == 0) return true;
+        if (m > n) return false;
+        for (int i = 0; i <= n - m; i++)
+            if (text.regionMatches(true, i, kwLower, 0, m)) return true;
+        return false;
+    }
+
     public static SearchResult search(byte[] data, String keyword, int mode, int limit) {
         if (keyword == null || keyword.length() == 0) {
             throw new IllegalArgumentException("keyword is empty");
@@ -955,9 +966,10 @@ public class DexTools {
         if (mode == MODE_ALL || mode == MODE_CLASS) {
             r.scope = "classes: defined+referenced (type_ids L...;), "
                     + "defined=" + "class_defs";
-            Set<Integer> definedTypes = new HashSet<Integer>();
+            java.util.BitSet definedTypes = new java.util.BitSet();
             for (int i = 0; i < dex.classCount; i++) {
-                definedTypes.add((int) u32(data, dex.classDefsOff + i * 32));
+                int ti = (int) u32(data, dex.classDefsOff + i * 32);
+                if (ti >= 0) definedTypes.set(ti);
             }
             for (int i = 0; i < dex.typeCount; i++) {
                 String desc;
@@ -969,8 +981,8 @@ public class DexTools {
                 }
                 if (desc.length() < 3 || desc.charAt(0) != 'L'
                         || desc.charAt(desc.length() - 1) != ';') continue;
-                if (desc.toLowerCase(Locale.ROOT).contains(kw)) {
-                    boolean defined = definedTypes.contains(i);
+                if (containsIgnoreCase(desc, kw)) {
+                    boolean defined = definedTypes.get(i);
                     if (defined) r.classDefinedHits++;
                     else r.classReferencedHits++;
                     // 标注随命中行透传 UI/Agent，不只靠计数猜哪条是已定义
@@ -982,7 +994,7 @@ public class DexTools {
             for (int i = 0; i < dex.methodCount; i++) {
                 String name = dex.methodName(i);
                 String owner = dex.methodOwner(i);
-                if (name.toLowerCase(Locale.ROOT).contains(kw) || owner.toLowerCase(Locale.ROOT).contains(kw)) {
+                if (containsIgnoreCase(name, kw) || containsIgnoreCase(owner, kw)) {
                     addHit(r, owner + "->" + name + dex.methodSignature(i), limit);
                 }
             }
@@ -990,7 +1002,7 @@ public class DexTools {
         if (mode == MODE_ALL || mode == MODE_STRING) {
             for (int i = 0; i < dex.stringCount; i++) {
                 String s = dex.string(i);
-                if (s.toLowerCase(Locale.ROOT).contains(kw)) addHit(r, s, limit);
+                if (containsIgnoreCase(s, kw)) addHit(r, s, limit);
             }
         }
         if (mode != MODE_ALL && mode != MODE_CLASS && mode != MODE_METHOD && mode != MODE_STRING) {
@@ -1007,7 +1019,14 @@ public class DexTools {
 
     private static void addHit(SearchResult r, String hit, int limit) {
         r.total++;
-        if (r.hits.size() < limit) r.hits.add(hit);
+        if (r.hits.size() < limit) {
+            /* v4.4.30:命中串封顶存储，整段 JS 字符串命中不再整串驻留
+             * (调用方本就截断显示；total 计数不受影响)。 */
+            if (hit.length() > 2000)
+                hit = hit.substring(0, 2000)
+                        + "\u2026(\u5171" + hit.length() + "\u5b57)";
+            r.hits.add(hit);
+        }
     }
 
     // ------------------------------------------------------------------ 类上下文
@@ -2165,6 +2184,12 @@ public class DexTools {
          */
         final Map<Integer, String> stringCache = new HashMap<Integer, String>();
         static final int MAX_CACHED_STRINGS = 4096;
+        /* v4.4.30:条数上限不够——大 dex 字符串池含整段 JS/JSON 时
+         * 4096 条可占上百 MB(dex_search OOM 实证)。按字符总量封顶，
+         * 超长单串不进缓存。 */
+        static final int MAX_CACHED_CHARS = 2 * 1024 * 1024;
+        static final int MAX_CACHED_STRING_CHARS = 65536;
+        int cachedChars = 0;
 
         static Dex parse(byte[] data) {
             if (data == null || data.length < 0x70) {
@@ -2309,13 +2334,19 @@ public class DexTools {
             int[] cur = {stringDataOff(idx)};
             readUleb128(data, cur); // utf16 长度（不强制与解码结果一致）
             String s = decodeMutf8(data, cur[0]);
-            if (stringCache.size() >= MAX_CACHED_STRINGS) clearStringCache();
-            stringCache.put(idx, s);
+            if (s.length() <= MAX_CACHED_STRING_CHARS) {
+                if (stringCache.size() >= MAX_CACHED_STRINGS
+                        || cachedChars + s.length() > MAX_CACHED_CHARS)
+                    clearStringCache();
+                stringCache.put(idx, s);
+                cachedChars += s.length();
+            }
             return s;
         }
 
         void clearStringCache() {
             stringCache.clear();
+            cachedChars = 0;
         }
 
         String typeDescriptor(int typeIdx) {

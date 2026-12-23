@@ -80,14 +80,18 @@ public class MainActivity extends Activity {
     private void drainJsQueue() {
         int drained = 0;
         while (true) {
-            // 节流：单帧最多投递 20 条，余下下一帧，防高频重绘打满 UI
-            if (++drained > 20) {
+            // 节流：前台单帧最多投递 20 条防高频重绘；后台无帧可等，
+            // 一次投递 500 条且用 Handler 调度——旧版 View.postDelayed
+            // 绑 View 帧/可见性，切后台后队列余下回调迟迟不投递，
+            // 流式/工具回调卡住表现为任务中断（v4.4.30 后台保活）。
+            if (++drained > (flightForeground ? 20 : 500)) {
                 synchronized (jsQueue) {
                     if (jsQueue.isEmpty()) { jsDrainScheduled = false; return; }
                 }
-                if (webView != null) webView.postDelayed(new Runnable() {
-                    public void run() { drainJsQueue(); }
-                }, 16);
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                        .postDelayed(new Runnable() {
+                            public void run() { drainJsQueue(); }
+                        }, flightForeground ? 16 : 0);
                 return;
             }
             String js;
@@ -165,9 +169,204 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    // ---- 闪退飞行记录（v4.4.25）：持续落盘，崩溃/OOM/被杀后可导出 ----
+    private FlightRecorder flight;
+    private String flightPrevAbnormal;
+    private String flightExitInfo = "";
+    private int flightLastExitReason = -1;
+    private long flightLastExitTsMs = 0L;
+    private volatile boolean flightRunning;
+    private volatile long mainBeatMs;
+    private volatile boolean flightForeground = true;
+    private boolean flightRendererRestarting;
+    private static boolean flightHookInstalled;
+    /** 当前会话记录器（静态）：崩溃钩子只装一次，渲染重启换新
+     *  Activity/新会话后钩子必须写新记录器，旧闭包捕获旧实例
+     *  已关闭会把重启后的 CRASH 写丢（v4.4.26 P2）。 */
+    private static volatile FlightRecorder flightActive;
+
+    static void flightLogStatic(String cat, String msg) {
+        try {
+            FlightRecorder f = flightActive;
+            if (f != null) f.logSync(cat, msg);
+        } catch (Throwable ignored) {}
+    }
+
+    private void flightLog(String cat, String msg) {
+        try { if (flight != null) flight.log(cat, msg); }
+        catch (Throwable ignored) {}
+    }
+    private void flightLogSync(String cat, String msg) {
+        try { if (flight != null) flight.logSync(cat, msg); }
+        catch (Throwable ignored) {}
+    }
+    private String memLine() {
+        Runtime rt = Runtime.getRuntime();
+        long used = rt.totalMemory() - rt.freeMemory();
+        return "堆已用" + (used / 1048576) + "MB/上限"
+                + (rt.maxMemory() / 1048576) + "MB native已用"
+                + (android.os.Debug.getNativeHeapAllocatedSize() / 1048576)
+                + "MB 线程" + Thread.activeCount()
+                + (flightForeground ? " 前台" : " 后台");
+    }
+
+    /** 系统记录的历次进程退出原因（API 30+）：OOM/崩溃/ANR 被杀时
+     *  应用自己没机会写日志，这是最可靠的事后证据。 */
+    private String collectExitInfo() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return "";
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    getSystemService(ACTIVITY_SERVICE);
+            java.util.List<android.app.ApplicationExitInfo> list =
+                    am.getHistoricalProcessExitReasons(getPackageName(), 0, 5);
+            if (list == null || list.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm:ss", java.util.Locale.US);
+            boolean firstExit = true;
+            for (android.app.ApplicationExitInfo e : list) {
+                if (firstExit) {
+                    firstExit = false;
+                    flightLastExitReason = e.getReason();
+                    flightLastExitTsMs = e.getTimestamp();
+                }
+                sb.append(fmt.format(new java.util.Date(e.getTimestamp())))
+                  .append(' ').append(FlightRecorder.exitReasonName(e.getReason()))
+                  .append(" status=").append(e.getStatus())
+                  .append(" pss=").append(e.getPss() / 1024).append("MB")
+                  .append(" rss=").append(e.getRss() / 1024).append("MB")
+                  .append(" importance=").append(e.getImportance());
+                String d = e.getDescription();
+                if (d != null && !d.isEmpty()) sb.append(' ').append(d);
+                sb.append('\n');
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private void initFlight() {
+        try {
+            File dir = new File(getFilesDir(), "flight");
+            String sid = new java.text.SimpleDateFormat(
+                    "yyyyMMdd-HHmmss", java.util.Locale.US)
+                    .format(new java.util.Date())
+                    + "-p" + android.os.Process.myPid();
+            flightExitInfo = collectExitInfo();
+            flightPrevAbnormal = FlightRecorder.previousAbnormal(dir, sid,
+                    flightLastExitReason, flightLastExitTsMs);
+            flight = new FlightRecorder(dir, sid);
+            if (!flight.open()) { flight = null; return; }
+            flightActive = flight;
+            flightLogSync("SESSION", "START 工坊闪退记录 v5.0 设备="
+                    + android.os.Build.MANUFACTURER + " "
+                    + android.os.Build.MODEL + " 安卓"
+                    + android.os.Build.VERSION.RELEASE + "(API"
+                    + android.os.Build.VERSION.SDK_INT + ") pid="
+                    + android.os.Process.myPid() + " " + memLine());
+            if (flightPrevAbnormal != null)
+                flightLogSync("SESSION", "ABNORMAL_PREV " + flightPrevAbnormal);
+            if (!flightExitInfo.isEmpty())
+                flightLogSync("EXITINFO", "系统历次退出原因:\n" + flightExitInfo);
+            installFlightCrashHook();
+            startFlightWatchdog();
+        } catch (Throwable ignored) {
+            // 记录器初始化失败绝不拖垮启动
+        }
+    }
+
+    private void installFlightCrashHook() {
+        synchronized (MainActivity.class) {
+            if (flightHookInstalled) return;
+            flightHookInstalled = true;
+        }
+        final Thread.UncaughtExceptionHandler prev =
+                Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(
+                new Thread.UncaughtExceptionHandler() {
+            public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    // 写当前活动记录器（渲染重启后是新会话），不写
+                    // 安装钩子时那个已关闭的旧 Activity 记录器
+                    flightLogStatic("CRASH", "未捕获异常 线程=" + t.getName()
+                            + "\n" + FlightRecorder.stackText(e, 40));
+                } catch (Throwable ignored) {}
+                if (prev != null) prev.uncaughtException(t, e);
+                else {
+                    android.os.Process.killProcess(
+                            android.os.Process.myPid());
+                    System.exit(10);
+                }
+            }
+        });
+    }
+
+    /** 内存心跳 + 主线程 ANR 看门狗：大任务期间每 10 秒落一行内存，
+     *  主线程卡死超 6 秒记录 ANR 疑似 + 主线程堆栈。 */
+    private void startFlightWatchdog() {
+        flightRunning = true;
+        mainBeatMs = System.currentTimeMillis();
+        final android.os.Handler main = new android.os.Handler(
+                android.os.Looper.getMainLooper());
+        final Runnable beat = new Runnable() {
+            public void run() {
+                mainBeatMs = System.currentTimeMillis();
+                if (flightRunning) main.postDelayed(this, 2000);
+            }
+        };
+        main.post(beat);
+        Thread th = new Thread(new Runnable() {
+            public void run() {
+                long lastMem = 0;
+                boolean anrLogged = false;
+                while (flightRunning) {
+                    try { Thread.sleep(2000); }
+                    catch (InterruptedException e) { return; }
+                    // v4.4.27：看门狗自身 catch Throwable（含 OOM 时
+                    // memLine/flightLog 分配失败），不因 OOM 二次崩
+                    // 进程（14:22 事故 flight-watchdog 也 OOM）。
+                    try {
+                    long now = System.currentTimeMillis();
+                    long lag = now - mainBeatMs;
+                    if (lag > 6000 && !anrLogged) {
+                        anrLogged = true;
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("主线程无响应 ").append(lag)
+                          .append("ms ").append(memLine()).append('\n');
+                        try {
+                            for (StackTraceElement el : android.os.Looper
+                                    .getMainLooper().getThread()
+                                    .getStackTrace())
+                                sb.append("    at ").append(el).append('\n');
+                        } catch (Throwable ignored) {}
+                        flightLogSync("ANR", sb.toString());
+                    } else if (lag <= 6000) {
+                        anrLogged = false;
+                    }
+                    if (now - lastMem >= 10000) {
+                        lastMem = now;
+                        flightLog("MEM", memLine()
+                                + (bridge != null
+                                    ? " 在途操作=" + bridge.flightActiveOps()
+                                      + " 最近=" + bridge.flightLastOp()
+                                    : ""));
+                    }
+                    } catch (Throwable ignored) {
+                        // 堆满时记录本身也会失败：吞掉本轮，下一轮
+                        // （2 秒后）再试，不让看门狗线程死掉/崩进程
+                    }
+                }
+            }
+        }, "flight-watchdog");
+        th.setDaemon(true);
+        th.start();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        initFlight();
         registerXposedService();
         webView = new WebView(this);
         WebSettings s = webView.getSettings();
@@ -175,6 +374,39 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
         webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // WebView 渲染进程崩溃/被杀：旧逻辑整 App 跟着闪退且无记录
+                // 标记重启：onDestroy 不写正常退出标记，CRASH 不被误判正常
+                flightRendererRestarting = true;
+                flightLogSync("CRASH", "WebView渲染进程退出 didCrash="
+                        + (detail != null && detail.didCrash())
+                        + " " + memLine());
+                try {
+                    android.content.SharedPreferences sp =
+                            getSharedPreferences("flight", MODE_PRIVATE);
+                    long now = System.currentTimeMillis();
+                    long winStart = sp.getLong("renderer_win", 0);
+                    int cnt = sp.getInt("renderer_cnt", 0);
+                    if (now - winStart > 300000L) { winStart = now; cnt = 0; }
+                    cnt++;
+                    sp.edit().putLong("renderer_win", winStart)
+                            .putInt("renderer_cnt", cnt).apply();
+                    flightLogSync("CRASH", "WebView渲染重启计数 "
+                            + cnt + "/3（5分钟窗口）");
+                    if (cnt <= 3) {
+                        Intent i = new Intent(MainActivity.this,
+                                MainActivity.class);
+                        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                        finish();
+                        return true;
+                    }
+                } catch (Throwable ignored) {}
+                return false;
+            }
             @Override
             public void onPageFinished(WebView view, String url) {
                 pageReady = true;
@@ -209,6 +441,7 @@ public class MainActivity extends Activity {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        flightLogSync("MEM", "onTrimMemory level=" + level + " " + memLine());
         // 系统内存压力时先释放 dex 索引缓存（可重建），降 OOM 闪退概率；
         // 不清任务/快照，任务恢复记录在 localStorage 不受影响。
         try { if (bridge != null) bridge.trimMemory(); } catch (Throwable ignored) {}
@@ -216,10 +449,32 @@ public class MainActivity extends Activity {
     @Override
     public void onLowMemory() {
         super.onLowMemory();
+        flightLogSync("MEM", "onLowMemory " + memLine());
         try { if (bridge != null) bridge.trimMemory(); } catch (Throwable ignored) {}
     }
     @Override
+    protected void onResume() {
+        super.onResume();
+        flightForeground = true;
+        flightLog("SESSION", "前台");
+    }
+    @Override
+    protected void onPause() {
+        flightForeground = false;
+        flightLog("SESSION", "后台 " + memLine());
+        super.onPause();
+    }
+    @Override
     protected void onDestroy() {
+        flightRunning = false;
+        try {
+            if (flight != null) {
+                if (flightRendererRestarting)
+                    flight.closeWithoutClean("渲染进程退出后重启");
+                else flight.closeClean();
+                if (flightActive == flight) flightActive = null;
+            }
+        } catch (Throwable ignored) {}
         KeepAliveService.setWanted(false);
         try { stopService(new Intent(this, KeepAliveService.class)); } catch (Exception ignored) {}
         try { if (bridge != null) bridge.shutdown(); } catch (Exception ignored) {}
@@ -522,6 +777,11 @@ public class MainActivity extends Activity {
     private final ConcurrentHashMap<String, java.util.Set<Integer>>
             unknownByCall =
             new ConcurrentHashMap<String, java.util.Set<Integer>>();
+    // 标记哨兵 id -> 沙箱 work 路径：killConfirmStatus 轮询时重跑
+    // suMarker 复查自清，不必干等 120 秒超时/手工放行（v4.4.26，
+    // 旧版 pgid=0 标记哨兵只能超时/手工，任务被闸门拖死）
+    private final ConcurrentHashMap<Integer, String> unknownMarkerBySid =
+            new ConcurrentHashMap<Integer, String>();
 
     private static String sha256Hex(File f) throws Exception {
         java.security.MessageDigest md =
@@ -750,38 +1010,55 @@ public class MainActivity extends Activity {
         StringBuilder pids = new StringBuilder();
         if (known != null) for (int d : known)
             if (d > 0) pids.append(' ').append(d);
-        String script = "kill -9 -- -" + pgid + " 2>/dev/null;"
+        // v4.4.26 快扫描：先只扫不杀（无存活直接确认，不再每条命令
+        // 无条件 kill+sleep 1+逐 proc fork cat）；shell 内建 read 读
+        // stat 零 fork。旧脚本逐 proc $(cat) 在大任务负载下经常超
+        // 4 秒超时返回未知 -> 整单拒绝+停止闸门+Agent 中断。
+        String scanGroup = "alive=0;for d in /proc/[0-9]*;do "
+                + "read -r s <$d/stat 2>/dev/null||continue;"
+                + "rest=${s##*) };set -- $rest;"
+                + "if [ \"$3\" = \"" + pgid + "\" ]&&[ \"$1\" != Z ]"
+                + "&&[ \"$1\" != X ];then alive=1;break;fi;done;";
+        String scanKnown = pids.length() == 0 ? ""
+                : "if [ $alive = 0 ];then for pid in" + pids + ";do "
+                  + "read -r s </proc/$pid/stat 2>/dev/null||continue;"
+                  + "rest=${s##*) };set -- $rest;"
+                  + "if [ \"$1\" != Z ]&&[ \"$1\" != X ];"
+                  + "then alive=1;break;fi;done;fi;";
+        String script = scanGroup + scanKnown
+                + "[ $alive = 0 ]&&exit 0;"
+                + "kill -9 -- -" + pgid + " 2>/dev/null;"
                 + (pids.length() > 0
                     ? "kill -9" + pids + " 2>/dev/null;" : "")
-                + "sleep 1;alive=0;"
-                + "for d in /proc/[0-9]*;do s=$(cat $d/stat 2>/dev/null)"
-                + "||continue;rest=${s##*) };set -- $rest;"
-                + "if [ \"$3\" = \"" + pgid + "\" ]&&[ \"$1\" != Z ]"
-                + "&&[ \"$1\" != X ];then alive=1;fi;done;"
-                + (pids.length() > 0
-                    ? "for pid in" + pids + ";do if [ -d /proc/$pid ];then "
-                      + "s=$(cat /proc/$pid/stat 2>/dev/null);"
-                      + "rest=${s##*) };set -- $rest;"
-                      + "if [ \"$1\" != Z ]&&[ \"$1\" != X ];"
-                      + "then alive=1;fi;fi;done;" : "")
+                + "sleep 1;" + scanGroup + scanKnown
                 + "exit $alive";
-        try {
-            Process k = Runtime.getRuntime().exec(
-                    new String[]{su, "-c", script});
-            try { k.getOutputStream().close(); } catch (Exception ignored) {}
-            if (!k.waitFor(4000, TimeUnit.MILLISECONDS)) {
-                k.destroyForcibly();
-                return null;
+        // 未知（超时/异常）重试一次再判未确认，瞬时负载不误拒
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                Process k = Runtime.getRuntime().exec(
+                        new String[]{su, "-c", script});
+                try { k.getOutputStream().close(); } catch (Exception ignored) {}
+                if (!k.waitFor(10000, TimeUnit.MILLISECONDS)) {
+                    k.destroyForcibly();
+                    flightLog("SANDBOX", "suGroup 复查超时 pgid=" + pgid
+                            + " attempt=" + attempt);
+                    continue;
+                }
+                int exit = k.exitValue();
+                if (exit == 0) return Boolean.TRUE;
+                if (exit == 1) return Boolean.FALSE;
+                flightLog("SANDBOX", "suGroup 复查异常 exit=" + exit
+                        + " pgid=" + pgid + " attempt=" + attempt);
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                flightLog("SANDBOX", "suGroup 复查异常 " + e
+                        + " pgid=" + pgid + " attempt=" + attempt);
             }
-            int exit = k.exitValue();
-            if (exit == 0) return Boolean.TRUE;
-            if (exit == 1) return Boolean.FALSE;
-            return null;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException)
-                Thread.currentThread().interrupt();
-            return null;
         }
+        return null;
     }
     /** root env 标记补杀+确认：su 视角扫 environ 精确匹配
      *  APK_SANDBOX_WORK=<隔离 work>（标记只作 shell 变量不 export，
@@ -792,34 +1069,60 @@ public class MainActivity extends Activity {
         if (su == null || markerWork == null) return null;
         String marker = "APK_SANDBOX_WORK=" + markerWork;
         String quoted = "'" + marker.replace("'", "'\\''") + "'";
-        String scan = "for d in /proc/[0-9]*;do pid=${d#/proc/};"
-                + "[ \"$pid\" = \"$$\" ]&&continue;"
-                + "if tr '\\0' '\\n' <$d/environ 2>/dev/null"
-                + "|grep -qxF \"$APK_MARK\";then "
-                + "s=$(cat $d/stat 2>/dev/null);rest=${s##*) };set -- $rest;"
-                + "if [ \"$1\" != Z ]&&[ \"$1\" != X ];then ";
-        String script = "APK_MARK=" + quoted + ";"
-                + scan + "kill -9 $pid 2>/dev/null;fi;fi;done;"
-                + "sleep 1;alive=0;"
-                + scan + "alive=1;fi;fi;done;"
-                + "exit $alive";
-        try {
-            Process k = Runtime.getRuntime().exec(
-                    new String[]{su, "-c", script});
-            try { k.getOutputStream().close(); } catch (Exception ignored) {}
-            if (!k.waitFor(6000, TimeUnit.MILLISECONDS)) {
-                k.destroyForcibly();
-                return null;
+        // v4.4.26 快扫描：先单个 grep -alF 扫全部 environ 找候选
+        // （无候选直接确认）；候选再逐个 tr+grep -qxF 精确整行校验
+        // 才杀/计数，精确性不变。旧脚本逐 proc tr|grep 两次全扫，
+        // 大任务负载下经常超 6 秒超时 -> 未知 -> 拒绝+闸门+中断。
+        // v4.4.27 不假确认：grep -alF 扫 environ 失败（exit>1，如
+        // 不可读）或 tr|grep 精确校验失败（tr 非零/grep exit>1）
+        // 一律 exit 2 未知（Java 侧重试后返回 null），绝不把
+        // “扫不了”判成“无存活”返回 TRUE。grep exit 1=无候选才
+        // 是真无存活。stat 读不到=进程已消失，仍跳过。
+        String scan = "hits='';"
+                + "files=$(grep -alF \"$APK_MARK\" /proc/[0-9]*/environ"
+                + " 2>/dev/null);grc=$?;"
+                + "if [ $grc -gt 1 ];then exit 2;fi;"
+                + "for f in $files;do pid=${f#/proc/};"
+                + "pid=${pid%/environ};[ \"$pid\" = \"$$\" ]&&continue;"
+                + "read -r s </proc/$pid/stat 2>/dev/null||continue;"
+                + "rest=${s##*) };set -- $rest;"
+                + "if [ \"$1\" = Z ]||[ \"$1\" = X ];then continue;fi;"
+                + "envv=$(tr '\\0' '\\n' <$f 2>/dev/null);trc=$?;"
+                + "if [ $trc -ne 0 ];then exit 2;fi;"
+                + "printf '%s\\n' \"$envv\"|grep -qxF \"$APK_MARK\";"
+                + "grc=$?;if [ $grc -gt 1 ];then exit 2;fi;"
+                + "if [ $grc -eq 0 ];then hits=\"$hits $pid\";fi;"
+                + "done;";
+        String script = "APK_MARK=" + quoted + ";" + scan
+                + "[ -z \"$hits\" ]&&exit 0;"
+                + "kill -9 $hits 2>/dev/null;sleep 1;" + scan
+                + "[ -z \"$hits\" ]&&exit 0;exit 1";
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                Process k = Runtime.getRuntime().exec(
+                        new String[]{su, "-c", script});
+                try { k.getOutputStream().close(); } catch (Exception ignored) {}
+                if (!k.waitFor(10000, TimeUnit.MILLISECONDS)) {
+                    k.destroyForcibly();
+                    flightLog("SANDBOX", "suMarker 复查超时 attempt="
+                            + attempt);
+                    continue;
+                }
+                int exit = k.exitValue();
+                if (exit == 0) return Boolean.TRUE;
+                if (exit == 1) return Boolean.FALSE;
+                flightLog("SANDBOX", "suMarker 复查异常 exit=" + exit
+                        + " attempt=" + attempt);
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                flightLog("SANDBOX", "suMarker 复查异常 " + e
+                        + " attempt=" + attempt);
             }
-            int exit = k.exitValue();
-            if (exit == 0) return Boolean.TRUE;
-            if (exit == 1) return Boolean.FALSE;
-            return null;
-        } catch (Exception e) {
-            if (e instanceof InterruptedException)
-                Thread.currentThread().interrupt();
-            return null;
         }
+        return null;
     }
     /**
      * 登记进程树中仍存活者到未确认登记表；无存活者且枚举可信才返回
@@ -929,6 +1232,9 @@ public class MainActivity extends Activity {
             }
         }
         if (cid != null) unconfirmedCallIds.put(cid, Boolean.TRUE);
+        flightLogSync("GATE", "未确认停止登记 pid=" + pid + " pgid=" + pgid
+                + " rootTree=" + rootTree + " alive=" + alive
+                + " unknown=" + unknown + " call=" + cid);
         return false;
     }
     /**
@@ -941,6 +1247,9 @@ public class MainActivity extends Activity {
      * pid/pgid 时降为 0，绝不按组误杀自己。
      */
     private void registerSandboxUnconfirmed(int pgid) {
+        registerSandboxUnconfirmed(pgid, null);
+    }
+    private void registerSandboxUnconfirmed(int pgid, String markerWork) {
         int sentinelPgid = pgid;
         if (sentinelPgid > 0) {
             try {
@@ -954,6 +1263,8 @@ public class MainActivity extends Activity {
         }
         int sid = unconfirmedKills.addUnknown(
                 System.currentTimeMillis(), sentinelPgid);
+        if (markerWork != null)
+            unknownMarkerBySid.put(Integer.valueOf(sid), markerWork);
         String cid = currentCallId.get();
         if (cid != null) {
             java.util.Set<Integer> sids = unknownByCall.get(cid);
@@ -967,6 +1278,9 @@ public class MainActivity extends Activity {
             sids.add(Integer.valueOf(sid));
             unconfirmedCallIds.put(cid, Boolean.TRUE);
         }
+        flightLogSync("GATE", "沙箱未确认哨兵 sid=" + sid
+                + " pgid=" + sentinelPgid
+                + " marker=" + (markerWork != null) + " call=" + cid);
     }
     /**
      * JS 轮询未确认停止是否已确认：剔除已死 pid，仍有存活者再补杀一轮并
@@ -993,6 +1307,21 @@ public class MainActivity extends Activity {
             if (Boolean.TRUE.equals(groupDead))
                 unconfirmedKills.remove(e.getKey().intValue());
         }
+        // 标记哨兵重跑 suMarker 复查：确认全灭即清，不等超时/手工
+        for (java.util.Map.Entry<Integer, String> e
+                : unknownMarkerBySid.entrySet()) {
+            if (!unconfirmedKills.contains(e.getKey().intValue())) {
+                unknownMarkerBySid.remove(e.getKey(), e.getValue());
+                continue;
+            }
+            Boolean markerDead = suMarkerKillAndCheck(e.getValue());
+            if (Boolean.TRUE.equals(markerDead)) {
+                unconfirmedKills.remove(e.getKey().intValue());
+                unknownMarkerBySid.remove(e.getKey(), e.getValue());
+                flightLogSync("GATE", "标记哨兵复查全灭已清 sid="
+                        + e.getKey());
+            }
+        }
         java.util.List<Integer> alive = unconfirmedKills.pruneAndList(
                 new UnconfirmedKills.AliveChecker() {
                     public boolean alive(int pid, long token) {
@@ -1009,12 +1338,17 @@ public class MainActivity extends Activity {
             if (e.getValue().isEmpty())
                 unknownByCall.remove(e.getKey(), e.getValue());
         }
-        if (alive.isEmpty())
+        if (alive.isEmpty()) {
+            unknownMarkerBySid.clear();
+            flightLogSync("GATE", expired > 0
+                    ? "闸门超时放行 expired=" + expired
+                    : "闸门已确认全灭放行");
             return expired > 0
                     ? "CONFIRMED_TIMEOUT 未确认停止已超时放行（登记超过 "
                       + (UnconfirmedKills.MAX_AGE_MS / 1000)
                       + " 秒仍未确认全灭，可能仍有子进程）"
                     : "CONFIRMED";
+        }
         StringBuilder cmd = new StringBuilder("kill -9");
         boolean anyPid = false;
         for (int pid : alive) {
@@ -1035,6 +1369,8 @@ public class MainActivity extends Activity {
     private String killConfirmForce() {
         int n = unconfirmedKills.forceClear();
         unknownByCall.clear();
+        unknownMarkerBySid.clear();
+        flightLogSync("GATE", "手工放行未确认停止闸门 清登记=" + n);
         return "CONFIRMED_FORCED 已手工确认放行未确认停止闸门（清掉登记 "
                 + n + " 条，未确认进程树全灭，可能仍有子进程）";
     }
@@ -1351,9 +1687,50 @@ public class MainActivity extends Activity {
         // JS 侧 Agent 工具需改走四参 callAsync(id,method,args,"agent")。
         // 有界线程池（核心4/最大8/队列64，满时拒绝明示排队已满）
         private final ExecutorService executor = MemoryGuard.newBoundedPool();
+        // 闪退记录：在途操作计数 + 最近操作（心跳行引用，定位闪退时在干什么）
+        private final java.util.concurrent.atomic.AtomicInteger flightOps =
+                new java.util.concurrent.atomic.AtomicInteger();
+        private volatile String flightLast = "-";
+        int flightActiveOps() { return flightOps.get(); }
+        String flightLastOp() { return flightLast; }
+        private String flightArgsSummary(JSONArray a) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < a.length() && sb.length() < 600; i++) {
+                if (i > 0) sb.append(" | ");
+                String v = a.optString(i);
+                if (v.length() > 160)
+                    v = v.substring(0, 160) + "…(长" + v.length() + ")";
+                sb.append(v.replace('\n', ' '));
+            }
+            return sb.toString();
+        }
         /** dex 索引单条目哈希缓存：同内容 dex 不重复读入/重建（v3.9.3）。 */
         private final DexIndexCache<DexIndex> dexIndexCache =
                 new DexIndexCache<DexIndex>();
+        /** v4.4.27 重型只读串行锁：unified_search/dex_xref/dex_search/
+         *  dex_index/method_detail/dex_context/search_workspace(_ex)/analyze 等
+         *  重型工具同一时刻只跑一个（14:22 事故 unifiedSearch 与
+         *  dexXref 并行把堆 142MB→511MB OOM）。前端同批只读仍并行
+         *  发起，Java 侧在此排队；普通只读不进锁不受影响。可重入：
+         *  analyze 内部调 dexIndex 同线程不死锁。 */
+        private final java.util.concurrent.locks.ReentrantLock heavyLock =
+                new java.util.concurrent.locks.ReentrantLock(true);
+        private String withHeavyLock(String what,
+                java.util.concurrent.Callable<String> task) {
+            try { heavyLock.lockInterruptibly(); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消（等待重型工具串行锁时取消，未执行 "
+                        + what + "）";
+            }
+            try { return task.call(); }
+            catch (Exception e) {
+                return "ERROR: " + what + "失败: "
+                        + e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? ""
+                                : ": " + e.getMessage());
+            } finally { heavyLock.unlock(); }
+        }
         /** 内存压力降载：清 dex 索引缓存（租约中的等释放后 close）。 */
         public void trimMemory() { dexIndexCache.clear(); }
         /** OOM 兜底：释放 dex 缓存 + 诊断数字 + 裁剪快照提示，
@@ -1976,7 +2353,38 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** 闪退记录包装：每个桥操作开始/结束/异常都落盘，
+         *  闪退后看最后一条 OP_START 无 OP_END 即卡死/崩溃点。 */
         private String dispatch(String m, JSONArray a, String workMode,
+                                String ws) throws Exception {
+            long t0 = System.currentTimeMillis();
+            flightOps.incrementAndGet();
+            flightLast = m;
+            flightLog("OP_START", m + " " + flightArgsSummary(a)
+                    + " " + memLine());
+            try {
+                String r = dispatchInner(m, a, workMode, ws);
+                flightLog("OP_END", m + " 耗时"
+                        + (System.currentTimeMillis() - t0) + "ms 结果长"
+                        + (r == null ? 0 : r.length())
+                        + (r != null && (r.startsWith("ERROR")
+                                || r.startsWith("PARTIAL"))
+                            ? " " + FlightRecorder.truncate(
+                                    r.replace('\n', ' '), 300) : ""));
+                return r;
+            } catch (Throwable e) {
+                flightLogSync("OP_ERR", m + " 耗时"
+                        + (System.currentTimeMillis() - t0) + "ms "
+                        + memLine() + "\n"
+                        + FlightRecorder.stackText(e, 25));
+                if (e instanceof Exception) throw (Exception) e;
+                throw new RuntimeException(e);
+            } finally {
+                flightOps.decrementAndGet();
+            }
+        }
+
+        private String dispatchInner(String m, JSONArray a, String workMode,
                                 String ws) throws Exception {
             checkInterrupted();
             // 注入模式 Java 侧真拦截（前端拦截之外的第二道）：改包/写
@@ -2119,6 +2527,9 @@ public class MainActivity extends Activity {
                     return;
                 }
             }
+            flightLog("HTTP_START", "POST "
+                    + String.valueOf(url).split("\\?")[0]
+                    + " 请求体长" + (body == null ? 0 : body.length()));
             new Thread(new Runnable() {
                 public void run() {
                     int status = 0;
@@ -2219,6 +2630,164 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String storageInfo() {
             return storageRoot().getAbsolutePath();
+        }
+
+        // ---- 闪退记录桥（v4.4.25，v4.4.26 导出脱敏）----
+        @JavascriptInterface
+        public void flightLogJs(String cat, String msg) {
+            flightLog(cat == null || cat.isEmpty() ? "JS" : cat,
+                    msg == null ? "" : msg);
+        }
+
+        @JavascriptInterface
+        public String flightStatus() {
+            if (flight == null) return "闪退记录未启动（初始化失败）";
+            StringBuilder sb = new StringBuilder();
+            if (flightPrevAbnormal != null)
+                sb.append("⚠️ ").append(flightPrevAbnormal)
+                  .append("。点「导出并分享」把记录发给排查方。\n");
+            else
+                sb.append("上次正常退出，无闪退记录待处理。\n");
+            if (!flightExitInfo.isEmpty())
+                sb.append("系统退出记录:\n").append(flightExitInfo);
+            sb.append("记录占用 ")
+              .append(FlightRecorder.totalBytes(flight.dir()) / 1024)
+              .append("KB，持续落盘中（操作/内存/异常）。");
+            return sb.toString();
+        }
+
+        @JavascriptInterface
+        public String flightExport() { return flightExportInternal(null); }
+
+        /** 任务检测导出（v4.4.28）：JS 传中断任务/断点摘要（Java 侧
+         *  再脱敏），与闪退记录、系统退出原因、logcat 合并一份 txt
+         *  分享，用户发回即可据此定位修复。 */
+        @JavascriptInterface
+        public String diagnoseExport(String taskSummary) {
+            return flightExportInternal(taskSummary);
+        }
+
+        /** 导出最近两会话记录为 txt，存 APK工坊/crash/ 并调起分享。 */
+        private String flightExportInternal(String taskSummary) {
+            if (flight == null) return "ERROR: 闪退记录未启动";
+            try {
+                flightLogSync("SESSION", "导出闪退记录 " + memLine());
+                String header = "APK AI 工坊任务检测/闪退记录 v5.0\n导出时间 "
+                        + new java.text.SimpleDateFormat(
+                                "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                                .format(new java.util.Date())
+                        + "\n设备 " + android.os.Build.MANUFACTURER + " "
+                        + android.os.Build.MODEL + " 安卓"
+                        + android.os.Build.VERSION.RELEASE + "(API"
+                        + android.os.Build.VERSION.SDK_INT + ")\n"
+                        + (flightPrevAbnormal != null
+                            ? flightPrevAbnormal + "\n" : "")
+                        + (flightExitInfo.isEmpty() ? ""
+                            : "系统历次退出原因:\n" + flightExitInfo)
+                        + (taskSummary == null || taskSummary.isEmpty() ? ""
+                            : "\n--- 中断任务/断点摘要 ---\n"
+                              + FlightRecorder.redact(taskSummary) + "\n")
+                        + "\n--- logcat 尾部（本应用相关）---\n"
+                        + flightLogcatTail()
+                        + "\n--- 飞行记录 ---";
+                String text = FlightRecorder.buildExport(
+                        flight.dir(), flight.sessionId(), header);
+                String name = "工坊任务检测_"
+                        + new java.text.SimpleDateFormat(
+                                "yyyyMMdd-HHmmss", java.util.Locale.US)
+                                .format(new java.util.Date()) + ".txt";
+                File outDir = new File(storageRoot(), "crash");
+                outDir.mkdirs();
+                File outFile = new File(outDir, name);
+                FileOutputStream fos = new FileOutputStream(outFile);
+                fos.write(text.getBytes("UTF-8"));
+                fos.close();
+                shareFlightFile(outFile, name, text);
+                return "OK 已导出 " + outFile.getAbsolutePath()
+                        + "（" + text.length() + " 字），分享面板已调起";
+            } catch (Exception e) {
+                return "ERROR: 导出失败: " + e.getMessage();
+            }
+        }
+
+        private String flightLogcatTail() {
+            try {
+                CmdResult r = runCmd(
+                        new String[]{"logcat", "-d", "-t", "3000"}, 6000);
+                String pkg = getPackageName();
+                StringBuilder sb = new StringBuilder();
+                for (String line : r.out.split("\n")) {
+                    if (line.contains(pkg) || line.contains("FATAL")
+                            || line.contains("AndroidRuntime")
+                            || line.contains("lowmemory")
+                            || line.contains("OutOfMemory")
+                            || line.contains("ANR in"))
+                        // logcat 原始行未脱敏：逐行打码再进导出
+                        sb.append(FlightRecorder.redact(line)).append('\n');
+                    if (sb.length() > 65536) break;
+                }
+                return sb.length() == 0
+                        ? "(logcat 无本应用相关行，可能已被刷掉/重启后清空)\n"
+                        : sb.toString();
+            } catch (Exception e) {
+                return "(logcat 读取失败: " + e.getMessage() + ")\n";
+            }
+        }
+
+        private void shareFlightFile(final File file, final String name,
+                                     final String text) {
+            runOnUiThread(new Runnable() {
+                public void run() {
+                    try {
+                        Uri uri = null;
+                        if (android.os.Build.VERSION.SDK_INT >= 29) {
+                            android.content.ContentValues cv =
+                                    new android.content.ContentValues();
+                            cv.put(android.provider.MediaStore.Downloads
+                                    .DISPLAY_NAME, name);
+                            cv.put(android.provider.MediaStore.Downloads
+                                    .MIME_TYPE, "text/plain");
+                            cv.put(android.provider.MediaStore.Downloads
+                                    .RELATIVE_PATH, "Download/APK工坊");
+                            uri = getContentResolver().insert(
+                                    android.provider.MediaStore.Downloads
+                                            .EXTERNAL_CONTENT_URI, cv);
+                            if (uri != null) {
+                                OutputStream os = getContentResolver()
+                                        .openOutputStream(uri);
+                                os.write(text.getBytes("UTF-8"));
+                                os.close();
+                            }
+                        }
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType("text/plain");
+                        if (uri != null) {
+                            send.putExtra(Intent.EXTRA_STREAM, uri);
+                            send.addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } else {
+                            send.putExtra(Intent.EXTRA_TEXT,
+                                    FlightRecorder.truncate(text, 100000));
+                        }
+                        send.putExtra(Intent.EXTRA_SUBJECT, name);
+                        startActivity(Intent.createChooser(
+                                send, "分享闪退记录"));
+                    } catch (Exception e) {
+                        flightLog("SESSION", "分享调起失败: "
+                                + e.getMessage() + " 文件已存 "
+                                + file.getAbsolutePath());
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String flightClear() {
+            if (flight == null) return "ERROR: 闪退记录未启动";
+            int n = flight.clearOld();
+            flightPrevAbnormal = null;
+            flightLog("SESSION", "清空旧闪退记录 " + n + " 个文件");
+            return "OK 已清空旧记录 " + n + " 个文件（本次会话保留）";
         }
 
         @JavascriptInterface
@@ -2338,7 +2907,12 @@ public class MainActivity extends Activity {
             return null;
         }
         @JavascriptInterface
-        public String analyzeApk(String path) {
+        public String analyzeApk(final String path) {
+            return withHeavyLock("analyze", new java.util.concurrent.Callable<String>() {
+                public String call() { return analyzeApkLocked(path); }
+            });
+        }
+        private String analyzeApkLocked(String path) {
             try {
                 // 重复条目同口径明确报错，不让分析看起来正常（P2-3）
                 File apkF = new File(path == null ? "" : path);
@@ -2592,7 +3166,12 @@ public class MainActivity extends Activity {
 
 
         @JavascriptInterface
-        public String analyzeWorkspace(String ws) {
+        public String analyzeWorkspace(final String ws) {
+            return withHeavyLock("analyze", new java.util.concurrent.Callable<String>() {
+                public String call() { return analyzeWorkspaceLocked(ws); }
+            });
+        }
+        private String analyzeWorkspaceLocked(String ws) {
             try {
                 File root = new File(ws);
                 if (!root.isDirectory()) return "{\"error\":\"工作区不存在\"}";
@@ -4414,7 +4993,13 @@ public class MainActivity extends Activity {
         // Dex 搜索：逐 dex 读入、逐 dex 调 DexTools.search、逐 dex catch，
         // 单个畸形 dex 不拖垮整次搜索；total 为真实总数，hits 截断时注明。
         @JavascriptInterface
-        public String dexSearch(String apkPath,String keyword,String mode){
+        public String dexSearch(final String apkPath, final String keyword,
+                                final String mode) {
+            return withHeavyLock("dex_search", new java.util.concurrent.Callable<String>() {
+                public String call() { return dexSearchLocked(apkPath, keyword, mode); }
+            });
+        }
+        private String dexSearchLocked(String apkPath,String keyword,String mode){
             try{
                 if(keyword==null||keyword.trim().isEmpty()) return "ERROR: 填关键词";
                 int dexMode = "classes".equals(mode) ? DexTools.MODE_CLASS
@@ -4453,19 +5038,70 @@ public class MainActivity extends Activity {
                 int definedHits=0, referencedHits=0, skippedTypes=0;
                 String scope="";
                 final int HIT_CAP=300;
+                /* v4.4.30 dex_search OOM:此前整份读 dex 不过内存守卫、
+                 * zip 路径 ByteArrayOutputStream 翻倍拷贝、OOM(Error)
+                 * 不被 catch(Exception) 接住直接变 RuntimeException。
+                 * 现:高压先清 dex 索引缓存(xref/method_detail 驻留)
+                 * +GC 提示;逐 dex 按大小过 canHoldWhole,不过则清缓存
+                 * 重查,仍不过跳过该 dex 明示(部分结果不崩);zip 按
+                 * 条目精确大小读入不翻倍;逐 dex catch Throwable。 */
+                if(MemoryGuard.heapPressure(MemoryGuard.usedHeap(),
+                        MemoryGuard.maxHeap())){
+                    dexIndexCache.clear(); System.gc();
+                }
                 try{
                     for(String dexName:dexNames){
                         checkInterrupted();
                         byte[] data=null;
                         try{
+                            long dexSize;
+                            if(zip!=null){
+                                ZipEntry e=zip.getEntry(dexName);
+                                dexSize=e==null?-1:e.getSize();
+                            }else if(src.isDirectory()){
+                                dexSize=new File(src,dexName).length();
+                            }else dexSize=src.length();
+                            if(dexSize>Integer.MAX_VALUE-8)
+                                throw new java.io.IOException("dex 过大 "
+                                        +dexSize+" 字节,跳过");
+                            if(dexSize>=0&&!MemoryGuard.canHoldWhole(
+                                    MemoryGuard.usedHeap(),
+                                    MemoryGuard.maxHeap(),dexSize)){
+                                dexIndexCache.clear(); System.gc();
+                                if(!MemoryGuard.canHoldWhole(
+                                        MemoryGuard.usedHeap(),
+                                        MemoryGuard.maxHeap(),dexSize)){
+                                    errors.put(dexName+": 内存守卫跳过"
+                                            +"(dex "+dexSize+" 字节,堆已用 "
+                                            +MemoryGuard.usedHeap()+"/"
+                                            +MemoryGuard.maxHeap()
+                                            +"),未搜该 dex 防 OOM");
+                                    continue;
+                                }
+                            }
                             if(zip!=null){
                                 ZipEntry e=zip.getEntry(dexName);
                                 InputStream in=zip.getInputStream(e);
-                                java.io.ByteArrayOutputStream bos=new java.io.ByteArrayOutputStream();
-                                byte[] buf=new byte[65536]; int n;
-                                while((n=in.read(buf))>0)bos.write(buf,0,n);
-                                in.close();
-                                data=bos.toByteArray();
+                                try{
+                                    if(dexSize>=0){
+                                        data=new byte[(int)dexSize];
+                                        int off=0,n;
+                                        while(off<data.length&&(n=in.read(
+                                                data,off,data.length-off))>0)
+                                            off+=n;
+                                        if(off!=data.length)
+                                            throw new java.io.IOException(
+                                                    "dex 读取不完整 "+off
+                                                    +"/"+data.length);
+                                    }else{
+                                        java.io.ByteArrayOutputStream bos=
+                                                new java.io.ByteArrayOutputStream();
+                                        byte[] buf=new byte[65536]; int n;
+                                        while((n=in.read(buf))>0)
+                                            bos.write(buf,0,n);
+                                        data=bos.toByteArray();
+                                    }
+                                }finally{ in.close(); }
                             }else if(src.isDirectory()){
                                 data=java.nio.file.Files.readAllBytes(
                                         new File(src,dexName).toPath());
@@ -4473,7 +5109,6 @@ public class MainActivity extends Activity {
                                 data=java.nio.file.Files.readAllBytes(src.toPath());
                             }
                             int remaining=HIT_CAP-hits.length();
-                            // DexTools limit<=0 会变默认 200，故 remaining=0 时传 1 只数总数
                             DexTools.SearchResult r=DexTools.search(
                                     data,keyword.trim(),dexMode,Math.max(1,remaining));
                             searched++;
@@ -4485,11 +5120,14 @@ public class MainActivity extends Activity {
                             for(String h:r.hits){
                                 if(hits.length()>=HIT_CAP)break;
                                 String shown=h.length()>500
-                                        ? h.substring(0,500)+"…(共"+h.length()+"字)" : h;
+                                        ? h.substring(0,500)+"\u2026(\u5171"+h.length()+"\u5b57)" : h;
                                 hits.put(dexName+"  "+shown);
                             }
-                        }catch(Exception e){
-                            if(e instanceof InterruptedException)throw (InterruptedException)e;
+                        }catch(Throwable e){
+                            if(e instanceof InterruptedException)
+                                throw (InterruptedException)e;
+                            if(e instanceof OutOfMemoryError)
+                                dexIndexCache.clear();
                             errors.put(dexName+": "+(e.getMessage()==null
                                     ? e.getClass().getSimpleName() : e.getMessage()));
                         }finally{ data=null; }
@@ -4508,13 +5146,22 @@ public class MainActivity extends Activity {
                     return "ERROR: 全部 dex 搜索失败: "+errors.optString(0);
                 return o.toString();
             }catch(InterruptedException e){return "ERROR: 已取消";}
-            catch(Exception e){return "ERROR: "+e.getMessage();}
+            catch(Throwable e){
+                if(e instanceof OutOfMemoryError)dexIndexCache.clear();
+                return "ERROR: "+(e.getMessage()==null
+                        ? e.getClass().getSimpleName() : e.getMessage());
+            }
         }
 
 
         // 工作区全文搜索（文本文件，限 200 条）
         @JavascriptInterface
-        public String searchWorkspace(String ws,String keyword){
+        public String searchWorkspace(final String ws, final String keyword) {
+            return withHeavyLock("search_workspace", new java.util.concurrent.Callable<String>() {
+                public String call() { return searchWorkspaceLocked(ws, keyword); }
+            });
+        }
+        private String searchWorkspaceLocked(String ws,String keyword){
             try{
                 JSONArray hits=new JSONArray();
                 searchDir(new File(ws),keyword.toLowerCase(),hits);
@@ -5254,8 +5901,11 @@ public class MainActivity extends Activity {
             if (root || peekSu() != null) {
                 Boolean dead = suMarkerKillAndCheck(markerWork);
                 if (Boolean.TRUE.equals(dead)) return true;
-                // 标记未确认哨兵 pgid=0：组全灭不能冒充标记全灭
-                registerSandboxUnconfirmed(0);
+                // 标记未确认哨兵 pgid=0：组全灭不能冒充标记全灭；
+                // 带 marker 登记，闸门轮询可重跑复查自清
+                flightLogSync("SANDBOX", "标记确认未通过 root=" + root
+                        + " pid=" + pid + " suResult=" + dead);
+                registerSandboxUnconfirmed(0, markerWork);
                 return false;
             }
             java.util.List<Integer> marked = Sandbox.envMarkedPids(
@@ -5265,7 +5915,9 @@ public class MainActivity extends Activity {
                 try { android.os.Process.killProcess(d); }
                 catch (Exception ignored) {}
             }
-            long deadline = System.currentTimeMillis() + 2500;
+            // 管道/短命子进程被杀后退出可能慢（SIGPIPE 排空等）：
+            // 等待放宽到 5 秒再判未确认，不误判仍在写
+            long deadline = System.currentTimeMillis() + 5000;
             while (System.currentTimeMillis() < deadline) {
                 if (Sandbox.envMarkedPids(new File("/proc"), markerWork)
                         .isEmpty()) return true;
@@ -5274,6 +5926,8 @@ public class MainActivity extends Activity {
                     Thread.currentThread().interrupt(); break;
                 }
             }
+            flightLogSync("SANDBOX", "标记确认未通过(同uid) pid=" + pid
+                    + " marked=" + marked);
             registerUnconfirmed(p, marked, root, pid);
             return false;
         }
@@ -5286,6 +5940,9 @@ public class MainActivity extends Activity {
             boolean suCheck = root || peekSu() != null;
             if (pid <= 0) pid = processPid(p);
             if (pid <= 0 || setsidPath() == null || !procScanOk()) {
+                flightLogSync("SANDBOX", "组确认无法进行 pid=" + pid
+                        + " setsid=" + (setsidPath() != null)
+                        + " procScanOk=" + procScanOk() + " root=" + root);
                 registerUnconfirmed(p, null, root, pid);
                 if (suCheck) registerSandboxUnconfirmed(0);
                 return false;
@@ -5297,13 +5954,23 @@ public class MainActivity extends Activity {
                 if (!suCheck) return true;
                 Boolean dead = suGroupKillAndCheck(pid, null);
                 if (Boolean.TRUE.equals(dead)) return true;
+                flightLogSync("SANDBOX", "组确认未通过(无同uid存活)"
+                        + " pid=" + pid + " suResult=" + dead
+                        + " root=" + root);
                 registerSandboxUnconfirmed(pid);
                 return false;
             }
-            // 有后台存活：杀组后复查
+            // 有后台存活：杀组后复查。管道子进程（grep|head 等）
+            // 被杀后排空/退出可能慢，等待放宽到 5 秒且中途补杀
+            // 一轮，再判未确认，不误判仍在写拒绝提交
             killCmdAsync("kill -9 -- -" + pid + " 2>/dev/null");
-            long deadline = System.currentTimeMillis() + 2500;
+            long deadline = System.currentTimeMillis() + 5000;
+            long rekilledAt = System.currentTimeMillis() + 2000;
             while (System.currentTimeMillis() < deadline) {
+                if (System.currentTimeMillis() >= rekilledAt) {
+                    rekilledAt = Long.MAX_VALUE;
+                    killCmdAsync("kill -9 -- -" + pid + " 2>/dev/null");
+                }
                 boolean any = false;
                 for (int d : pgidMembers(pid))
                     if (d != myPid && procAlive(d)) { any = true; break; }
@@ -5318,6 +5985,8 @@ public class MainActivity extends Activity {
                     Thread.currentThread().interrupt(); break;
                 }
             }
+            flightLogSync("SANDBOX", "组确认未通过(杀组后仍存活/未确认)"
+                    + " pid=" + pid + " alive=" + alive + " root=" + root);
             registerUnconfirmed(p, alive, root, pid);
             if (suCheck) registerSandboxUnconfirmed(pid);
             return false;
@@ -5410,6 +6079,13 @@ public class MainActivity extends Activity {
                     }
                 };
                 Sandbox.Result r = Sandbox.run(wsFile, sandboxRoot, cmd, opt);
+                if (!r.ok || r.timeout || r.cancelled)
+                    flightLogSync("TASK_INTERRUPT", "沙箱命令未成功 root="
+                            + root + " exit=" + r.exit + " timeout="
+                            + r.timeout + " cancelled=" + r.cancelled
+                            + " killedConfirmed=" + r.killedConfirmed
+                            + " bgReason=" + r.bgReason
+                            + " error=" + r.error + " " + memLine());
                 StringBuilder body = new StringBuilder(
                         sanitizeStopMarker(r.stdout));
                 if (!r.stderr.trim().isEmpty())
@@ -6213,13 +6889,22 @@ public class MainActivity extends Activity {
         }
 
 
+        /** 类上下文（v4.4.28 Sam P2）：进重型锁串行、dex 整份读入
+         *  过 guarded 守卫、字段/方法列表各封顶 200 明示总数，
+         *  巨类不再整表刷屏/与重型工具并行爆堆。 */
         @JavascriptInterface
-        public String dexContext(String ws, String className) {
+        public String dexContext(final String ws, final String className) {
+            return withHeavyLock("dex_context",
+                    new java.util.concurrent.Callable<String>() {
+                public String call() { return dexContextLocked(ws, className); }
+            });
+        }
+        private String dexContextLocked(String ws, String className) {
             try {
                 StringBuilder sb = new StringBuilder();
                 for (File f : wsDexFiles(ws)) {
                     checkInterrupted();
-                    byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                    byte[] data = readGuardedFile(f, "dex 类上下文查询");
                     try {
                         DexTools.ClassInfo ci = DexTools.classInfoOrNull(data, className);
                         if (ci == null) continue;
@@ -6228,14 +6913,27 @@ public class MainActivity extends Activity {
                             sb.append("  父类: ").append(ci.superclass).append('\n');
                         if (ci.sourceFile != null)
                             sb.append("  源文件: ").append(ci.sourceFile).append('\n');
-                        for (String x : ci.fields) sb.append("  字段 ").append(x).append('\n');
-                        for (String x : ci.methods) sb.append("  方法 ").append(x).append('\n');
+                        int fn = Math.min(ci.fields.size(), 200);
+                        for (int i = 0; i < fn; i++)
+                            sb.append("  字段 ").append(ci.fields.get(i)).append('\n');
+                        if (ci.fields.size() > fn)
+                            sb.append("  …字段共 ").append(ci.fields.size())
+                              .append(" 个，只显示前 ").append(fn).append(" 个（封顶）\n");
+                        int mn = Math.min(ci.methods.size(), 200);
+                        for (int i = 0; i < mn; i++)
+                            sb.append("  方法 ").append(ci.methods.get(i)).append('\n');
+                        if (ci.methods.size() > mn)
+                            sb.append("  …方法共 ").append(ci.methods.size())
+                              .append(" 个，只显示前 ").append(mn)
+                              .append(" 个（封顶，用 dex_search/method_detail 精确定位）\n");
                     } catch (Exception e) {
                         sb.append(f.getName()).append(": ").append(e.getMessage()).append('\n');
                     }
                 }
                 return sb.length() == 0 ? "未找到该类" : sb.toString();
             } catch (InterruptedException e) { return "ERROR: 已取消"; }
+            catch (OutOfMemoryError e) { dexIndexCache.clear();
+                return "ERROR: dex 类上下文内存不足（OOM），已释放 dex 索引缓存"; }
             catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
 
@@ -6612,17 +7310,89 @@ public class MainActivity extends Activity {
 
 
 
+        private final android.os.Handler keepAliveHandler =
+                new android.os.Handler(android.os.Looper.getMainLooper());
+        private Runnable keepAliveStopTask;
+
         @JavascriptInterface
         public void keepAlive(boolean on) {
             try {
                 Intent i = new Intent(MainActivity.this, KeepAliveService.class);
-                KeepAliveService running = KeepAliveService.setWanted(on);
-                if (on) startForegroundService(i);
-                else {
-                    if (running != null) running.stopSelf();
-                    stopService(i);
+                if (on) {
+                    if (keepAliveStopTask != null) {
+                        keepAliveHandler.removeCallbacks(keepAliveStopTask);
+                        keepAliveStopTask = null;
+                    }
+                    KeepAliveService running = KeepAliveService.setWanted(true);
+                    if (running != null) running.renew();
+                    else startForegroundService(i);
+                    requestKeepAlivePermissionsOnce();
+                } else {
+                    /* v4.4.30:延迟 90 秒再停。任务结束紧接队列下一条
+                     * 时旧版先停后启，切后台后 startForegroundService
+                     * 被系统拒(后台启动限制)，新任务无保活被回收；
+                     * 宽限内 keepAlive(true) 取消停止直接续用。 */
+                    if (keepAliveStopTask != null)
+                        keepAliveHandler.removeCallbacks(keepAliveStopTask);
+                    keepAliveStopTask = new Runnable() {
+                        public void run() {
+                            keepAliveStopTask = null;
+                            if (KeepAliveService.isWanted()) return;
+                            KeepAliveService running =
+                                    KeepAliveService.setWanted(false);
+                            if (running != null) running.stopSelf();
+                            try {
+                                stopService(new Intent(MainActivity.this,
+                                        KeepAliveService.class));
+                            } catch (Exception ignored) {}
+                            flightLog("KEEPALIVE", "前台保活 关(宽限到期)");
+                        }
+                    };
+                    KeepAliveService.setWanted(false);
+                    keepAliveHandler.postDelayed(keepAliveStopTask, 90000);
                 }
-            } catch (Exception ignored) {}
+                flightLog("KEEPALIVE", "前台保活 " + (on ? "开" : "关(90秒宽限)"));
+            } catch (Exception e) {
+                // 保活起不来长任务易被系统回收：记录原因不静默吞
+                flightLogSync("KEEPALIVE", "前台保活"
+                        + (on ? "启动" : "停止") + "失败: " + e);
+            }
+        }
+
+        /** 通知权限+电池优化豁免各请求一次：无通知权限时前台服务
+         * 通知被系统隐藏、MIUI 更易回收；电池优化未豁免时后台
+         * 冻结/断网。只请求一次不反复弹窗，拒绝后靠用户在系统
+         * 设置手动开(应用信息→省电策略→无限制/自启动)。 */
+        private void requestKeepAlivePermissionsOnce() {
+            try {
+                android.content.SharedPreferences sp =
+                        getSharedPreferences("keepalive", MODE_PRIVATE);
+                if (android.os.Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(
+                                "android.permission.POST_NOTIFICATIONS")
+                                != android.content.pm.PackageManager
+                                        .PERMISSION_GRANTED
+                        && !sp.getBoolean("notifAsked", false)) {
+                    sp.edit().putBoolean("notifAsked", true).apply();
+                    requestPermissions(new String[]{
+                            "android.permission.POST_NOTIFICATIONS"}, 4101);
+                    return;
+                }
+                android.os.PowerManager pm = (android.os.PowerManager)
+                        getSystemService(POWER_SERVICE);
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(
+                                getPackageName())
+                        && !sp.getBoolean("batteryAsked", false)) {
+                    sp.edit().putBoolean("batteryAsked", true).apply();
+                    Intent bi = new Intent(
+                            android.provider.Settings
+                                    .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:" + getPackageName()));
+                    startActivity(bi);
+                }
+            } catch (Exception e) {
+                flightLog("KEEPALIVE", "保活权限请求失败: " + e);
+            }
         }
 
         @JavascriptInterface
@@ -7437,15 +8207,24 @@ public class MainActivity extends Activity {
         }
         private String dexError(String what, Throwable e) {
             if (e instanceof InterruptedException) return "ERROR: 已取消";
+            if (e instanceof OutOfMemoryError) {
+                // OOM 清 dex 索引缓存释放堆，不崩进程（v4.4.27）
+                dexIndexCache.clear();
+                return "ERROR: " + what + "内存不足（OOM），已释放 dex "
+                        + "索引缓存，请缩小范围/关掉其他应用后重试";
+            }
             String m = e.getMessage();
             return "ERROR: " + what + "失败: "
                     + e.getClass().getSimpleName()
-                    + (m == null || m.isEmpty() ? "" : ": " + m)
-                    + (e instanceof OutOfMemoryError
-                        ? "（内存不足：关掉其他应用后重试）" : "");
+                    + (m == null || m.isEmpty() ? "" : ": " + m);
         }
         @JavascriptInterface
-        public String dexIndex(String ws) {
+        public String dexIndex(final String ws) {
+            return withHeavyLock("dex_index", new java.util.concurrent.Callable<String>() {
+                public String call() { return dexIndexLocked(ws); }
+            });
+        }
+        private String dexIndexLocked(String ws) {
             try {
                 DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
                 if (lease == null) return "ERROR: 工作区无 classes*.dex";
@@ -7459,7 +8238,15 @@ public class MainActivity extends Activity {
          * 逐行流式。结果结构化带跳转目标（smali 参数/文件行）。
          * 无 dex 时只搜文件并明示，不假装搜过 dex。
          */
-        public String unifiedSearch(String ws, String keyword, int limit) {
+        public String unifiedSearch(final String ws, final String keyword,
+                                    final int limit) {
+            return withHeavyLock("unified_search", new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    return unifiedSearchLocked(ws, keyword, limit);
+                }
+            });
+        }
+        private String unifiedSearchLocked(String ws, String keyword, int limit) {
             try {
                 if (keyword == null || keyword.trim().isEmpty())
                     return "ERROR: 填关键词";
@@ -7477,6 +8264,11 @@ public class MainActivity extends Activity {
                     for (File f : wsDexFiles(ws)) dexNames.add(f.getName());
                 } catch (InterruptedException e) {
                     throw e;
+                } catch (OutOfMemoryError e) {
+                    // OOM 不继续硬搜文件：清索引缓存释放堆，明示 ERROR
+                    dexIndexCache.clear();
+                    return "ERROR: 统一搜索内存不足（dex 索引阶段 OOM），"
+                            + "已释放 dex 索引缓存，请缩小范围或稍后重试";
                 } catch (Throwable e) {
                     dexErr = e.getClass().getSimpleName() + ": "
                             + e.getMessage();
@@ -7534,12 +8326,25 @@ public class MainActivity extends Activity {
                 return o.toString();
             } catch (InterruptedException e) {
                 return "ERROR: 已取消";
-            } catch (Exception e) {
-                return "ERROR: " + e.getMessage();
+            } catch (OutOfMemoryError e) {
+                dexIndexCache.clear();
+                return "ERROR: 统一搜索内存不足（OOM），已释放 dex "
+                        + "索引缓存，请缩小范围/关掉其他应用后重试";
+            } catch (Throwable e) {
+                return "ERROR: 统一搜索失败: "
+                        + e.getClass().getSimpleName()
+                        + (e.getMessage() == null ? ""
+                                : ": " + e.getMessage());
             }
         }
         @JavascriptInterface
-        public String dexXref(String ws, String kind, String query) {
+        public String dexXref(final String ws, final String kind,
+                              final String query) {
+            return withHeavyLock("dex_xref", new java.util.concurrent.Callable<String>() {
+                public String call() { return dexXrefLocked(ws, kind, query); }
+            });
+        }
+        private String dexXrefLocked(String ws, String kind, String query) {
             try {
                 DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
                 if (lease == null) return "ERROR: 工作区无 classes*.dex";
@@ -7549,13 +8354,21 @@ public class MainActivity extends Activity {
             } catch (Throwable e) { return dexError("xref", e); }
         }
         @JavascriptInterface
-        public String methodDetail(String ws, String cls, String method) {
+        public String methodDetail(final String ws, final String cls,
+                                   final String method) {
+            return withHeavyLock("method_detail", new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    return methodDetailLocked(ws, cls, method);
+                }
+            });
+        }
+        private String methodDetailLocked(String ws, String cls, String method) {
             try {
                 DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
                 if (lease == null) return "ERROR: 工作区无 classes*.dex";
-                try { return lease.get().methodDetailText(
+                try { return lease.get().methodDetailTextCapped(
                         (cls == null ? "" : cls) + "->"
-                        + (method == null ? "" : method))
+                        + (method == null ? "" : method), 200000)
                         + "\n注：smali 风格反汇编子集，未覆盖指令已标注；"
                         + "Java 反编译未集成 JADX，不冒充。"; }
                 finally { lease.close(); }
@@ -7566,8 +8379,11 @@ public class MainActivity extends Activity {
         // 注意：这些方法不带 @JavascriptInterface——只能经 callAsync
         // dispatch 进入（过 InjectGuard/取消/超时闸门），JS 直达会
         // 绕过注入拦截与取消登记。dispatch 表已登记全部方法名。
-        /** smali 导出文本上限（字符）：超限截断并打不可补丁标记。 */
+        /** smali 导出文本上限（字符）：边生成边封顶，超限截断并打
+         *  不可补丁标记（v4.4.27，旧版全量生成后才截断）。 */
         private static final int SMALI_EXPORT_MAX_CHARS = 1000000;
+        /** 整类导出方法数上限：大类超限明示截断，建议按方法导出。 */
+        private static final int SMALI_EXPORT_MAX_METHODS = 200;
         /** smali 输入文本上限（字符）。 */
         private static final int SMALI_INPUT_MAX_CHARS = 2000000;
 
@@ -7651,7 +8467,18 @@ public class MainActivity extends Activity {
             } finally { lease.close(); }
         }
 
-        public String smaliExport(String ws, String cls, String method,
+        public String smaliExport(final String ws, final String cls,
+                                  final String method,
+                                  final String signature,
+                                  final String dexName) {
+            return withHeavyLock("smali_export", new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    return smaliExportLocked(ws, cls, method, signature,
+                            dexName);
+                }
+            });
+        }
+        private String smaliExportLocked(String ws, String cls, String method,
                                   String signature, String dexName) {
             try {
                 checkInterrupted();
@@ -7664,6 +8491,8 @@ public class MainActivity extends Activity {
                             dexName, reason, dup);
                 } catch (InterruptedException e) {
                     throw e;
+                } catch (OutOfMemoryError e) {
+                    throw e; // OOM 不回退逐 dex 试探加重，外层清缓存
                 } catch (Throwable e) {
                     indexErr = e.getClass().getSimpleName() + ": "
                             + e.getMessage();
@@ -7691,21 +8520,54 @@ public class MainActivity extends Activity {
                 java.util.List<String> alsoIn = new ArrayList<String>();
                 for (File f : candidates) {
                     checkInterrupted();
-                    byte[] data = java.nio.file.Files.readAllBytes(
-                            f.toPath());
                     try {
-                        String out = (method == null || method.isEmpty())
-                            ? SmaliEngine.exportClass(data, cls)
-                            : SmaliEngine.exportMethod(data, cls, method,
-                                signature == null || signature.isEmpty()
-                                        ? null : signature);
+                        String out;
+                        if (target != null && f.equals(target)) {
+                            // 索引已定位：复用缓存索引导出，不再整份
+                            // 读 dex + 重建第二份索引（14:30 OOM 放大项）
+                            DexIndexCache<DexIndex>.Lease lease =
+                                    dexIndexFor(ws);
+                            if (lease == null)
+                                throw new IllegalStateException(
+                                        "dex 索引不可用");
+                            try {
+                                out = (method == null || method.isEmpty())
+                                    ? SmaliEngine.exportClassCapped(
+                                            lease.get(), cls,
+                                            SMALI_EXPORT_MAX_CHARS,
+                                            SMALI_EXPORT_MAX_METHODS).text
+                                    : SmaliEngine.exportMethodCapped(
+                                            lease.get(), cls, method,
+                                            signature == null
+                                                    || signature.isEmpty()
+                                                ? null : signature,
+                                            SMALI_EXPORT_MAX_CHARS).text;
+                            } finally { lease.close(); }
+                        } else {
+                            byte[] data = readGuardedFile(f,
+                                    "smali 导出 dex");
+                            out = (method == null || method.isEmpty())
+                                ? SmaliEngine.exportClassCapped(data, cls,
+                                        SMALI_EXPORT_MAX_CHARS,
+                                        SMALI_EXPORT_MAX_METHODS).text
+                                : SmaliEngine.exportMethodCapped(data, cls,
+                                        method,
+                                        signature == null
+                                                || signature.isEmpty()
+                                            ? null : signature,
+                                        SMALI_EXPORT_MAX_CHARS).text;
+                        }
                         if (foundText == null) {
                             foundDex = f.getName();
                             foundText = out;
                         } else {
                             alsoIn.add(f.getName());
                         }
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
+                        if (e instanceof InterruptedException)
+                            throw (InterruptedException) e;
+                        if (e instanceof OutOfMemoryError)
+                            throw (OutOfMemoryError) e;
                         String m = String.valueOf(e.getMessage());
                         if (!isBenignDexMiss(m))
                             errs.append(f.getName()).append(": ")
@@ -8615,7 +9477,17 @@ public class MainActivity extends Activity {
 
 
         @JavascriptInterface
-        public String searchWorkspaceEx(String ws, String keyword,
+        public String searchWorkspaceEx(final String ws,
+                                        final String keyword,
+                                        final boolean regex,
+                                        final String exts) {
+            return withHeavyLock("search_workspace", new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    return searchWorkspaceExLocked(ws, keyword, regex, exts);
+                }
+            });
+        }
+        private String searchWorkspaceExLocked(String ws, String keyword,
                                         boolean regex, String exts) {
             try {
                 JSONArray hits = new JSONArray();

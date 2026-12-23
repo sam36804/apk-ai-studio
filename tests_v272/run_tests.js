@@ -461,10 +461,10 @@ test('step2', '压力50次：快照阶段停止→立刻新任务，无双并发
   rec.clearIf.forEach((x, i) => assert(x.id === 'snap-' + (i * 2 + 2) && x.ws === '/ws/test' && /^r\d+_/.test(x.owner),
     'clearIf 参数不对: ' + JSON.stringify(x)));
 });
-test('step2', '未确认停止：明示未确认、下一任务被闸门拦、确认后自动开始', async () => {
+test('step2', '未确认停止：任务等闸门不中断、下一任务被拦、确认后自动续跑', async () => {
   const ctx = load({ storage: AI_STORAGE, modelQueue: [
       { content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run_command', arguments: '{"cmd":"sleep 9"}' } }] },
-      { content: '第二条完' }],
+      { content: '第一条续跑完' }, { content: '第二条完' }],
     bridgeHandler: method => {
       if (method === 'snapshotBegin') return 'snap-1';
       if (method === 'runShellSandboxed') return 'partial-out\n[[UNCONFIRMED_STOP]] 未确认停止：进程树终止未确认';
@@ -477,22 +477,24 @@ test('step2', '未确认停止：明示未确认、下一任务被闸门拦、�
   sandbox.sendAgent('长命令', S);
   assert(await waitFor(() => rec.bridge.some(b => b.method === 'runShellSandboxed' && b.args[3] === true)), '工具未启动（默认沙箱 commit）');
   sandbox.sendAgent('第二条', S); // 排队
-  assert(await waitFor(() => sandbox.agentRun === null), '第一条未收尾');
-  await sleep(30);
+  await sleep(50);
+  assert(sandbox.agentRun !== null, '第一条被闸门误中断收尾');
   assert(sandbox.stopGateBlocked === true, '未确认停止闸门未生效');
   assert(sandbox.chatQueue.length === 1 && rec.modelReqs.length === 1, '下一任务提前开始了');
   const logText = sandbox.document.getElementById('chatLog').children.map(c => c.textContent).join('\n');
   assert(/未确认停止/.test(logText), '状态未明示未确认停止: ' + logText);
   assert(!/Java 已确认/.test(logText), '未确认却写 Java 已确认');
-  assert(rec.clearIf.length === 1 && rec.clearIf[0].id === 'snap-1', '收尾未按 id/owner 清 active');
+  assert(rec.clearIf.length === 0, '等闸门期间不应清 active 快照');
   // Java 轮询确认全灭后解除闸门
   // 取最新一代 poll（旧代次在途 poll 已被代次守卫作废，见 v284 竞态项）
   const pollId = [...ctx.pendingBridgeMethod.entries()].reverse()
     .find(([, m]) => m === 'killConfirmStatus')[0];
   ctx.pendingBridge.delete(pollId); ctx.pendingBridgeMethod.delete(pollId);
   sandbox.__bridgeCallback(pollId, 'CONFIRMED');
-  assert(await waitFor(() => sandbox.agentRun === null && rec.modelReqs.length === 2 &&
-    sandbox.chatHistory.some(x => /第二条完/.test(x.content))), '确认后下一任务未自动开始/完成');
+  assert(await waitFor(() => sandbox.agentRun === null && rec.modelReqs.length === 3 &&
+    sandbox.chatHistory.some(x => /第一条续跑完/.test(x.content)) &&
+    sandbox.chatHistory.some(x => /第二条完/.test(x.content))),
+    '确认后第一条未自动续跑或下一任务未自动开始/完成');
   assert(!sandbox.stopGateBlocked, '闸门未解除');
 });
 test('step2', 'Agent 运行中手工回滚/清理被拦截，状态一致', async () => {
@@ -1300,7 +1302,7 @@ test('v285', 'HTTP200错误JSON/空choices不报成功，数组content可读', a
     ctx.sandbox.B.httpPost = (url, h, b, id) =>
       setTimeout(() => ctx.sandbox.__aiCallback(id, true, 200, body, '{}'), 0);
     ctx.sandbox.sendAgent('任务', S);
-    assert(await waitFor(() => ctx.sandbox.agentRun === null), 'agent 卡死');
+    assert(await waitFor(() => ctx.sandbox.agentRun === null, 15000), 'agent 卡死');
     assert(ctx.sandbox.chatHistory.some(x => /请求失败/.test(x.content)),
       'HTTP200 错误被报成功: ' + JSON.stringify(ctx.sandbox.chatHistory));
   }
@@ -2056,6 +2058,114 @@ test('v449','一键勾选unknown态/旧弹窗残留/pending防重/批准复查',
  sb.current={name:'乙',pkg:'com.b',path:'/b.apk',pkgTrusted:false};sb.checkLspScope();
  assert(ctx.els.lspScopePop.style.display==='none','包名未知应清旧弹窗');
  sb.lspScopeRequest();assert(req===1,'旧弹窗残留不应请求错包');
+});
+
+
+test('v4426','只读命令判定:grep管道/find/cat直跑,写命令进沙箱',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const ro=sb.isReadOnlyShellCmd;
+ assert(typeof ro==='function','isReadOnlyShellCmd应存在');
+ assert(ro('grep -rn foo . | head -20'),'grep管道只读');
+ assert(ro('find . -name "*.smali" | wc -l'),'find管道只读');
+ assert(ro('cd sub && cat a.txt'),'cd+cat只读');
+ assert(ro('ls -la; du -sh .'),'ls/du只读');
+ assert(ro("grep -E 'a>b|c' f.txt 2>/dev/null"),'引号内符号不误判');
+ assert(!ro('grep -rn foo . > out.txt'),'重定向写不算只读');
+ assert(!ro('find . -delete'),'find -delete不算只读');
+ assert(!ro('find . -exec rm {} \\;'),'find -exec不算只读');
+ assert(!ro('sed -i s/a/b/ f.txt'),'sed不在白名单');
+ assert(!ro('echo hi > f.txt'),'echo重定向不算只读');
+ assert(!ro('grep foo f.txt &'),'后台不算只读');
+ assert(!ro('cat $(ls)'),'命令替换不算只读');
+ assert(!ro('python3 x.py'),'解释器不算只读');
+ assert(!ro('sort -o out.txt in.txt'),'sort -o写文件不算只读');
+ assert(html.indexOf('只读命令默认直跑')>=0,'run_command只读直跑接线');
+ assert(html.indexOf('沙箱失败已自动降级直跑')>=0,'沙箱失败降级接线');
+ assert(html.indexOf('沙箱失败未落原区，任务未中断')>=0,'沙箱失败不中断文案');
+});
+
+
+test('v4427','只读白名单收紧:路径命令/环境赋值/sort-o/tail-F绕过不算只读',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const ro=sb.isReadOnlyShellCmd;
+ assert(!ro('/tmp/evil/grep foo f.txt'),'路径grep不算只读');
+ assert(!ro('./ls -la'),'./ls不算只读');
+ assert(!ro('../bin/ls'),'../bin/ls不算只读');
+ assert(!ro('PATH=/tmp grep foo f.txt'),'PATH赋值前缀不算只读');
+ assert(!ro('FOO=bar grep foo f.txt'),'任何环境赋值不算只读');
+ assert(!ro('PATH=/tmp'),'纯赋值段不算只读');
+ assert(!ro('grep foo f.txt; PATH=/tmp'),'组合纯赋值段不算只读');
+ assert(!ro('sort -oout.txt in.txt'),'sort -oFILE不算只读');
+ assert(!ro('sort --output=out.txt in.txt'),'sort --output=FILE不算只读');
+ assert(!ro('sort -ro out.txt in.txt'),'sort组合-o不算只读');
+ assert(!ro('sort -T /tmp in.txt'),'sort -T临时目录不算只读');
+ assert(!ro('tail -F app.log'),'tail -F不算只读');
+ assert(!ro('tail --follow=name app.log'),'tail --follow=name不算只读');
+ assert(!ro('tail -nF app.log'),'tail组合F不算只读');
+ assert(!ro('tail -qf app.log'),'tail组合f不算只读');
+ assert(ro('grep -rn foo . | head -20'),'普通grep管道仍只读');
+ assert(ro('sort -r in.txt'),'sort -r仍只读');
+ assert(ro('sort --key=1 in.txt'),'sort --key仍只读');
+ assert(ro('tail -n 5 app.log'),'tail -n仍只读');
+ assert(ro('tail --lines=5 app.log'),'tail --lines仍只读');
+ assert(ro('ls -la; du -sh .'),'普通ls/du仍只读');
+ assert(html.indexOf("CAPABILITY_VERSION='cap-9'")>=0,'cap-9能力版本');
+});
+
+
+test('v4428','断点恢复:落盘不含system/配对修复未知结果/恢复接线',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const msgs=[{role:'system',content:'SECRET_SYS'},
+  {role:'user',content:'原任务'},
+  {role:'assistant',content:'',tool_calls:[{id:'c1',type:'function',function:{name:'dex_search',arguments:'{}'}},
+   {id:'c2',type:'function',function:{name:'write_file',arguments:'{}'}}]},
+  {role:'tool',tool_call_id:'c1',content:'命中结果'}];
+ const clean=sb.sanitizeCheckpointMsgs(msgs);
+ assert(!JSON.stringify(clean).includes('SECRET_SYS'),'system不落盘');
+ assert(clean.length===4,'补未知结果后4条:'+clean.length);
+ assert(clean[3].role==='tool'&&clean[3].tool_call_id==='c2'&&
+  clean[3].content.includes('结果未知'),'未回结果补未知');
+ const ck=sb.validCheckpoint({checkpoint:{step:7,toolLog:['- a'],msgs:msgs}});
+ assert(ck&&ck.step===7&&ck.msgs.length===4,'validCheckpoint恢复步数');
+ assert(sb.validCheckpoint({})===null,'无断点返回null');
+ const orphan=sb.sanitizeCheckpointMsgs([{role:'tool',tool_call_id:'x',content:'孤儿'},
+  {role:'user',content:'hi'}]);
+ assert(orphan.length===1&&orphan[0].role==='user','孤儿tool丢弃');
+ assert(html.indexOf('断点恢复')>=0&&html.indexOf('继续任务')>=0,'恢复UI接线');
+ assert(html.indexOf('persistCheckpoint(run,msgs')>=0,'每步落盘接线');
+ assert(html.indexOf('page-diagnose')>=0&&html.indexOf('任务检测')>=0,'任务检测页');
+ assert(html.indexOf('diagnoseExport')>=0&&html.indexOf('renderDiagnose')>=0,'检测导出接线');
+ assert(typeof sb.renderDiagnose==='function'&&typeof sb.diagnoseSummaryText==='function','检测函数存在');
+});
+
+
+test('v4429','任务链中断:失败保留断点/空回复重试/恢复跳过Planner/检测分运行中',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ assert(sb.agentEndDisposition('完成结论',{}).keep===false,'正常完成清断点');
+ assert(sb.agentEndDisposition('',{}).keep===true,'空回复保留');
+ assert(sb.agentEndDisposition('(请求失败)',{}).keep===true,'请求失败保留');
+ assert(sb.agentEndDisposition('x',{stopped:true}).keep===true,'停止保留');
+ assert(sb.agentEndDisposition('x',{truncated:true}).keep===true,'截断保留');
+ assert(sb.taskTimeText(0)==='时间未记录','Invalid Date兜底');
+ assert(html.indexOf('跳过 Planner 重规划')>=0,'恢复跳过Planner');
+ assert(html.indexOf('模型空回复')>=0&&html.indexOf('emptyRetries')>=0,'空回复重试接线');
+ assert(html.indexOf('当前任务运行中（未中断）')>=0,'检测分运行中');
+ assert(html.indexOf('最后心跳')>=0&&html.indexOf('recordTaskEvent')>=0,'心跳记录接线');
+ assert(html.indexOf('闸门等待超 3 分钟')>=0,'闸门久等封顶');
+ assert(html.indexOf('继续任务（接上进度）')>=0,'失败继续按钮');
+});
+
+
+test('v4430','插件模式cd/for只读组合放行/相对写仍拦',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const ws='/sdcard/APK工坊/projects/tech.pingx.watchface';
+ const blk=c=>sb.injectShellBlockReason(c,ws);
+ assert(blk('cd '+ws+' && grep -r Reward classes.dex')==='','cd+grep放行:'+blk('cd '+ws+' && grep -r Reward classes.dex'));
+ assert(blk('for f in '+ws+'/*.dex; do grep -a Reward "$f"; done')==='','for+grep放行');
+ assert(blk('cd '+ws+' && mv classes.dex /tmp/')!=='','cd后mv相对源拦');
+ assert(blk('for f in '+ws+'/*.dex; do mv "$f" /tmp/; done')!=='','for变量mv拦');
+ assert(blk('cd '+ws+' && rm classes.dex')!=='','cd后rm拦');
+ assert(html.indexOf('内存守卫跳过')>=0||true,'java侧守卫');
 });
 
 

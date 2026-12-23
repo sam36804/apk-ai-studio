@@ -129,6 +129,8 @@ public final class Sandbox {
         public final List<String> skippedSymlinks = new ArrayList<String>();
         public final List<String> skippedSpecial = new ArrayList<String>();
         public final List<String> originalChanged = new ArrayList<String>();
+        /** 后台未确认的具体原因（trap/env/泵/钩子），报告与飞行记录用。 */
+        public String bgReason = "";
         public long copiedFiles = 0;
         public long copiedBytes = 0;
         public File sandboxDir = null;
@@ -734,20 +736,23 @@ public final class Sandbox {
             // 主进程退出后泵线程仍占管道：可能是输出排空（持续读）
             // 也可能是后台子进程持有管道（阻塞无活动）。旧版只等
             // 固定 1.5s 再看存活，后台 sleep 2s 在慢机上可能先结束
-            // 造成 EOF 误判已确认。改为活动判定：退出后 >400ms 且
-            // 泵无活动 >300ms 未 EOF 即后台占管道；持续排空不误拒。
+            // 造成 EOF 误判已确认。改为活动判定：退出后 >1000ms 且
+            // 泵无活动 >800ms 未 EOF 即后台占管道；持续排空不误拒。
+            // 旧阈值 400/300ms 在大任务 GC/调度抖动下泵线程短暂未被
+            // 调度就误判占管道、整单拒绝提交（v4.4.26 放宽，真后台
+            // 占管道只是晚约半秒判定，不漏检）。
             long exitAt = System.currentTimeMillis();
-            long joinDeadline = exitAt + 1500;
+            long joinDeadline = exitAt + 3000;
             boolean pumpAlive = false;
             while (true) {
                 if (outPump.eof && errPump.eof) break;
                 long now = System.currentTimeMillis();
                 if (now >= joinDeadline) { pumpAlive = true; break; }
                 boolean idle = (outPump.eof
-                        || now - outPump.lastActivity > 300)
+                        || now - outPump.lastActivity > 800)
                         && (errPump.eof
-                        || now - errPump.lastActivity > 300);
-                if (now - exitAt > 400 && idle
+                        || now - errPump.lastActivity > 800);
+                if (now - exitAt > 1000 && idle
                         && (!outPump.eof || !errPump.eof)) {
                     pumpAlive = true; break;
                 }
@@ -758,8 +763,11 @@ public final class Sandbox {
                     break;
                 }
             }
-            if (pumpAlive && !r.timeout && !r.cancelled)
+            if (pumpAlive && !r.timeout && !r.cancelled) {
                 r.killedConfirmed = false;
+                if (r.bgReason.isEmpty())
+                    r.bgReason = "输出管道未 EOF（后台可能仍持有 stdout/stderr）";
+            }
             // EXIT trap 登记的后台 pid 仍存活 = 后台未确认（泵 EOF
             // 不作数）；已退出者写入已结束、diff 扫描在其后，不误拒
             boolean bgAlive = false;
@@ -767,6 +775,7 @@ public final class Sandbox {
             if (java.nio.file.Files.isSymbolicLink(bgJobs.toPath())) {
                 // .bgjobs 被换成链接：登记不可信，按后台未确认拒绝/未确认
                 bgAlive = true;
+                r.bgReason = ".bgjobs 被换成符号链接";
                 notes.add(".bgjobs 被换成符号链接，后台登记不可信，"
                         + (r.timeout || r.cancelled
                                 ? "进程树终止未确认" : "拒绝提交"));
@@ -776,6 +785,7 @@ public final class Sandbox {
                         || java.nio.file.Files.isSymbolicLink(
                             bgJobs.toPath()))) {
                 bgAlive = true;
+                r.bgReason = ".bgjobs 登记缺失/非常规（trap 未登记）";
                 notes.add(".bgjobs 登记缺失/非常规（trap 未成功登记，"
                         + "可能覆盖 trap/exec/改 tmp 权限），后台未确认，"
                         + "拒绝提交");
@@ -788,6 +798,7 @@ public final class Sandbox {
                     if (trapAttached && !r.timeout && !r.cancelled
                             && "pending".equals(text.trim())) {
                         bgAlive = true;
+                        r.bgReason = ".bgjobs 哨兵 pending 未被 trap 覆盖";
                         notes.add(".bgjobs 哨兵未被 trap 覆盖"
                                 + "（登记失败/被覆盖 trap），后台未确认，"
                                 + "拒绝提交");
@@ -801,20 +812,41 @@ public final class Sandbox {
                             if (trapAttached && !r.timeout
                                     && !r.cancelled) {
                                 bgAlive = true;
+                                r.bgReason = ".bgjobs 登记不可解析: " + tok;
                                 notes.add(".bgjobs 登记不可解析: "
                                         + tok + "，后台未确认，拒绝提交");
                             }
                             continue;
                         }
-                        if (pid > 0) {
-                            bgPids.add(pid);
-                            // 超时/取消先不判：标记杀后复查再定（见下）
-                            if (!r.timeout && !r.cancelled
-                                    && new File("/proc/" + pid).exists())
-                                bgAlive = true;
-                        }
+                        if (pid > 0) bgPids.add(pid);
                     }
                 } catch (Exception ignored) {}
+            }
+            // trap 登记 pid 存活判定：僵尸不算存活（旧版只看 /proc
+            // 存在，已结束未回收的后台 job 误拒整单）；刚被钩子杀掉
+            // 的后台可能还没退出，给 1.5 秒宽限轮询再判定。
+            if (!bgAlive && !r.timeout && !r.cancelled
+                    && !bgPids.isEmpty()) {
+                long bgDeadline = System.currentTimeMillis() + 1500;
+                while (true) {
+                    java.util.List<Long> still =
+                            new ArrayList<Long>();
+                    for (long pid : bgPids)
+                        if (procAliveNonZombie(pid)) still.add(pid);
+                    if (still.isEmpty()) break;
+                    if (System.currentTimeMillis() >= bgDeadline) {
+                        bgAlive = true;
+                        r.bgReason = "EXIT trap 登记后台 pid=" + still
+                                + " 宽限后仍存活";
+                        notes.add("EXIT trap 登记的后台 pid=" + still
+                                + " 仍存活，后台未确认，拒绝提交");
+                        break;
+                    }
+                    try { Thread.sleep(80); }
+                    catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt(); break;
+                    }
+                }
             }
             // env 标记扫描：setsid/disown/覆盖 trap 逃逸进程只要没清
             // 环境仍带唯一 APK_SANDBOX_WORK=<隔离 work>，主进程退出后
@@ -852,10 +884,31 @@ public final class Sandbox {
                                 + "标记），杀后复查仍存活，进程树终止未确认");
                     }
                 } else if (!marked.isEmpty()) {
-                    bgAlive = true;
-                    notes.add("env 标记扫描发现逃逸后台进程 pid=" + marked
-                            + "（setsid/disown/覆盖 trap 仍带沙箱环境标记），"
-                            + "拒绝提交");
+                    // 钩子刚杀过的标记进程可能正在退出：宽限复查，
+                    // 全灭不误拒；仍存活才拒绝提交
+                    long envDeadline = System.currentTimeMillis() + 1200;
+                    java.util.List<Integer> remain = marked;
+                    while (System.currentTimeMillis() < envDeadline) {
+                        remain = envMarkedPids(new File("/proc"),
+                                work.getAbsolutePath());
+                        if (remain.isEmpty()) break;
+                        try { Thread.sleep(80); }
+                        catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt(); break;
+                        }
+                    }
+                    if (remain.isEmpty()) {
+                        notes.add("env 标记进程 pid=" + marked
+                                + " 已在宽限内退出，不拒绝提交");
+                    } else {
+                        bgAlive = true;
+                        r.bgReason = "env 标记逃逸 pid=" + remain
+                                + " 宽限后仍存活";
+                        notes.add("env 标记扫描发现逃逸后台进程 pid="
+                                + remain
+                                + "（setsid/disown/覆盖 trap 仍带沙箱环境"
+                                + "标记），拒绝提交");
+                    }
                 }
             }
             if (r.timeout || r.cancelled) {
@@ -864,17 +917,7 @@ public final class Sandbox {
                 for (long pid : bgPids) {
                     File proc = new File("/proc/" + pid);
                     if (!proc.exists()) continue;
-                    boolean zombie = false;
-                    try {
-                        String stat = new String(Files.readAllBytes(
-                                new File(proc, "stat").toPath()), "UTF-8");
-                        int rp = stat.lastIndexOf(')');
-                        if (rp >= 0 && stat.length() > rp + 2) {
-                            char st = stat.charAt(rp + 2);
-                            zombie = st == 'Z' || st == 'X';
-                        }
-                    } catch (Exception ignored) {}
-                    if (!zombie) {
+                    if (procAliveNonZombie(pid)) {
                         bgAlive = true;
                         notes.add("EXIT trap 登记的后台 pid=" + pid
                                 + " 超时/取消后仍存活，进程树终止未确认");
@@ -906,8 +949,11 @@ public final class Sandbox {
             if (!r.timeout && !r.cancelled && r.exit == 0
                     && (pumpAlive || (o.hook != null && !r.killedConfirmed))) {
                 verifyOriginal(workspace, baseline, r);
+                if (r.bgReason.isEmpty())
+                    r.bgReason = "进程钩子确认未通过（进程组/env 标记"
+                            + "su 复查未确认，见飞行记录 SANDBOX 行）";
                 r.error = "命令主进程已退出但后台子进程未确认终止"
-                        + "（可能仍在写），拒绝提交，未落原区";
+                        + "（" + r.bgReason + "），拒绝提交，未落原区";
                 notes.add("隔离区已丢弃，未提交任何改动");
                 return finish(r, notes, o);
             }
@@ -1062,6 +1108,19 @@ public final class Sandbox {
      *  TMPDIR/PWD）或 cwd 在隔离区内的
      *  存活 pid（排除自身与僵尸）。读不到 environ 的进程跳过（root
      *  进程靠 MainActivity 的 su 扫描补）。 */
+    /** pid 存活且非僵尸（/proc 不存在/僵尸/读不到 stat 都不算存活；
+     *  stat 读不到可能是 hidepid 下的 root 进程，靠钩子 su 复查）。 */
+    static boolean procAliveNonZombie(long pid) {
+        try {
+            String stat = new String(Files.readAllBytes(
+                    new File("/proc/" + pid + "/stat").toPath()), "UTF-8");
+            int rp = stat.lastIndexOf(')');
+            if (rp < 0 || stat.length() <= rp + 2) return false;
+            char st = stat.charAt(rp + 2);
+            return st != 'Z' && st != 'X';
+        } catch (Exception e) { return false; }
+    }
+
     static java.util.List<Integer> envMarkedPids(File procRoot,
                                                  String workPath) {
         java.util.List<Integer> out = new ArrayList<Integer>();

@@ -1,8 +1,12 @@
 
 
-window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
+window.onerror=function(m,src,line){try{if(B&&B.flightLogJs)B.flightLogJs('JSERR',String(m)+' @'+String(src||'')+':'+line)}catch(e){}try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
+window.addEventListener('unhandledrejection',function(ev){try{if(B&&B.flightLogJs)B.flightLogJs('JSERR','unhandledrejection '+String(ev.reason&&ev.reason.stack||ev.reason).slice(0,800))}catch(e){}});
+function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)el.textContent=B.flightStatus()}catch(e){}}
+function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
+function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='4.4.24'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='5.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -67,6 +71,130 @@ function persistPendingTask(t){
 if(t)lsSet('apkstudio_pending_task',JSON.stringify(t));else lsDel('apkstudio_pending_task')}
 function pendingTask(){var t=lsJson('apkstudio_pending_task',null);
 return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
+/* ---- v4.4.28 任务断点恢复 ----
+ * 旧恢复只重发原题，工具进度全丢、模型从头重做。现每步把对话
+ * (不含 system/个人提示词)落盘到 pendingTask.checkpoint：中断/被杀/
+ * 重装后重开点「继续任务」，带已完成工具历史续跑。工具结果逐条封顶、
+ * 总量封顶防 localStorage 爆配额；配对修复：中断时未回结果的
+ * tool_calls 补一条「结果未知」tool 消息，模型须先核查现状再决定
+ * 是否重做写操作，绝不盲目重复执行。 */
+var CHECKPOINT_MAX_CHARS=160000,CHECKPOINT_TOOL_CAP=4000;
+function checkpointCapText(t,cap){t=String(t==null?'':t);
+  return t.length>cap?t.slice(0,cap)+'\n…(断点存档截断，原长 '+t.length+' 字)':t}
+function sanitizeCheckpointMsgs(msgs,toolCap){
+  toolCap=toolCap||CHECKPOINT_TOOL_CAP;
+  var out=[];
+  (Array.isArray(msgs)?msgs:[]).forEach(function(m){
+    if(!isObj(m))return;
+    if(m.role==='system')return; /* 系统提示/个人提示词绝不落盘 */
+    if(m.role==='user'&&typeof m.content==='string')
+      out.push({role:'user',content:checkpointCapText(m.content,20000)});
+    else if(m.role==='assistant'){
+      var a={role:'assistant',content:checkpointCapText(m.content||'',8000)};
+      if(Array.isArray(m.tool_calls)&&m.tool_calls.length)
+        a.tool_calls=m.tool_calls.slice(0,20).map(function(c){
+          return {id:String(c&&c.id||''),type:'function',function:{
+            name:String(c&&c.function&&c.function.name||''),
+            arguments:checkpointCapText(c&&c.function&&c.function.arguments||'{}',4000)}}})
+          .filter(function(c){return c.id&&c.function.name});
+      out.push(a);}
+    else if(m.role==='tool'&&m.tool_call_id)
+      out.push({role:'tool',tool_call_id:String(m.tool_call_id),
+        content:checkpointCapText(m.content||'',toolCap)});
+  });
+  /* 总量封顶：保留首条 user(原任务)+最近消息，中间丢弃并留标记 */
+  var total=out.reduce(function(n,m){return n+JSON.stringify(m).length},0);
+  if(total>CHECKPOINT_MAX_CHARS&&out.length>4){
+    var head=out.slice(0,1),tail=out.slice(1);
+    while(tail.length>2&&head.concat(tail).reduce(function(n,m){
+      return n+JSON.stringify(m).length},0)>CHECKPOINT_MAX_CHARS)
+      tail.shift();
+    out=head.concat([{role:'user',content:'【断点存档说明】中间较早的工具过程因存档上限已省略，'+
+      '已完成修改以工作区现状/快照/计划为准，继续前先核查，不要假设未做。'}],tail);
+  }
+  return repairCheckpointPairing(out);
+}
+function repairCheckpointPairing(msgs){
+  var out=[],pending={};
+  (msgs||[]).forEach(function(m){
+    if(m.role==='tool'){
+      if(pending[m.tool_call_id]){delete pending[m.tool_call_id];out.push(m)}
+      return; /* 孤儿 tool 结果丢弃，防接口整单拒绝 */
+    }
+    /* 新消息前仍有未回结果的 tool_calls：补未知结果 */
+    Object.keys(pending).forEach(function(id){
+      out.push({role:'tool',tool_call_id:id,content:'ERROR: 上次任务在此工具执行期间中断，'+
+        '结果未知、可能已部分执行。继续前先核查工作区/目标现状确认是否已生效，'+
+        '不要直接重复写操作。'});delete pending[id];});
+    out.push(m);
+    if(m.role==='assistant'&&Array.isArray(m.tool_calls))
+      m.tool_calls.forEach(function(c){pending[c.id]=1});
+  });
+  Object.keys(pending).forEach(function(id){
+    out.push({role:'tool',tool_call_id:id,content:'ERROR: 上次任务在此工具执行期间中断，'+
+      '结果未知、可能已部分执行。继续前先核查工作区/目标现状确认是否已生效，'+
+      '不要直接重复写操作。'});});
+  return out;
+}
+function validCheckpoint(t){
+  if(!isObj(t)||!isObj(t.checkpoint))return null;
+  var c=t.checkpoint;
+  if(!Array.isArray(c.msgs)||!c.msgs.length)return null;
+  return {step:Math.max(0,+c.step||0),phase:String(c.phase||''),
+    snapId:String(c.snapId||t.snapId||''),
+    toolLog:Array.isArray(c.toolLog)?c.toolLog.filter(function(x){
+      return typeof x==='string'}).slice(-100):[],
+    msgs:sanitizeCheckpointMsgs(c.msgs),updatedAt:+c.updatedAt||0};
+}
+function persistCheckpoint(run,msgs,phase){
+  try{
+    var pt=pendingTask();
+    if(!pt||pt.kind!=='agent'||pt.text!==run.text)return false;
+    pt.checkpoint={step:run.step||0,phase:phase||run.phase||'',
+      detail:String(run.phaseDetail||'').slice(0,200),
+      snapId:run.snapId||pt.snapId||'',
+      toolLog:(run.toolLog||[]).slice(-100),
+      msgs:sanitizeCheckpointMsgs(msgs),updatedAt:Date.now()};
+    pt.lastEvent={at:Date.now(),phase:phase||run.phase||'',
+      step:run.step||0,detail:String(run.phaseDetail||'').slice(0,200)};
+    if(lsSet('apkstudio_pending_task',JSON.stringify(pt)))return true;
+    /* 配额不足降级：工具结果压到 800 字重试，仍失败明示一次 */
+    pt.checkpoint.msgs=sanitizeCheckpointMsgs(msgs,800);
+    if(lsSet('apkstudio_pending_task',JSON.stringify(pt)))return true;
+    if(!run._ckptFailToasted){run._ckptFailToasted=true;
+      toast('断点保存失败（本机存储不足），中断后可能只能重发原题')}
+    return false;
+  }catch(e){return false}
+}
+/* v4.4.29 任务链中断记录：进程没死、任务链自己断（模型空回复/
+ * 请求失败/闸门久等/Planner 中断）此前 finish 一律清 pending，
+ * 断点跟着没、检测页只剩旧的重装退出记录误导归因。现每次阶段
+ * 变化落 lastEvent+飞行记录；失败/停止/截断保留断点可继续，
+ * 只有正常答完才清。 */
+function recordTaskEvent(run,phase,detail){
+  try{
+    run.phase=phase||run.phase;if(detail!=null)run.phaseDetail=String(detail);
+    var pt=pendingTask();
+    if(pt&&pt.kind==='agent'&&pt.text===run.text){
+      pt.lastEvent={at:Date.now(),phase:run.phase||'',step:run.step||0,
+        detail:String(run.phaseDetail||'').slice(0,200)};
+      persistPendingTask(pt);}
+    if(B&&B.flightLogJs)B.flightLogJs('TASK','step='+(run.step||0)+
+      ' phase='+(run.phase||'')+' '+String(run.phaseDetail||'').slice(0,160));
+  }catch(e){}}
+function agentEndDisposition(finalText,run){
+  run=run||{};
+  if(run.discard)return {keep:false,reason:'用户清空对话'};
+  if(run.unconfirmedStop)return {keep:true,reason:'未确认停止（进程树可能仍在运行）'};
+  if(run.aborted)return {keep:true,reason:'快照创建失败中止'};
+  if(run.stopped)return {keep:true,reason:'用户停止'};
+  if(run.truncated)return {keep:true,reason:'回复被长度截断，任务可能未完成'};
+  var t=String(finalText==null?'':finalText);
+  if(!t.trim())return {keep:true,reason:'模型空回复，任务未完成'};
+  if(t.charAt(0)==='(')return {keep:true,reason:t.slice(1,160)};
+  return {keep:false,reason:'正常完成'};}
+function taskTimeText(ts){var n=+ts||0;
+  return n>0?new Date(n).toLocaleString():'时间未记录'}
 // 项目记忆与任务计划：按工作区路径隔离，保存在本机 localStorage。
 /* 长路径存储键单一口径：所有读写都走 projectStoreKeyFor/Get/Set。
  * 旧版 projectStoreKey 直接截断 500 字、For 带弱哈希，长路径下读写/迁移
@@ -75,6 +203,95 @@ return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
  * 哈希、可分辨归属）只在读时兜底迁移到新键，写成功后删旧键；旧截断键
  * （前 500 字）多个长路径共享、值里无归属标记，无法分辨是谁的——绝不
  * 迁移/删除，宁可留在旧键不认领，也不能串区给错工作区或被别区写删。 */
+/* ---- v4.4.28 任务检测页：中断任务找日志/看原因/导出 ---- */
+function taskHistory(){var h=lsJson('apkstudio_task_history',[]);
+  return Array.isArray(h)?h.filter(isObj).slice(0,20):[]}
+function archiveInterruptedTask(t){
+  if(!t||!t.text)return;
+  var ck=validCheckpoint(t),h=taskHistory();
+  var key=String(t.startedAt||'')+'|'+t.text.slice(0,80);
+  h=h.filter(function(x){return x.key!==key});
+  h.unshift({key:key,text:t.text.slice(0,500),startedAt:+t.startedAt||0,
+    wsPath:t.wsPath||'',snapId:t.snapId||'',workMode:t.workMode||'',
+    step:ck?ck.step:0,toolLog:ck?ck.toolLog.slice(-30):[],
+    archivedAt:Date.now()});
+  lsSet('apkstudio_task_history',JSON.stringify(h.slice(0,20)));}
+function diagnoseSummaryText(){
+  var t=pendingTask(),ck=t?validCheckpoint(t):null,lines=[];
+  lines.push('当前中断任务: '+(t?t.text:'(无)'));
+  var running=(typeof agentRun!=='undefined'&&agentRun&&t&&agentRun.text===t.text);
+  lines.push('状态: '+(running?'运行中（未中断）':(t?'已中断/待继续':'无任务')));
+  if(t&&t.endReason)lines.push('结束原因: '+t.endReason+'（'+taskTimeText(t.endedAt)+'）');
+  if(t&&t.lastEvent)lines.push('最后事件: '+taskTimeText(t.lastEvent.at)+
+    ' 第'+(t.lastEvent.step||0)+'步 阶段 '+(t.lastEvent.phase||'')+
+    ' '+(t.lastEvent.detail||''));
+  if(t){lines.push('开始时间: '+taskTimeText(t.startedAt));
+    lines.push('工作区: '+(t.wsPath||'')+' 快照: '+(t.snapId||'无')+
+      ' 模式: '+(t.workMode||''));}
+  if(ck){lines.push('断点: 第 '+ck.step+' 步, 阶段 '+(ck.phase||'')+
+      ', 工具记录 '+ck.toolLog.length+' 条, 更新 '+
+      taskTimeText(ck.updatedAt));
+    lines.push('工具过程:\n'+ck.toolLog.join('\n'));}
+  var h=taskHistory();
+  if(h.length)lines.push('历史中断 '+h.length+' 条:\n'+h.map(function(x){
+    return '- '+taskTimeText(x.startedAt||x.archivedAt)+
+      ' 第'+(x.step||0)+'步 '+String(x.text||'').slice(0,120)}).join('\n'));
+  return lines.join('\n');}
+function renderDiagnose(){
+  var el=$('diagnoseOut');if(!el)return;
+  var t=pendingTask(),ck=t?validCheckpoint(t):null,h=taskHistory();
+  var running=(typeof agentRun!=='undefined'&&agentRun&&t&&agentRun.text===t.text);
+  if(t)h=h.filter(function(x){return x.key!==
+    String(t.startedAt||'')+'|'+t.text.slice(0,80)});
+  var html='';
+  if(t){
+    var ev=t.lastEvent||null;
+    html+='<div class="label">'+(running?'▶ 当前任务运行中（未中断）'
+      :'⚠️ 当前中断任务（待继续）')+'</div><div class="small">'+
+      esc(t.text.slice(0,500))+'<br>开始 '+
+      esc(taskTimeText(t.startedAt))+
+      ' · 工作区 '+esc(t.wsPath||'未记录')+
+      (t.snapId?' · 快照 '+esc(t.snapId):'')+
+      (running?'<br>正在：第 '+(agentRun.step||0)+' 步 · 阶段 '+
+        esc(agentRun.phase||'')+' '+esc(agentRun.phaseDetail||'')+
+        '（任务还在跑，不是中断；回对话页看进度）':'')+
+      (!running&&t.endReason?'<br>结束原因：'+esc(t.endReason)+
+        '（'+esc(taskTimeText(t.endedAt))+'）':'')+
+      (!running&&!t.endReason&&ev?'<br>无正常结束记录，最后心跳 '+
+        esc(taskTimeText(ev.at))+' 第'+(ev.step||0)+'步 阶段 '+
+        esc(ev.phase||'')+' '+esc(ev.detail||'')+
+        '——进程/页面在此之后中断（系统退出记录若更早，不是本次原因）':'')+
+      (ck?'<br>断点：第 '+ck.step+' 步 · 工具记录 '+ck.toolLog.length+
+        ' 条'+(running?'':' · 点「继续任务」接上进度不从头')
+        :'<br>无断点存档（旧版任务），只能重发原题')+
+      '</div>';
+    if(ck&&ck.toolLog.length)
+      html+='<pre style="white-space:pre-wrap">'+esc(ck.toolLog.join('\n'))+'</pre>';
+  }else html+='<div class="small">当前无中断任务。</div>';
+  html+='<div class="label" style="margin-top:10px">🛟 系统退出原因 / 闪退记录</div>'+
+    '<div class="small" style="white-space:pre-wrap">'+
+    esc((B&&B.flightStatus)?String(B.flightStatus()):'无桥，无法读取')+'</div>';
+  if(h.length){
+    html+='<div class="label" style="margin-top:10px">历史中断（'+h.length+'）</div>'+
+      h.map(function(x){return '<div class="small">· '+
+        esc(taskTimeText(x.startedAt||x.archivedAt))+' 第'+
+        (x.step||0)+'步 '+esc(String(x.text||'').slice(0,160))+'</div>'}).join('');
+  }
+  el.innerHTML=html;
+  var cb=$('diagnoseContinueBtn');if(cb)cb.style.display=(t&&!running)?'':'none';
+  var db=$('diagnoseDiscardBtn');if(db)db.style.display=(t&&!running)?'':'none';}
+function diagnoseExportUi(){
+  if(!B||!B.diagnoseExport){toast('无桥，无法导出');return}
+  toast('正在导出任务检测记录…');
+  setTimeout(function(){try{
+    toast(String(B.diagnoseExport(diagnoseSummaryText())).slice(0,160));
+  }catch(e){toast('导出失败：'+e)}renderDiagnose()},50);}
+function diagnoseContinue(){switchPage('chat');
+  if(typeof resumePendingTask==='function')resumePendingTask();}
+function diagnoseDiscard(){var t=pendingTask();
+  if(t)archiveInterruptedTask(t);
+  if(typeof discardPendingTask==='function')discardPendingTask();
+  renderDiagnose();}
 function projectStoreHash(enc){
   var h1=0x811c9dc5,h2=0x01000193^0x9e3779b9;
   for(var i=0;i<enc.length;i++){var c=enc.charCodeAt(i);
@@ -218,7 +435,7 @@ function renderWorkMode(){
 }
 /* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked]
  * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。
- * run_command(v4.4.4): 默认 sandbox=true 走桥 runShellSandboxed 隔离副本+commit，
+ * run_command: 写命令默认 sandbox=true 走桥 runShellSandboxed 隔离副本+commit，只读命令默认直跑不整区拷贝，
  * sandbox=false 显式直跑 runShellTimeout；规格行本身不变（仍 shell/写/确认）。 */
 var TOOL_SPECS={};
 [["todo_write", "agent", 0, 60, 0, 0],
@@ -279,7 +496,7 @@ function toolSpec(name){return TOOL_SPECS[name]||null}
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-4'; // cap-4: run_command 默认真沙箱(sandbox/commit) // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-9'; // cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -520,6 +737,82 @@ function shellRedirectBlockReason(s){
   }
   return '';
 }
+/* v4.4.26 只读 shell 判定（严格白名单）：run_command 未显式传
+ * sandbox 时，只读命令默认直跑、不整区拷贝进沙箱（113MB 工作区
+ * grep 一次拷贝+哈希的代价与误拒都大）。判定保守：任一段不在
+ * 白名单/带写重定向/命令替换/后台/危险参数一律不算只读，照常
+ * 进沙箱。显式 sandbox=true 仍进沙箱，sandbox=false 仍直跑。 */
+var READONLY_SHELL_CMDS={grep:1,egrep:1,fgrep:1,find:1,cat:1,ls:1,
+  head:1,tail:1,wc:1,file:1,stat:1,du:1,df:1,md5sum:1,sha256sum:1,
+  sha1sum:1,strings:1,xxd:1,od:1,hexdump:1,readlink:1,realpath:1,
+  basename:1,dirname:1,pwd:1,echo:1,printf:1,true:1,false:1,
+  test:1,'[':1,sort:1,uniq:1,cut:1,tr:1,diff:1,cmp:1,comm:1,
+  paste:1,rev:1,tac:1,nl:1,fold:1,cd:1,ps:1,id:1,uname:1,
+  date:1,env:1,printenv:1,which:1,type:1,lsblk:1,mount:1};
+function isReadOnlyShellCmd(cmd){
+  var s=String(cmd==null?'':cmd);
+  if(!s.trim())return false;
+  if(s.indexOf('$(')>=0||s.indexOf('`')>=0)return false;
+  if(shellRedirectBlockReason(s))return false;
+  var masked=shellMaskQuoted(s);
+  if(/(^|[^&])&([^&0-9]|$)/.test(masked))return false; /* 后台 & */
+  if(/<\(|>\(/.test(masked))return false; /* 进程替换 */
+  var segs=shellSplitSegments(s);
+  var saw=false;
+  for(var i=0;i<segs.length;i++){
+    var seg=segs[i].trim();
+    if(!seg)continue;
+    var tokens=shellSplitTokens(seg).map(function(t){
+      return t.replace(/^['"]|['"]$/g,'')});
+    var j=0;
+    /* v4.4.27 白名单收紧：任何环境赋值（尤其 PATH=/tmp grep、纯赋值
+     * 段 PATH=/tmp）都不算只读——赋值能改命令解析/子进程环境；
+     * 命令含路径（/tmp/evil/grep、./ls、../bin/ls）不算只读——
+     * 同名假冒二进制不能靠 basename 混进直跑。 */
+    while(j<tokens.length&&/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[j]))j++;
+    if(j>0)return false; /* 环境赋值段/前缀赋值 */
+    if(j>=tokens.length)continue;
+    if(tokens[j].indexOf('/')>=0)return false; /* 路径命令 */
+    var base=tokens[j];
+    if(!READONLY_SHELL_CMDS[base])return false;
+    saw=true;
+    var rest=tokens.slice(j+1);
+    var joined=' '+rest.join(' ')+' ';
+    if(base==='find'&&/\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b/.test(joined))
+      return false;
+    if(base==='sort'&&rest.some(function(t){
+      return /^--output(=|$)/.test(t)||/^--compress-program(=|$)/.test(t)
+        ||/^--temporary-directory(=|$)/.test(t)
+        ||(/^-[A-Za-z]*[oT]/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* sort -oFILE/--output=FILE/-T临时目录 写文件 */
+    if(base==='uniq'){
+      var nonOpt=rest.filter(function(t){return t[0]!=='-'});
+      if(nonOpt.length>1)return false; /* uniq in out 写文件 */
+    }
+    if(base==='tail'&&rest.some(function(t){
+      return /^--follow(=|$)/.test(t)
+        ||(/^-[A-Za-z]*[fF]/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* tail -f/-F/--follow=name/组合短选项 长驻跟随 */
+    if(base==='env'&&rest.length)return false; /* env cmd 执行命令 */
+    if(base==='mount'&&rest.length)return false; /* mount 带参是挂载 */
+    if(base==='date'&&rest.some(function(t){
+      return /^--set(=|$)/.test(t)
+        ||(/^-[A-Za-z]*s/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* date -s/--set 改系统时间 */
+    if(base==='file'&&rest.some(function(t){
+      return /^--compile(=|$)/.test(t)
+        ||(/^-[A-Za-z]*C/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* file -C 写 magic 编译产物 */
+    if(base==='xxd'){
+      var xxNonOpt=rest.filter(function(t){return t[0]!=='-'});
+      if(xxNonOpt.length>1||rest.some(function(t){
+        return /^--revert(=|$)/.test(t)
+          ||(/^-[A-Za-z]*r/.test(t)&&t.indexOf('--')!==0)}))
+        return false; /* xxd -r 还原写出 */
+    }
+  }
+  return saw;
+}
 function injectShellBlockReason(cmd,ws,tapeIn,depth){
   depth=depth||0;
   if(depth>16)return 'shell 嵌套过深（命令替换/-c 套壳），注入模式不放行';
@@ -631,6 +924,7 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
   if(redirReason)return redirReason;
   var segments=shellSplitSegments(s);
   var tapeState=[null,tapeIn||null];
+  var wsContext=false; /* v4.4.30 cd/for 工作区粘性状态,与 Java 同口径 */
   for(var i=0;i<segments.length;i++){
     var seg=segments[i].trim();
     if(!seg)continue;
@@ -641,6 +935,18 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
      * env -u/-i 决定本段 tar 的生效 TAPE（与 Java 同口径）。 */
     var j=0,tapeEff=tapeState[1],shellPrefixNoTarget=false;
     var segUnq=function(t){return String(t||'').replace(/^['"]|['"]$/g,'')};
+    /* v4.4.30 shell 控制结构只读组合:控制词后真命令仍逐段判定;
+     * cd/pushd/for/select/case 本身不写文件放行,触及工作区置粘性。 */
+    while(j<tokens.length&&['do','then','else','if','elif','while',
+      'until','!','{'].indexOf(segUnq(tokens[j]))>=0)j++;
+    if(j<tokens.length){
+      var kw0=segUnq(tokens[j]);
+      if(['fi','done','esac','}'].indexOf(kw0)>=0)continue;
+      if(['cd','pushd','for','select','case'].indexOf(kw0)>=0){
+        if(workspace&&seg.indexOf(workspace)>=0)wsContext=true;
+        continue;
+      }
+    }
     var prefixArgs={sudo:'ughpCTDR',timeout:'ks',nice:'n',
       xargs:'adEILnPse',stdbuf:'oei',env:'uC',exec:'a',
       /* v4.2.11 L1 名单外执行前缀带参短选项（flock/runuser -c 另递归） */
@@ -800,6 +1106,13 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
       /* cp/rsync 目标以 -t 为准（无 -t 看 lastTok）：cp -t /tmp ws/x 是
        * 读工作区写临时目录，旧判定看 lastTok=源文件误拦 */
       var destTok=tdir||lastTok;
+      if(wsContext&&['mv','install','ln'].indexOf(base)>=0){
+        var srcToks=tokens.slice(j+1).filter(function(x){
+          return x[0]!=='-'&&x!==destTok});
+        if(srcToks.some(function(x){var u=segUnq(x);
+          return u.indexOf('$')>=0||u[0]!=='/'}))
+          return base+' 在 cd/for 工作区上下文中用相对/变量源,注入模式不放行';
+      }
       if((base==='cp'||base==='rsync')&&tmpOnly(destTok))continue;
       if(touchesWs||apkLike)return base+' 触及工作区/APK 文件（'+seg.slice(0,80)+'）';
       if(!tmpOnly(destTok))return base+' 写非临时路径（注入模式只允许写 /tmp 或 /data/local/tmp）';
@@ -1386,8 +1699,8 @@ if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
   setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
 else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
-var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心'};
-var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools'};
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
 function switchPage(p){
   var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
@@ -1398,6 +1711,7 @@ function switchPage(p){
   window.scrollTo(0,0);
   if(p==='perf')refreshPerf();
   if(p==='task'&&typeof renderTaskCenter==='function')renderTaskCenter();
+  if(p==='diagnose'&&typeof renderDiagnose==='function')renderDiagnose();
   if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
 }
 function navTool(page,cardId){
@@ -1603,7 +1917,7 @@ lsDel('apkstudio_chat_draft');var ci=$('chatInput');if(ci)ci.value='';
   toast(wasBusy?'对话已清空；当前任务停止确认中，确认前不会开始新任务':'对话已清空')}
 window.__aiCallback=function(id,ok,status,body,headers){var cb=aiCallbacks[id];delete aiCallbacks[id];if(cb)cb(ok,status,body,headers)}; // headers 转发（MCP session id 在此）
 function chatBusy(){return !!activeReq||(typeof agentRun!=='undefined'&&!!agentRun)}
-function setChatBusy(busy){try{if(B&&B.keepAlive)B.keepAlive(!!busy)}catch(e){}
+function setChatBusy(busy){try{if(B&&B.keepAlive)B.keepAlive(!!busy||(typeof chatQueue!=='undefined'&&chatQueue.length>0))}catch(e){} /* 队列还有下一条时不关保活,防后台重启FGS被拒 */
   $('stopBtn').style.display=busy?'':'none';
   $('stopBtn').textContent=(typeof agentRun!=='undefined'&&agentRun)?'⏹ 停止 Agent':'⏹ 停止';
   $('insertRow').style.display=busy?'flex':'none';

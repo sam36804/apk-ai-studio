@@ -385,11 +385,15 @@ public final class InjectGuard {
         // 引号感知分段：grep -E 'error|mount|reboot' 引号里的 | 与
         // mount/reboot 不是命令分隔/命令，不误拦（与前端同口径）
         tapeState = new String[]{null, inheritedTape};
+        /* v4.4.30:cd/for 只读组合放行后的粘性状态——cd 进工作区或
+         * for 变量绑定工作区路径后,相对/变量源的 mv 等仍拦,防
+         * cd ws && mv file /tmp/ 借相对路径移走工作区文件。 */
+        boolean[] wsContext = new boolean[]{false};
         for (String rawSeg : splitSegments(s)) {
             String seg = rawSeg.trim();
             if (seg.isEmpty()) continue;
             String r = segmentBlockReason(seg, workspace, depth,
-                    tapeState[1]);
+                    tapeState[1], wsContext);
             if (!r.isEmpty()) return r;
             updateTapeState(seg, tapeState);
         }
@@ -1306,10 +1310,30 @@ public final class InjectGuard {
     }
 
     private static String segmentBlockReason(String seg, String workspace,
-                                             int depth, String inheritedTape) {
+                                             int depth, String inheritedTape,
+                                             boolean[] wsContext) {
         List<String> tokenList = splitTokens(seg);
         String[] tokens = tokenList.toArray(new String[tokenList.size()]);
         int j = 0;
+        /* v4.4.30: shell 控制结构只读组合——do/then/else/if/elif/
+         * while/until/!/{ 后面跟的真命令仍逐段判定;fi/done/esac/}
+         * 本身无操作;cd/pushd/for/select 本身不写文件放行,但触及
+         * 工作区时置粘性状态(见 shellBlockReason)。此前 cd ws &&
+         * grep、for f in ws/*; do grep 全被误拦,Agent 只读定位卡死。 */
+        while (j < tokens.length && Arrays.asList("do", "then", "else",
+                "if", "elif", "while", "until", "!", "{")
+                .contains(unquote(tokens[j]))) j++;
+        if (j < tokens.length) {
+            String kw = unquote(tokens[j]);
+            if (Arrays.asList("fi", "done", "esac", "}").contains(kw))
+                return "";
+            if (Arrays.asList("cd", "pushd", "for", "select", "case")
+                    .contains(kw)) {
+                if (!workspace.isEmpty() && seg.contains(workspace))
+                    wsContext[0] = true;
+                return "";
+            }
+        }
         boolean sawSudo = false;
         prefixLoop:
         while (j < tokens.length) {
@@ -1556,6 +1580,14 @@ public final class InjectGuard {
             // mv/install/ln：源或目标触及工作区/APK 都拦，目标须临时
             if (touchesWs || apkLike)
                 return base + " 触及工作区/APK 文件（" + shown + "）";
+            if (wsContext[0] && ("mv".equals(base)
+                    || "install".equals(base) || "ln".equals(base))) {
+                for (String srcOp : sources) {
+                    if (srcOp.contains("$") || !srcOp.startsWith("/"))
+                        return base + " 在 cd/for 工作区上下文中用相对/"
+                                + "变量源（" + srcOp + "），注入模式不放行";
+                }
+            }
             if (!destTmp)
                 return base + " 写非临时路径（目标 " + dest
                         + "，注入模式只允许写 /tmp 或 /data/local/tmp）";

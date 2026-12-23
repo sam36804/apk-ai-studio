@@ -434,6 +434,7 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
   <div class="sect">逆向工具</div>
   <div class="grid">
     <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心 <span class="badge warn">实验</span></b><span>计划 / 记忆 / 对比 / 测试 · 真机未验</span></div>
+    <div class="tool" onclick="switchPage('diagnose')"><span class="ico">🩺</span><b>任务检测</b><span>中断任务 / 原因日志 / 导出发回</span></div>
     <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
     <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
     <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
@@ -454,6 +455,20 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
   </div>
 </section>
 
+
+<!-- 任务检测 v4.4.28 -->
+<section class="page" id="page-diagnose">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>任务检测</b></div>
+  <div class="card"><div class="label">🩺 中断任务检测</div>
+    <div class="small">任务中断/闪退/被杀后在这里找：看断点进度、工具过程和系统退出原因；点「继续任务」接上进度不从头，或导出记录发回排查方修改。</div>
+    <div id="diagnoseOut" style="margin-top:8px"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="diagnoseContinueBtn" onclick="diagnoseContinue()">继续任务</button>
+      <button class="ghost" onclick="diagnoseExportUi()">导出记录并分享</button>
+      <button class="ghost" onclick="renderDiagnose()">刷新</button>
+      <button class="ghost" id="diagnoseDiscardBtn" onclick="diagnoseDiscard()">丢弃</button>
+    </div></div>
+</section>
 
 <!-- 任务中心 v3.5 -->
 <section class="page" id="page-task">
@@ -733,6 +748,12 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
   <div class="card settings-group"><div class="label">🎨 外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
+  <div class="card settings-group"><div class="label">🛟 闪退记录</div>
+    <div class="small" id="flightStatus">持续落盘记录操作/内存/异常，大任务闪退后重开 App，在这里导出发给排查方。</div>
+    <div class="row" style="margin-top:10px"><button onclick="switchPage('diagnose')">任务检测</button>
+    <button class="ghost" onclick="flightExportUi()">导出并分享</button>
+    <button class="ghost" onclick="flightRefresh()">刷新状态</button>
+    <button class="ghost" onclick="flightClearUi()">清空旧记录</button></div></div>
   <div class="card settings-group"><div class="label">💾 存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
@@ -783,9 +804,13 @@ nav button.on{color:var(--accent2);background:var(--accent-soft)}
 </div></div>
 <script>
 
-window.onerror=function(m){try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
+window.onerror=function(m,src,line){try{if(B&&B.flightLogJs)B.flightLogJs('JSERR',String(m)+' @'+String(src||'')+':'+line)}catch(e){}try{toast('出错：'+String(m).slice(0,120))}catch(e){}};
+window.addEventListener('unhandledrejection',function(ev){try{if(B&&B.flightLogJs)B.flightLogJs('JSERR','unhandledrejection '+String(ev.reason&&ev.reason.stack||ev.reason).slice(0,800))}catch(e){}});
+function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)el.textContent=B.flightStatus()}catch(e){}}
+function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
+function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='4.4.24'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='5.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -850,6 +875,130 @@ function persistPendingTask(t){
 if(t)lsSet('apkstudio_pending_task',JSON.stringify(t));else lsDel('apkstudio_pending_task')}
 function pendingTask(){var t=lsJson('apkstudio_pending_task',null);
 return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
+/* ---- v4.4.28 任务断点恢复 ----
+ * 旧恢复只重发原题，工具进度全丢、模型从头重做。现每步把对话
+ * (不含 system/个人提示词)落盘到 pendingTask.checkpoint：中断/被杀/
+ * 重装后重开点「继续任务」，带已完成工具历史续跑。工具结果逐条封顶、
+ * 总量封顶防 localStorage 爆配额；配对修复：中断时未回结果的
+ * tool_calls 补一条「结果未知」tool 消息，模型须先核查现状再决定
+ * 是否重做写操作，绝不盲目重复执行。 */
+var CHECKPOINT_MAX_CHARS=160000,CHECKPOINT_TOOL_CAP=4000;
+function checkpointCapText(t,cap){t=String(t==null?'':t);
+  return t.length>cap?t.slice(0,cap)+'\n…(断点存档截断，原长 '+t.length+' 字)':t}
+function sanitizeCheckpointMsgs(msgs,toolCap){
+  toolCap=toolCap||CHECKPOINT_TOOL_CAP;
+  var out=[];
+  (Array.isArray(msgs)?msgs:[]).forEach(function(m){
+    if(!isObj(m))return;
+    if(m.role==='system')return; /* 系统提示/个人提示词绝不落盘 */
+    if(m.role==='user'&&typeof m.content==='string')
+      out.push({role:'user',content:checkpointCapText(m.content,20000)});
+    else if(m.role==='assistant'){
+      var a={role:'assistant',content:checkpointCapText(m.content||'',8000)};
+      if(Array.isArray(m.tool_calls)&&m.tool_calls.length)
+        a.tool_calls=m.tool_calls.slice(0,20).map(function(c){
+          return {id:String(c&&c.id||''),type:'function',function:{
+            name:String(c&&c.function&&c.function.name||''),
+            arguments:checkpointCapText(c&&c.function&&c.function.arguments||'{}',4000)}}})
+          .filter(function(c){return c.id&&c.function.name});
+      out.push(a);}
+    else if(m.role==='tool'&&m.tool_call_id)
+      out.push({role:'tool',tool_call_id:String(m.tool_call_id),
+        content:checkpointCapText(m.content||'',toolCap)});
+  });
+  /* 总量封顶：保留首条 user(原任务)+最近消息，中间丢弃并留标记 */
+  var total=out.reduce(function(n,m){return n+JSON.stringify(m).length},0);
+  if(total>CHECKPOINT_MAX_CHARS&&out.length>4){
+    var head=out.slice(0,1),tail=out.slice(1);
+    while(tail.length>2&&head.concat(tail).reduce(function(n,m){
+      return n+JSON.stringify(m).length},0)>CHECKPOINT_MAX_CHARS)
+      tail.shift();
+    out=head.concat([{role:'user',content:'【断点存档说明】中间较早的工具过程因存档上限已省略，'+
+      '已完成修改以工作区现状/快照/计划为准，继续前先核查，不要假设未做。'}],tail);
+  }
+  return repairCheckpointPairing(out);
+}
+function repairCheckpointPairing(msgs){
+  var out=[],pending={};
+  (msgs||[]).forEach(function(m){
+    if(m.role==='tool'){
+      if(pending[m.tool_call_id]){delete pending[m.tool_call_id];out.push(m)}
+      return; /* 孤儿 tool 结果丢弃，防接口整单拒绝 */
+    }
+    /* 新消息前仍有未回结果的 tool_calls：补未知结果 */
+    Object.keys(pending).forEach(function(id){
+      out.push({role:'tool',tool_call_id:id,content:'ERROR: 上次任务在此工具执行期间中断，'+
+        '结果未知、可能已部分执行。继续前先核查工作区/目标现状确认是否已生效，'+
+        '不要直接重复写操作。'});delete pending[id];});
+    out.push(m);
+    if(m.role==='assistant'&&Array.isArray(m.tool_calls))
+      m.tool_calls.forEach(function(c){pending[c.id]=1});
+  });
+  Object.keys(pending).forEach(function(id){
+    out.push({role:'tool',tool_call_id:id,content:'ERROR: 上次任务在此工具执行期间中断，'+
+      '结果未知、可能已部分执行。继续前先核查工作区/目标现状确认是否已生效，'+
+      '不要直接重复写操作。'});});
+  return out;
+}
+function validCheckpoint(t){
+  if(!isObj(t)||!isObj(t.checkpoint))return null;
+  var c=t.checkpoint;
+  if(!Array.isArray(c.msgs)||!c.msgs.length)return null;
+  return {step:Math.max(0,+c.step||0),phase:String(c.phase||''),
+    snapId:String(c.snapId||t.snapId||''),
+    toolLog:Array.isArray(c.toolLog)?c.toolLog.filter(function(x){
+      return typeof x==='string'}).slice(-100):[],
+    msgs:sanitizeCheckpointMsgs(c.msgs),updatedAt:+c.updatedAt||0};
+}
+function persistCheckpoint(run,msgs,phase){
+  try{
+    var pt=pendingTask();
+    if(!pt||pt.kind!=='agent'||pt.text!==run.text)return false;
+    pt.checkpoint={step:run.step||0,phase:phase||run.phase||'',
+      detail:String(run.phaseDetail||'').slice(0,200),
+      snapId:run.snapId||pt.snapId||'',
+      toolLog:(run.toolLog||[]).slice(-100),
+      msgs:sanitizeCheckpointMsgs(msgs),updatedAt:Date.now()};
+    pt.lastEvent={at:Date.now(),phase:phase||run.phase||'',
+      step:run.step||0,detail:String(run.phaseDetail||'').slice(0,200)};
+    if(lsSet('apkstudio_pending_task',JSON.stringify(pt)))return true;
+    /* 配额不足降级：工具结果压到 800 字重试，仍失败明示一次 */
+    pt.checkpoint.msgs=sanitizeCheckpointMsgs(msgs,800);
+    if(lsSet('apkstudio_pending_task',JSON.stringify(pt)))return true;
+    if(!run._ckptFailToasted){run._ckptFailToasted=true;
+      toast('断点保存失败（本机存储不足），中断后可能只能重发原题')}
+    return false;
+  }catch(e){return false}
+}
+/* v4.4.29 任务链中断记录：进程没死、任务链自己断（模型空回复/
+ * 请求失败/闸门久等/Planner 中断）此前 finish 一律清 pending，
+ * 断点跟着没、检测页只剩旧的重装退出记录误导归因。现每次阶段
+ * 变化落 lastEvent+飞行记录；失败/停止/截断保留断点可继续，
+ * 只有正常答完才清。 */
+function recordTaskEvent(run,phase,detail){
+  try{
+    run.phase=phase||run.phase;if(detail!=null)run.phaseDetail=String(detail);
+    var pt=pendingTask();
+    if(pt&&pt.kind==='agent'&&pt.text===run.text){
+      pt.lastEvent={at:Date.now(),phase:run.phase||'',step:run.step||0,
+        detail:String(run.phaseDetail||'').slice(0,200)};
+      persistPendingTask(pt);}
+    if(B&&B.flightLogJs)B.flightLogJs('TASK','step='+(run.step||0)+
+      ' phase='+(run.phase||'')+' '+String(run.phaseDetail||'').slice(0,160));
+  }catch(e){}}
+function agentEndDisposition(finalText,run){
+  run=run||{};
+  if(run.discard)return {keep:false,reason:'用户清空对话'};
+  if(run.unconfirmedStop)return {keep:true,reason:'未确认停止（进程树可能仍在运行）'};
+  if(run.aborted)return {keep:true,reason:'快照创建失败中止'};
+  if(run.stopped)return {keep:true,reason:'用户停止'};
+  if(run.truncated)return {keep:true,reason:'回复被长度截断，任务可能未完成'};
+  var t=String(finalText==null?'':finalText);
+  if(!t.trim())return {keep:true,reason:'模型空回复，任务未完成'};
+  if(t.charAt(0)==='(')return {keep:true,reason:t.slice(1,160)};
+  return {keep:false,reason:'正常完成'};}
+function taskTimeText(ts){var n=+ts||0;
+  return n>0?new Date(n).toLocaleString():'时间未记录'}
 // 项目记忆与任务计划：按工作区路径隔离，保存在本机 localStorage。
 /* 长路径存储键单一口径：所有读写都走 projectStoreKeyFor/Get/Set。
  * 旧版 projectStoreKey 直接截断 500 字、For 带弱哈希，长路径下读写/迁移
@@ -858,6 +1007,95 @@ return isObj(t)&&typeof t.text==='string'&&t.text?t:null}
  * 哈希、可分辨归属）只在读时兜底迁移到新键，写成功后删旧键；旧截断键
  * （前 500 字）多个长路径共享、值里无归属标记，无法分辨是谁的——绝不
  * 迁移/删除，宁可留在旧键不认领，也不能串区给错工作区或被别区写删。 */
+/* ---- v4.4.28 任务检测页：中断任务找日志/看原因/导出 ---- */
+function taskHistory(){var h=lsJson('apkstudio_task_history',[]);
+  return Array.isArray(h)?h.filter(isObj).slice(0,20):[]}
+function archiveInterruptedTask(t){
+  if(!t||!t.text)return;
+  var ck=validCheckpoint(t),h=taskHistory();
+  var key=String(t.startedAt||'')+'|'+t.text.slice(0,80);
+  h=h.filter(function(x){return x.key!==key});
+  h.unshift({key:key,text:t.text.slice(0,500),startedAt:+t.startedAt||0,
+    wsPath:t.wsPath||'',snapId:t.snapId||'',workMode:t.workMode||'',
+    step:ck?ck.step:0,toolLog:ck?ck.toolLog.slice(-30):[],
+    archivedAt:Date.now()});
+  lsSet('apkstudio_task_history',JSON.stringify(h.slice(0,20)));}
+function diagnoseSummaryText(){
+  var t=pendingTask(),ck=t?validCheckpoint(t):null,lines=[];
+  lines.push('当前中断任务: '+(t?t.text:'(无)'));
+  var running=(typeof agentRun!=='undefined'&&agentRun&&t&&agentRun.text===t.text);
+  lines.push('状态: '+(running?'运行中（未中断）':(t?'已中断/待继续':'无任务')));
+  if(t&&t.endReason)lines.push('结束原因: '+t.endReason+'（'+taskTimeText(t.endedAt)+'）');
+  if(t&&t.lastEvent)lines.push('最后事件: '+taskTimeText(t.lastEvent.at)+
+    ' 第'+(t.lastEvent.step||0)+'步 阶段 '+(t.lastEvent.phase||'')+
+    ' '+(t.lastEvent.detail||''));
+  if(t){lines.push('开始时间: '+taskTimeText(t.startedAt));
+    lines.push('工作区: '+(t.wsPath||'')+' 快照: '+(t.snapId||'无')+
+      ' 模式: '+(t.workMode||''));}
+  if(ck){lines.push('断点: 第 '+ck.step+' 步, 阶段 '+(ck.phase||'')+
+      ', 工具记录 '+ck.toolLog.length+' 条, 更新 '+
+      taskTimeText(ck.updatedAt));
+    lines.push('工具过程:\n'+ck.toolLog.join('\n'));}
+  var h=taskHistory();
+  if(h.length)lines.push('历史中断 '+h.length+' 条:\n'+h.map(function(x){
+    return '- '+taskTimeText(x.startedAt||x.archivedAt)+
+      ' 第'+(x.step||0)+'步 '+String(x.text||'').slice(0,120)}).join('\n'));
+  return lines.join('\n');}
+function renderDiagnose(){
+  var el=$('diagnoseOut');if(!el)return;
+  var t=pendingTask(),ck=t?validCheckpoint(t):null,h=taskHistory();
+  var running=(typeof agentRun!=='undefined'&&agentRun&&t&&agentRun.text===t.text);
+  if(t)h=h.filter(function(x){return x.key!==
+    String(t.startedAt||'')+'|'+t.text.slice(0,80)});
+  var html='';
+  if(t){
+    var ev=t.lastEvent||null;
+    html+='<div class="label">'+(running?'▶ 当前任务运行中（未中断）'
+      :'⚠️ 当前中断任务（待继续）')+'</div><div class="small">'+
+      esc(t.text.slice(0,500))+'<br>开始 '+
+      esc(taskTimeText(t.startedAt))+
+      ' · 工作区 '+esc(t.wsPath||'未记录')+
+      (t.snapId?' · 快照 '+esc(t.snapId):'')+
+      (running?'<br>正在：第 '+(agentRun.step||0)+' 步 · 阶段 '+
+        esc(agentRun.phase||'')+' '+esc(agentRun.phaseDetail||'')+
+        '（任务还在跑，不是中断；回对话页看进度）':'')+
+      (!running&&t.endReason?'<br>结束原因：'+esc(t.endReason)+
+        '（'+esc(taskTimeText(t.endedAt))+'）':'')+
+      (!running&&!t.endReason&&ev?'<br>无正常结束记录，最后心跳 '+
+        esc(taskTimeText(ev.at))+' 第'+(ev.step||0)+'步 阶段 '+
+        esc(ev.phase||'')+' '+esc(ev.detail||'')+
+        '——进程/页面在此之后中断（系统退出记录若更早，不是本次原因）':'')+
+      (ck?'<br>断点：第 '+ck.step+' 步 · 工具记录 '+ck.toolLog.length+
+        ' 条'+(running?'':' · 点「继续任务」接上进度不从头')
+        :'<br>无断点存档（旧版任务），只能重发原题')+
+      '</div>';
+    if(ck&&ck.toolLog.length)
+      html+='<pre style="white-space:pre-wrap">'+esc(ck.toolLog.join('\n'))+'</pre>';
+  }else html+='<div class="small">当前无中断任务。</div>';
+  html+='<div class="label" style="margin-top:10px">🛟 系统退出原因 / 闪退记录</div>'+
+    '<div class="small" style="white-space:pre-wrap">'+
+    esc((B&&B.flightStatus)?String(B.flightStatus()):'无桥，无法读取')+'</div>';
+  if(h.length){
+    html+='<div class="label" style="margin-top:10px">历史中断（'+h.length+'）</div>'+
+      h.map(function(x){return '<div class="small">· '+
+        esc(taskTimeText(x.startedAt||x.archivedAt))+' 第'+
+        (x.step||0)+'步 '+esc(String(x.text||'').slice(0,160))+'</div>'}).join('');
+  }
+  el.innerHTML=html;
+  var cb=$('diagnoseContinueBtn');if(cb)cb.style.display=(t&&!running)?'':'none';
+  var db=$('diagnoseDiscardBtn');if(db)db.style.display=(t&&!running)?'':'none';}
+function diagnoseExportUi(){
+  if(!B||!B.diagnoseExport){toast('无桥，无法导出');return}
+  toast('正在导出任务检测记录…');
+  setTimeout(function(){try{
+    toast(String(B.diagnoseExport(diagnoseSummaryText())).slice(0,160));
+  }catch(e){toast('导出失败：'+e)}renderDiagnose()},50);}
+function diagnoseContinue(){switchPage('chat');
+  if(typeof resumePendingTask==='function')resumePendingTask();}
+function diagnoseDiscard(){var t=pendingTask();
+  if(t)archiveInterruptedTask(t);
+  if(typeof discardPendingTask==='function')discardPendingTask();
+  renderDiagnose();}
 function projectStoreHash(enc){
   var h1=0x811c9dc5,h2=0x01000193^0x9e3779b9;
   for(var i=0;i<enc.length;i++){var c=enc.charCodeAt(i);
@@ -1001,7 +1239,7 @@ function renderWorkMode(){
 }
 /* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked]
  * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。
- * run_command(v4.4.4): 默认 sandbox=true 走桥 runShellSandboxed 隔离副本+commit，
+ * run_command: 写命令默认 sandbox=true 走桥 runShellSandboxed 隔离副本+commit，只读命令默认直跑不整区拷贝，
  * sandbox=false 显式直跑 runShellTimeout；规格行本身不变（仍 shell/写/确认）。 */
 var TOOL_SPECS={};
 [["todo_write", "agent", 0, 60, 0, 0],
@@ -1062,7 +1300,7 @@ function toolSpec(name){return TOOL_SPECS[name]||null}
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-4'; // cap-4: run_command 默认真沙箱(sandbox/commit) // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-9'; // cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -1303,6 +1541,82 @@ function shellRedirectBlockReason(s){
   }
   return '';
 }
+/* v4.4.26 只读 shell 判定（严格白名单）：run_command 未显式传
+ * sandbox 时，只读命令默认直跑、不整区拷贝进沙箱（113MB 工作区
+ * grep 一次拷贝+哈希的代价与误拒都大）。判定保守：任一段不在
+ * 白名单/带写重定向/命令替换/后台/危险参数一律不算只读，照常
+ * 进沙箱。显式 sandbox=true 仍进沙箱，sandbox=false 仍直跑。 */
+var READONLY_SHELL_CMDS={grep:1,egrep:1,fgrep:1,find:1,cat:1,ls:1,
+  head:1,tail:1,wc:1,file:1,stat:1,du:1,df:1,md5sum:1,sha256sum:1,
+  sha1sum:1,strings:1,xxd:1,od:1,hexdump:1,readlink:1,realpath:1,
+  basename:1,dirname:1,pwd:1,echo:1,printf:1,true:1,false:1,
+  test:1,'[':1,sort:1,uniq:1,cut:1,tr:1,diff:1,cmp:1,comm:1,
+  paste:1,rev:1,tac:1,nl:1,fold:1,cd:1,ps:1,id:1,uname:1,
+  date:1,env:1,printenv:1,which:1,type:1,lsblk:1,mount:1};
+function isReadOnlyShellCmd(cmd){
+  var s=String(cmd==null?'':cmd);
+  if(!s.trim())return false;
+  if(s.indexOf('$(')>=0||s.indexOf('`')>=0)return false;
+  if(shellRedirectBlockReason(s))return false;
+  var masked=shellMaskQuoted(s);
+  if(/(^|[^&])&([^&0-9]|$)/.test(masked))return false; /* 后台 & */
+  if(/<\(|>\(/.test(masked))return false; /* 进程替换 */
+  var segs=shellSplitSegments(s);
+  var saw=false;
+  for(var i=0;i<segs.length;i++){
+    var seg=segs[i].trim();
+    if(!seg)continue;
+    var tokens=shellSplitTokens(seg).map(function(t){
+      return t.replace(/^['"]|['"]$/g,'')});
+    var j=0;
+    /* v4.4.27 白名单收紧：任何环境赋值（尤其 PATH=/tmp grep、纯赋值
+     * 段 PATH=/tmp）都不算只读——赋值能改命令解析/子进程环境；
+     * 命令含路径（/tmp/evil/grep、./ls、../bin/ls）不算只读——
+     * 同名假冒二进制不能靠 basename 混进直跑。 */
+    while(j<tokens.length&&/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[j]))j++;
+    if(j>0)return false; /* 环境赋值段/前缀赋值 */
+    if(j>=tokens.length)continue;
+    if(tokens[j].indexOf('/')>=0)return false; /* 路径命令 */
+    var base=tokens[j];
+    if(!READONLY_SHELL_CMDS[base])return false;
+    saw=true;
+    var rest=tokens.slice(j+1);
+    var joined=' '+rest.join(' ')+' ';
+    if(base==='find'&&/\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b/.test(joined))
+      return false;
+    if(base==='sort'&&rest.some(function(t){
+      return /^--output(=|$)/.test(t)||/^--compress-program(=|$)/.test(t)
+        ||/^--temporary-directory(=|$)/.test(t)
+        ||(/^-[A-Za-z]*[oT]/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* sort -oFILE/--output=FILE/-T临时目录 写文件 */
+    if(base==='uniq'){
+      var nonOpt=rest.filter(function(t){return t[0]!=='-'});
+      if(nonOpt.length>1)return false; /* uniq in out 写文件 */
+    }
+    if(base==='tail'&&rest.some(function(t){
+      return /^--follow(=|$)/.test(t)
+        ||(/^-[A-Za-z]*[fF]/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* tail -f/-F/--follow=name/组合短选项 长驻跟随 */
+    if(base==='env'&&rest.length)return false; /* env cmd 执行命令 */
+    if(base==='mount'&&rest.length)return false; /* mount 带参是挂载 */
+    if(base==='date'&&rest.some(function(t){
+      return /^--set(=|$)/.test(t)
+        ||(/^-[A-Za-z]*s/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* date -s/--set 改系统时间 */
+    if(base==='file'&&rest.some(function(t){
+      return /^--compile(=|$)/.test(t)
+        ||(/^-[A-Za-z]*C/.test(t)&&t.indexOf('--')!==0)}))
+      return false; /* file -C 写 magic 编译产物 */
+    if(base==='xxd'){
+      var xxNonOpt=rest.filter(function(t){return t[0]!=='-'});
+      if(xxNonOpt.length>1||rest.some(function(t){
+        return /^--revert(=|$)/.test(t)
+          ||(/^-[A-Za-z]*r/.test(t)&&t.indexOf('--')!==0)}))
+        return false; /* xxd -r 还原写出 */
+    }
+  }
+  return saw;
+}
 function injectShellBlockReason(cmd,ws,tapeIn,depth){
   depth=depth||0;
   if(depth>16)return 'shell 嵌套过深（命令替换/-c 套壳），注入模式不放行';
@@ -1414,6 +1728,7 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
   if(redirReason)return redirReason;
   var segments=shellSplitSegments(s);
   var tapeState=[null,tapeIn||null];
+  var wsContext=false; /* v4.4.30 cd/for 工作区粘性状态,与 Java 同口径 */
   for(var i=0;i<segments.length;i++){
     var seg=segments[i].trim();
     if(!seg)continue;
@@ -1424,6 +1739,18 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
      * env -u/-i 决定本段 tar 的生效 TAPE（与 Java 同口径）。 */
     var j=0,tapeEff=tapeState[1],shellPrefixNoTarget=false;
     var segUnq=function(t){return String(t||'').replace(/^['"]|['"]$/g,'')};
+    /* v4.4.30 shell 控制结构只读组合:控制词后真命令仍逐段判定;
+     * cd/pushd/for/select/case 本身不写文件放行,触及工作区置粘性。 */
+    while(j<tokens.length&&['do','then','else','if','elif','while',
+      'until','!','{'].indexOf(segUnq(tokens[j]))>=0)j++;
+    if(j<tokens.length){
+      var kw0=segUnq(tokens[j]);
+      if(['fi','done','esac','}'].indexOf(kw0)>=0)continue;
+      if(['cd','pushd','for','select','case'].indexOf(kw0)>=0){
+        if(workspace&&seg.indexOf(workspace)>=0)wsContext=true;
+        continue;
+      }
+    }
     var prefixArgs={sudo:'ughpCTDR',timeout:'ks',nice:'n',
       xargs:'adEILnPse',stdbuf:'oei',env:'uC',exec:'a',
       /* v4.2.11 L1 名单外执行前缀带参短选项（flock/runuser -c 另递归） */
@@ -1583,6 +1910,13 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
       /* cp/rsync 目标以 -t 为准（无 -t 看 lastTok）：cp -t /tmp ws/x 是
        * 读工作区写临时目录，旧判定看 lastTok=源文件误拦 */
       var destTok=tdir||lastTok;
+      if(wsContext&&['mv','install','ln'].indexOf(base)>=0){
+        var srcToks=tokens.slice(j+1).filter(function(x){
+          return x[0]!=='-'&&x!==destTok});
+        if(srcToks.some(function(x){var u=segUnq(x);
+          return u.indexOf('$')>=0||u[0]!=='/'}))
+          return base+' 在 cd/for 工作区上下文中用相对/变量源,注入模式不放行';
+      }
       if((base==='cp'||base==='rsync')&&tmpOnly(destTok))continue;
       if(touchesWs||apkLike)return base+' 触及工作区/APK 文件（'+seg.slice(0,80)+'）';
       if(!tmpOnly(destTok))return base+' 写非临时路径（注入模式只允许写 /tmp 或 /data/local/tmp）';
@@ -2169,8 +2503,8 @@ if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
   setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
 else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
-var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心'};
-var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools'};
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
 function switchPage(p){
   var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
@@ -2181,6 +2515,7 @@ function switchPage(p){
   window.scrollTo(0,0);
   if(p==='perf')refreshPerf();
   if(p==='task'&&typeof renderTaskCenter==='function')renderTaskCenter();
+  if(p==='diagnose'&&typeof renderDiagnose==='function')renderDiagnose();
   if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
 }
 function navTool(page,cardId){
@@ -2386,7 +2721,7 @@ lsDel('apkstudio_chat_draft');var ci=$('chatInput');if(ci)ci.value='';
   toast(wasBusy?'对话已清空；当前任务停止确认中，确认前不会开始新任务':'对话已清空')}
 window.__aiCallback=function(id,ok,status,body,headers){var cb=aiCallbacks[id];delete aiCallbacks[id];if(cb)cb(ok,status,body,headers)}; // headers 转发（MCP session id 在此）
 function chatBusy(){return !!activeReq||(typeof agentRun!=='undefined'&&!!agentRun)}
-function setChatBusy(busy){try{if(B&&B.keepAlive)B.keepAlive(!!busy)}catch(e){}
+function setChatBusy(busy){try{if(B&&B.keepAlive)B.keepAlive(!!busy||(typeof chatQueue!=='undefined'&&chatQueue.length>0))}catch(e){} /* 队列还有下一条时不关保活,防后台重启FGS被拒 */
   $('stopBtn').style.display=busy?'':'none';
   $('stopBtn').textContent=(typeof agentRun!=='undefined'&&agentRun)?'⏹ 停止 Agent':'⏹ 停止';
   $('insertRow').style.display=busy?'flex':'none';
@@ -4234,6 +4569,7 @@ var TaskEngine = (function () {
 if (typeof module !== 'undefined' && module.exports) module.exports = TaskEngine;
 function sendChat(prefill,fromPump,resumeToken){
   var text=prefill||$('chatInput').value.trim();if(!text)return false;
+  try{if(B&&B.flightLogJs)B.flightLogJs('SEND','用户发送 len='+text.length+' agent='+($('agentMode').checked?'开':'关')+' 目标='+(knownPkg()||'未选')+' 内容头='+text.slice(0,160))}catch(e){}
   var busyReason=chatBusy()?'当前任务':stopGateBlocked?'未确认停止':unpackInFlight>0?'解包中':
     manualBusy>0?'手工修改进行中':termBusyNow()?'终端命令运行中':'';
   if(busyReason){
@@ -5046,7 +5382,7 @@ var AGENT_TOOLS=[
  {type:'function',function:{name:'unified_search',description:'统一搜索：一个入口跨全部 dex 类/方法/字段/字符串 + resources.arsc 条目级（resId/package:type/key/cfg/value）+ 无引用孤儿池字符串 + 工作区文本/assets，结构化结果带跳转目标（owner/name/signature/dexName 或 path/line），total 为真实总数分 kind 计数',parameters:{type:'object',properties:{keyword:{type:'string'}},required:['keyword']}}},
  {type:'function',function:{name:'write_file',description:'写工作区文件（整文件覆盖；优先使用 replace_text 做局部修改）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
  {type:'function',function:{name:'replace_text',description:'对工作区文本文件执行原子精确补丁。只有 expected_old 出现次数与 expected_count 完全一致才写入；匹配不符时拒绝修改。适合局部代码修改，避免整文件覆盖。',parameters:{type:'object',properties:{path:{type:'string'},expected_old:{type:'string'},replacement:{type:'string'},expected_count:{type:'integer',minimum:1,maximum:10000}},required:['path','expected_old','replacement']}}},
- {type:'function',function:{name:'run_command',description:'跑 shell 命令（默认真沙箱：工作区隔离副本里执行，成功后 diff 提交回原区并哈希复核，失败/超时丢弃不污染原区；相对路径改动才提交，out/ 排除区不提交，绝对路径写出隔离区不在保护内。root 同样走沙箱副本。设备级/root 绝对路径命令（logcat/pm/操作 /data 等）或超大工作区请显式 sandbox=false 直跑）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'},sandbox:{type:'boolean',description:'默认 true 沙箱执行；false 显式直跑（无隔离，改动直接落原区/系统）'},commit:{type:'boolean',description:'沙箱模式默认 true 提交 diff；false 只报告 diff 不落原区（试跑）'}},required:['cmd']}}},
+ {type:'function',function:{name:'run_command',description:'跑 shell 命令（只读命令 grep/find/cat/ls 等默认直跑不整区拷贝；写命令默认真沙箱：工作区隔离副本里执行，成功后 diff 提交回原区并哈希复核，失败/超时丢弃不污染原区，沙箱失败不中断任务。相对路径改动才提交，out/ 排除区不提交，绝对路径写出隔离区不在保护内。root 写命令同样走沙箱副本。设备级/root 绝对路径命令（logcat/pm/操作 /data 等）请显式 sandbox=false 直跑；显式 sandbox=true 强制沙箱）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'},sandbox:{type:'boolean',description:'不传=只读直跑/写命令沙箱；true 强制沙箱；false 显式直跑（无隔离，改动直接落原区/系统）'},commit:{type:'boolean',description:'沙箱模式默认 true 提交 diff；false 只报告 diff 不落原区（试跑）'}},required:['cmd']}}},
  {type:'function',function:{name:'grab_logcat',description:'抓当前应用日志',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'analyze',description:'当前 APK 分析报告',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'pack_apk',description:'把当前工作区重打包并测试签名，输出到工作区 out/ 目录，回报产物路径和大小。修改完 APK 后必须调用此工具真正打包，不要只给脚本。可选改版本号（须与原版同长度）',parameters:{type:'object',properties:{output_name:{type:'string',description:'输出文件名，如 mod.apk，留空自动命名'},new_version_name:{type:'string',description:'可选新 versionName，须与原版同长度'},new_version_code:{type:'integer',description:'可选新 versionCode'}}}}},
@@ -5236,6 +5572,8 @@ $('palette').innerHTML=PALETTE.map(function(c,i){
   return '<span class="swatch" style="background:'+c[0]+'" onclick="applyAccent('+i+')"></span>'}).join('');
 applyAccent(parseInt(lsGet('apkstudio_accent')||'0',10)||0);
 if(B){try{$('storageInfo2').textContent='工作区位置：'+B.storageInfo()}catch(e){}}
+if(B&&B.flightStatus){try{var _fs=B.flightStatus();var _fe=$('flightStatus');if(_fe)_fe.textContent=_fs;
+if(_fs.indexOf('异常退出')>=0)setTimeout(function(){toast('⚠️ 上次异常退出，闪退记录已保存：我的→闪退记录→导出并分享')},1200)}catch(e){}}
 // MCP 配置
 function sanitizeMcpTool(t){
   if(!isObj(t)||typeof t.name!=='string'||!t.name.trim())return null;
@@ -5529,9 +5867,14 @@ function noteUnconfirmedStop(entry){
   stopGateGen++; // 新闸门代次：旧 poll/force 迟到回调一律作废
   stopGateBlocked=true;
   setKillForceVisible(true);
-  if(entry&&entry.owner&&typeof entry.owner==='object'){
-    entry.owner.unconfirmedStop=true;entry.owner.stopped=true;}
-  toast('未确认停止：进程树可能仍在运行，确认终止前不会开始下一任务');
+  // v4.4.26：只标未确认、不标 stopped。旧版顺手把 Agent 标停止，
+  // 一次后台确认误判就整任务自动中断；现任务暂停等闸门确认后
+  // 自动续跑（工具 ERROR 已回模型可重试），用户点停止仍可真停。
+  if(entry&&entry.owner&&typeof entry.owner==='object')
+    entry.owner.unconfirmedStop=true;
+  try{if(B&&B.flightLogJs)B.flightLogJs('GATE','未确认停止闸门触发 method='+
+    ((entry&&entry.method)||'?'))}catch(e){}
+  toast('未确认停止：进程树可能仍在运行，任务暂停等确认，确认后自动继续');
   pollKillConfirm();
 }
 function pollKillConfirm(){
@@ -5548,13 +5891,14 @@ function pollKillConfirm(){
     if(stopGateBlocked&&!stopGateTimer)
       stopGateTimer=setTimeout(function(){stopGateTimer=null;pollKillConfirm()},1500);};
   try{
-    bridgeCall('killConfirmStatus',[],null,{timeoutSec:5,graceSec:1}).then(function(r){
+    bridgeCall('killConfirmStatus',[],null,{timeoutSec:20,graceSec:2}).then(function(r){
       if(gen!==stopGateGen){stale();return}
       if(String(r).indexOf('CONFIRMED')===0){
         stopGateBlocked=false;
         if(stopGateTimer){clearTimeout(stopGateTimer);stopGateTimer=null}
         stopGatePolling=false;stopGatePollGen=-1;
         setKillForceVisible(false);
+        try{if(B&&B.flightLogJs)B.flightLogJs('GATE','闸门放行 '+String(r).slice(0,80))}catch(e){}
         if(String(r).indexOf('CONFIRMED_TIMEOUT')===0)
           toast('未确认停止已超时放行：未确认进程树全灭，可能仍有子进程');
         else if(String(r).indexOf('CONFIRMED_FORCED')===0)
@@ -5840,13 +6184,17 @@ function resumePendingTask(){
   var injects=Array.isArray(t.injects)
     ?t.injects.filter(function(x){return typeof x==='string'&&x}):[];
   var resumeToken='resume'+(++seq)+'_'+Date.now();
+  var ckpt=(typeof validCheckpoint==='function')?validCheckpoint(t):null;
   pendingResume=t.agent?{id:resumeToken,text:t.text,injects:injects,
-    workMode:t.workMode||workMode(),wsPath:wsPath}:null;
+    workMode:t.workMode||workMode(),wsPath:wsPath,
+    checkpoint:ckpt,snapId:t.snapId||''}:null;
   $('agentMode').checked=!!t.agent;
   $('agentChip').classList.toggle('on',!!t.agent);
   lsSet('apkstudio_agent_mode',t.agent?'1':'0');
-  toast('重新发送上次中断任务'+(injects.length?'（带回 '+injects.length+' 条中途插入要求）':'')+
-    '（原任务可能已部分执行，先看快照/文件再确认结果）');
+  toast(ckpt?('断点恢复：接上第 '+ckpt.step+' 步继续，不从头'+
+      (injects.length?'（带回 '+injects.length+' 条中途插入要求）':''))
+    :('重新发送上次中断任务'+(injects.length?'（带回 '+injects.length+' 条中途插入要求）':'')+
+    '（无断点存档，原任务可能已部分执行，先看快照/文件再确认结果）'));
   var ok=false;
   try{ok=sendChat(t.text,false,resumeToken)}catch(e){ok=false}
   if(!ok){pendingResume=null;toast('重发未被受理，待恢复任务记录已保留');return}
@@ -5951,13 +6299,17 @@ function discardPendingTask(){pendingResume=null;persistPendingTask(null);
   // 在途任务恢复：只提示重发/丢弃，绝不自动重跑（可能已部分执行）
   var pt=pendingTask();
   if(pt){
+    if(typeof archiveInterruptedTask==='function')archiveInterruptedTask(pt);
+    var ptCkpt=(typeof validCheckpoint==='function')?validCheckpoint(pt):null;
     chatSink.html='<div class="chat-ai">⚠️ 上次任务可能被中断（'+
       esc(new Date(+pt.startedAt||Date.now()).toLocaleString())+'）：'+esc(pt.text.slice(0,200))+
       (pt.text.length>200?'…（共 '+pt.text.length+' 字）':'')+
       (pt.snapId?'\n快照 '+esc(pt.snapId)+'（工作区 '+esc(pt.wsPath||'')+'），可先看变更/回滚':'')+
       (pt.workMode?'\n原工作模式：'+(pt.workMode==='inject'?'插件注入（不改包）':'改包')+'（重发按原模式，不换模式）':'')+
-      (Array.isArray(pt.injects)&&pt.injects.length?'\n含 '+pt.injects.length+' 条中途插入要求，重发时带回':'')+
-      '\n<button class="ghost" onclick="resumePendingTask()">重新发送</button> '+
+      (Array.isArray(pt.injects)&&pt.injects.length?'\n含 '+pt.injects.length+' 条中途插入要求，恢复时带回':'')+
+      (ptCkpt?'\n已保存断点：第 '+ptCkpt.step+' 步 · 工具记录 '+ptCkpt.toolLog.length+
+        ' 条，点「继续任务」接上进度不从头（结果未知的工具会先核查）':'')+
+      '\n<button class="ghost" onclick="resumePendingTask()">'+(ptCkpt?'继续任务':'重新发送')+'</button> '+
       '<button class="ghost" onclick="discardPendingTask()">丢弃</button></div>';
   }
 })();
@@ -8153,18 +8505,44 @@ function runToolAsyncInner(name,args,run){
           });});
       }
       else if(name==='run_command'){
-        /* v4.4.4 真沙箱默认开：sandbox 未传/true 走隔离副本+commit
+        /* v4.4.26：只读命令（grep/find/cat/ls 等严格白名单）未显式
+         * sandbox=true 时默认直跑，不整区拷贝（大工作区拷贝+哈希
+         * 又慢又易误拒）；写命令默认真沙箱隔离副本+commit
          * （commit=false 只报 diff）；sandbox=false 显式直跑。无工作区
-         * 无从复制，明示直跑不假装沙箱（结果尾注）。注入模式 Java 侧
-         * 强制 commit=false。 */
+         * 明示直跑。注入模式 Java 侧强制 commit=false 且写命令拦截。
+         * 沙箱失败不中断任务：只读命令自动降级直跑重试一次（无未
+         * 确认停止标记时），写命令明示未落原区回模型继续后续步骤。 */
+        var readOnlyCmd=(typeof isReadOnlyShellCmd==='function')
+          &&isReadOnlyShellCmd(args.cmd);
         if(args.sandbox===false){
           call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run)
             .then(function(r){return String(r)+'\n[sandbox] sandbox=false 显式直跑，无隔离保护'});
+        }else if(args.sandbox!==true&&readOnlyCmd){
+          call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run)
+            .then(function(r){return String(r)+'\n[sandbox] 只读命令默认直跑，未整区拷贝进沙箱'});
         }else if(!wsPath){
           call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run)
-            .then(function(r){return String(r)+'\n[sandbox] 无工作区无法沙箱，已直跑（无隔离保护）；打开工作区后默认走沙箱'});
+            .then(function(r){return String(r)+'\n[sandbox] 无工作区无法沙箱，已直跑（无隔离保护）；打开工作区后写命令默认走沙箱'});
         }else{
-          call=bridgeCall('runShellSandboxed',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec(),args.commit!==false],run);
+          call=bridgeCall('runShellSandboxed',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec(),args.commit!==false],run)
+            .then(function(r){
+              var text=String(r);
+              var sandboxFailed=text.indexOf('ERROR: 沙箱')===0;
+              if(!sandboxFailed)return r;
+              try{if(B&&B.flightLogJs)B.flightLogJs('SANDBOX',
+                '沙箱失败不中断 readOnly='+readOnlyCmd+' '+text.slice(0,160))}catch(e){}
+              if(readOnlyCmd&&text.indexOf('[[UNCONFIRMED_STOP]]')<0){
+                return bridgeCall('runShellTimeout',
+                  [args.cmd,args.root===true,
+                   args.timeout_sec||toolTimeoutSec()],run)
+                  .then(function(r2){return String(r2)
+                    +'\n[sandbox] 沙箱失败已自动降级直跑（只读命令，'
+                    +'未整区拷贝）；原沙箱错误: '+text.slice(0,300)});
+              }
+              return text+'\n[sandbox] 沙箱失败未落原区，任务未中断：'
+                +'可拆小命令重试、改用文件工具，或显式 sandbox=false '
+                +'直跑（写命令直跑无隔离，须确认）后继续后续步骤';
+            });
         }
       }
       else if(name==='grab_logcat'){
@@ -8915,7 +9293,16 @@ function sendAgent(text,s,resumeToken){
     (!pendingResume.wsPath||pendingResume.wsPath===wsPath))?pendingResume:null;
   var taskWorkMode=resumeState&&resumeState.workMode?resumeState.workMode:workMode();
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt();
-  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx}]
+  var resumeCkpt=(resumeState&&typeof validCheckpoint==='function')
+    ?validCheckpoint({checkpoint:resumeState.checkpoint,snapId:resumeState.snapId}):null;
+  var sysMsg={role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx};
+  var msgs=resumeCkpt
+    ?[sysMsg].concat(resumeCkpt.msgs).concat([{role:'user',content:
+      '【断点恢复】上次任务在第 '+resumeCkpt.step+' 步附近中断（进程被杀/闪退/重装等），'+
+      '以上是中断前的完整工具过程。不要从头开始、不要重做已完成且已验证的步骤；'+
+      '从中断处继续。标为「结果未知」的工具可能已部分执行，先核查工作区/目标现状再决定是否重做，'+
+      '写操作尤其不要盲目重复。'+(resumeCkpt.snapId?'中断前快照 '+resumeCkpt.snapId+' 仍可回滚。':'')}])
+    :[sysMsg]
     .concat(chatHistory.slice(-10).map(function(m){
       return {role:m.role,content:summarizeToolText(m.content,1500)}}))
     .concat([{role:'user',content:text}]);
@@ -8925,19 +9312,39 @@ function sendAgent(text,s,resumeToken){
     finished:false,toolLog:[],finish:null,snapId:'',snapWs:'',snapOwner:'r'+(++seq)+'_'+Date.now(),
     unconfirmedStop:false,pendingBridge:{},statusEl:null,stopTimer:null,
     text:text,pendingInject:[],resume:null,workMode:taskWorkMode,modeCfg:modeCfg,
+    startedAt:Date.now(),phaseDetail:'快照中',modelStartedAt:0,gateWaitSince:0,emptyRetries:0,
     multi:(typeof multiAgentOn==='function'&&multiAgentOn())?
       {planner:{status:'pending'},reviewer:{status:'pending'},startedAt:Date.now()}:null};
   if(resumeState){
     run.pendingInject=(resumeState.injects||[]).slice(); /* 中断恢复带回插入要求 */
+    if(resumeCkpt){run.step=resumeCkpt.step;run.toolLog=resumeCkpt.toolLog.slice();
+      run._resumedFromStep=resumeCkpt.step;}
     pendingResume=null; /* 一次性令牌用完即清，同文本新任务不串话 */
   }
   agentRun=run;
   persistPendingTask({kind:'agent',text:text,wsPath:wsPath,pkg:knownPkg(),
     startedAt:Date.now(),agent:true,snapId:'',
     injects:run.pendingInject.slice(),workMode:taskWorkMode});
+  if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'start');
+  if(typeof recordTaskEvent==='function')recordTaskEvent(run,'start',
+    resumeCkpt?'断点恢复接上第 '+resumeCkpt.step+' 步':'任务开始');
+  /* 心跳：每 5 秒落 lastEvent+状态已用时。进程/页面被杀后检测页
+   * 能看到最后心跳停在哪一步哪个阶段，不再拿旧退出记录猜原因；
+   * 模型单次调用总时长封顶 10 分钟（流式一直吐思考也会重置
+   * 无数据超时，此前可无限挂着像中断），超时取消走重试/保留断点。 */
+  run.heartbeatTimer=setInterval(function(){
+    if(agentRun!==run||run.finished)return;
+    if(typeof recordTaskEvent==='function')
+      recordTaskEvent(run,run.phase,run.phaseDetail);
+    if(run.httpPending&&run.modelStartedAt&&
+       Date.now()-run.modelStartedAt>600000&&run.httpCancelFn){
+      run._modelWatchdog=true;
+      statusEl.textContent='⏱ 模型单次调用超 10 分钟，取消并重试/保留断点…';
+      try{run.httpCancelFn()}catch(e){}}
+  },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
-  statusEl.textContent='🤖 Agent 执行中…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+'，快照中，可点停止）';
+  statusEl.textContent='🤖 Agent '+(resumeCkpt?'断点恢复（接上第 '+resumeCkpt.step+' 步，不从头）':'执行中')+'…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+'，快照中，可点停止）';
   $('chatLog').appendChild(statusEl);
   run.statusEl=statusEl;
   function finishAgent(finalText){
@@ -8948,7 +9355,8 @@ function sendAgent(text,s,resumeToken){
     if(run.multi&&!run._reviewDone&&!run.stopped&&!run.aborted&&
        !run.unconfirmedStop&&agentRun===run&&
        finalText&&String(finalText).charAt(0)!=='('){
-      run._reviewDone=true;run.phase='reviewer';
+      run._reviewDone=true;run.phase='reviewer';run.modelStartedAt=Date.now();
+      if(typeof recordTaskEvent==='function')recordTaskEvent(run,'reviewer','Reviewer 独立审查中');
       /* 主答先落盘为 agent partial：审查中被杀也能恢复主答，
        * Reviewer 半截不得覆盖它冒充/顶掉主回答 */
       setPartial(run,{kind:'agent',text:text,answer:String(finalText),at:Date.now()});
@@ -8975,6 +9383,7 @@ function sendAgent(text,s,resumeToken){
       return;
     }
     run.finished=true;run.phase='done';
+    if(run.heartbeatTimer)clearInterval(run.heartbeatTimer);
     clearPartialForRun(run); /* 含 Planner/Reviewer 角色半截 owner */
     if(run.stopTimer)clearInterval(run.stopTimer);
     if(agentRun!==run)return; // 旧 run 迟到收尾：不碰全局、不 pump、不清新 run 的 active
@@ -8987,8 +9396,29 @@ function sendAgent(text,s,resumeToken){
       :(run.reviewVerdict==='failed'?'⚠️ Agent 已答完，Reviewer 未完成审查（不宣称已审查）'
       :(run.truncated?'⚠️ Agent 回复被截断':'✅ Agent 完成'))))));
     var discard=run.discard,toolLog=run.toolLog.slice(),mySnap=run.snapId;
+    /* v4.4.29：失败/停止/截断/空回复保留断点+结束原因，可点
+     * 继续任务接上；只有正常答完才清 pending（旧版一律清，
+     * 任务链一断进度全丢、检测页无原因）。 */
+    var disp=(typeof agentEndDisposition==='function')
+      ?agentEndDisposition(finalText,run):{keep:false,reason:'正常完成'};
     var pt=pendingTask();
-    if(pt&&pt.kind==='agent'&&pt.text===text)persistPendingTask(null);
+    if(pt&&pt.kind==='agent'&&pt.text===text){
+      if(disp.keep){
+        pt.endReason=disp.reason;pt.endedAt=Date.now();
+        pt.lastEvent={at:Date.now(),phase:'ended',step:run.step||0,
+          detail:disp.reason};
+        persistPendingTask(pt);
+        if(typeof persistCheckpoint==='function')
+          persistCheckpoint(run,msgs,'ended');
+        pt=pendingTask();
+        if(pt){pt.endReason=disp.reason;pt.endedAt=Date.now();
+          persistPendingTask(pt);}
+      }else persistPendingTask(null);
+    }
+    if(typeof recordTaskEvent==='function'&&!disp.keep)
+      recordTaskEvent(run,'done','正常完成');
+    try{if(B&&B.flightLogJs)B.flightLogJs('TASK','结束 step='+
+      (run.step||0)+' 保留断点='+disp.keep+' 原因='+disp.reason)}catch(e){}
     if(!discard&&run.pendingInject&&run.pendingInject.length){
       // 未被带入的插入要求（停止/审查阶段插入等）一律转队首，不丢失
       // 插入要求还没带入就停止：转到队首，不丢失
@@ -9023,6 +9453,14 @@ function sendAgent(text,s,resumeToken){
           toast('快照在工作区 '+snapWsAtFinish+'，先切回该工作区再回滚（防回滚错区）');return}
         switchPage('files');snapChanges(mySnap,snapWsAtFinish)};
       $('chatLog').appendChild(card);
+    }
+    if(disp.keep&&!discard){
+      var contCard=document.createElement('div');contCard.className='chat-ai';
+      contCard.innerHTML='⚠️ 任务未完成（'+esc(disp.reason)+'），断点已保留到第 '+
+        (run.step||0)+' 步。 <button class="ghost">▶ 继续任务（接上进度）</button>';
+      contCard.querySelector('button').onclick=function(){
+        if(typeof resumePendingTask==='function')resumePendingTask()};
+      $('chatLog').appendChild(contCard);
     }
     try{pumpQueue()}catch(e){toast('下一条排队消息启动失败：'+((e&&e.message)||e))}
   }
@@ -9069,6 +9507,7 @@ function sendAgent(text,s,resumeToken){
     var pt2=pendingTask();
     if(pt2&&pt2.kind==='agent'&&pt2.text===text){pt2.snapId=snapId;pt2.wsPath=snapWs;
       persistPendingTask(pt2)}
+    if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'snapshot');
     msgs[0].content+='\n【快照】本任务快照 '+snapId+' 已创建，改坏可回滚。'
       +(snapScope?'\n'+snapScope:'')
       +'\n工作区外/排除区路径的写操作结果会标注不在回滚范围，须向用户明示。';
@@ -9089,10 +9528,23 @@ function sendAgent(text,s,resumeToken){
    * 主 Agent 按原任务继续（不宣称有计划）；解析出步骤则写入共享
    * task 状态（task_plan_v35 + todo），主 Agent 按计划执行并更新。 */
   function startLoop(){
+    /* 断点恢复已有工具进度：跳过 Planner 重规划。旧版每次继续
+     * 都先重跑 Planner，规划阶段再被中断就循环卡在规划、主任务
+     * 一步不动（15:35 Planner 中断实证）；原计划已在断点消息里。 */
+    if(resumeCkpt&&(resumeCkpt.step>0||resumeCkpt.toolLog.length)){
+      if(typeof recordTaskEvent==='function')recordTaskEvent(run,'resume',
+        '断点恢复跳过 Planner 重规划，接上第 '+resumeCkpt.step+' 步');
+      var skipEl=document.createElement('div');skipEl.className='queue-item';
+      skipEl.textContent='▶ 断点恢复：已有第 '+resumeCkpt.step+
+        ' 步进度，跳过 Planner 重规划，直接接上主任务';
+      $('chatLog').appendChild(skipEl);
+      loop();return}
     if(!run.multi){loop();return}
     if(agentRun!==run||run.finished)return;
     if(run.stopped){finishAgent('(被用户停止)');return}
-    run.phase='planner';
+    run.phase='planner';run.modelStartedAt=Date.now();
+    if(typeof recordTaskEvent==='function')recordTaskEvent(run,'planner','Planner 独立规划中');
+    if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'planner');
     statusEl.textContent='🧑‍🤝‍🧑 Planner 独立规划中…（可点停止）';
     runPlanner(run,text,ctx,memoryText).then(function(plan){
       if(agentRun!==run||run.finished)return;
@@ -9149,8 +9601,31 @@ function sendAgent(text,s,resumeToken){
   }
   function loopInner(){
     if(agentRun!==run||run.finished)return;
-    if(run.unconfirmedStop){finishAgent('(未确认停止：进程树终止未确认，确认前不开始下一任务)');return}
     if(run.stopped){finishAgent('(被用户停止)');return}
+    if(run.unconfirmedStop){
+      // v4.4.26：等闸门确认后自动续跑，不再整任务中断。闸门由
+      // pollKillConfirm 轮询 Java 复查自清（或超时/手工放行）；
+      // 等待期间保持 busy+前台保活，用户点停止走 stopped 收尾。
+      if(stopGateBlocked){
+        if(!run.gateWaitSince)run.gateWaitSince=Date.now();
+        if(Date.now()-run.gateWaitSince>180000){
+          /* 闸门久等封顶：保留断点结束本轮，不无限挂着像中断；
+           * 手工放行闸门后点继续任务接上。 */
+          finishAgent('(未确认停止闸门等待超 3 分钟，断点已保留；手工放行闸门后点继续任务)');
+          return;}
+        statusEl.textContent='⏸ 未确认停止：等进程树确认终止后自动继续（已等 '+
+          Math.round((Date.now()-run.gateWaitSince)/1000)+
+          ' 秒，超 3 分钟保留断点结束；可点停止，或手工放行闸门）…';
+        if(!run._gateWaitLogged){run._gateWaitLogged=true;
+          try{if(B&&B.flightLogJs)B.flightLogJs('GATE','Agent 等待闸门确认 step='+run.step)}catch(e){}}
+        setTimeout(function(){
+          if(agentRun===run&&!run.finished)loop()},2000);
+        return;
+      }
+      run.unconfirmedStop=false;run._gateWaitLogged=false;run.gateWaitSince=0;
+      statusEl.textContent='▶ 进程树已确认，Agent 自动继续…';
+      try{if(B&&B.flightLogJs)B.flightLogJs('GATE','Agent 闸门放行自动续跑 step='+run.step)}catch(e){}
+    }
     if(run.pendingInject&&run.pendingInject.length){
       var injects=run.pendingInject.splice(0);
       injects.forEach(function(x){
@@ -9174,7 +9649,10 @@ function sendAgent(text,s,resumeToken){
       pauseEl.querySelector('button').onclick=function(){run.resume()};
       return;
     }
-    run.phase='model';run.httpPending=true;
+    run.phase='model';run.httpPending=true;run.modelStartedAt=Date.now();
+    run.phaseDetail='等待模型（第 '+run.step+' 步）';
+    if(typeof recordTaskEvent==='function')recordTaskEvent(run,'model',run.phaseDetail);
+    if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'model');
     statusEl.textContent='🤖 Agent 第 '+run.step+' 步：等待模型…';
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
     var streamEl=null;
@@ -9207,6 +9685,19 @@ function sendAgent(text,s,resumeToken){
       run.httpPending=false;run.httpCancelFn=null;
       if(agentRun!==run||run.finished)return;
       run.phase='tool';
+      if(r.cancelled&&run._modelWatchdog&&!run.stopped){
+        run._modelWatchdog=false;
+        var wdLimit=run.modeCfg?run.modeCfg.repairRounds:3;
+        if((run.retries||0)<wdLimit){
+          run.retries=(run.retries||0)+1;run.step--;
+          statusEl.textContent='⏱ 模型调用超时已取消，第 '+run.retries+'/'+
+            wdLimit+' 次重试…';
+          if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
+            '模型单次调用超 10 分钟取消重试 '+run.retries+'/'+wdLimit);
+          run.retryTimer=setTimeout(function(){run.retryTimer=null;
+            if(agentRun===run&&!run.finished)loop()},2000);return;}
+        finishAgent('(模型单次调用多次超时，断点已保留，可点继续任务重试)');
+        return;}
       if(run.stopped||r.cancelled){
         var partialText=(r.acc&&r.acc.content)?r.acc.content:'';
         if(partialText&&!run.discard){
@@ -9222,7 +9713,8 @@ function sendAgent(text,s,resumeToken){
           ?'('+stopNote+'；以下为停止前已收到的半截回答，未答完)\n'+partialText
           :'('+stopNote+')');return}
       var retryLimit=run.modeCfg?run.modeCfg.repairRounds:3;
-      if(!r.ok&&(r.status===429||r.status>=500||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<retryLimit){
+      var emptyResp=!r.ok&&r.status===200&&/空响应|只有思考|无正文|不是合法 JSON/.test(String(r.body||''));
+      if(!r.ok&&(r.status===408||r.status===429||r.status>=500||emptyResp||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<retryLimit){
         run.retries=(run.retries||0)+1;run.step--;
         statusEl.textContent='🤖 HTTP '+r.status+'，第 '+run.retries+'/'+retryLimit+
           ' 次自动修复重试…（可点停止，等待期停止立即收尾）';
@@ -9244,6 +9736,14 @@ function sendAgent(text,s,resumeToken){
         $('chatLog').appendChild(rawEl);
         finishAgent('(响应不是 JSON，任务未完成)');return}
       var choice=aiChoiceOf(d);
+      if(choice.error&&/空|无 choices/.test(choice.error)&&
+         (run.emptyRetries||0)<(run.modeCfg?run.modeCfg.repairRounds:3)){
+        run.emptyRetries=(run.emptyRetries||0)+1;run.step--;
+        statusEl.textContent='🤖 模型空响应，第 '+run.emptyRetries+' 次自动重试…';
+        if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
+          '模型空响应重试 '+run.emptyRetries);
+        run.retryTimer=setTimeout(function(){run.retryTimer=null;
+          if(agentRun===run&&!run.finished)loop()},600);return;}
       if(choice.error){
         var errEl2=document.createElement('div');errEl2.className='chat-ai';
         errEl2.textContent='Agent 请求失败（HTTP 200 错误/空响应，不报成功）：'+choice.error.slice(0,500);
@@ -9265,6 +9765,17 @@ function sendAgent(text,s,resumeToken){
       if(!calls.length&&run.pendingInject&&run.pendingInject.length){
         msgs.push({role:'assistant',content:contentText});
         loop();return}
+      if(!calls.length&&!contentText.trim()){
+        /* 空回复无工具：旧版直接当完成结束、任务像被中断。
+         * 自动重试并明确要求继续，耗尽保留断点。 */
+        if((run.emptyRetries||0)<(run.modeCfg?run.modeCfg.repairRounds:3)){
+          run.emptyRetries=(run.emptyRetries||0)+1;
+          msgs.push({role:'user',content:'【系统】你上一条回复为空且未调用工具，任务未完成。请从当前进度继续：需要信息就调用工具，已完成就给出完整结论，不要空回复。'});
+          statusEl.textContent='🤖 模型空回复，第 '+run.emptyRetries+' 次自动重试…';
+          if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
+            '模型空回复无工具重试 '+run.emptyRetries);
+          loop();return;}
+        finishAgent('(模型连续空回复，断点已保留，可点继续任务)');return;}
       if(!calls.length){
         if(choice.finishReason==='length'){
           chatSink.html='<div class="queue-item">⚠️ 回复因长度上限被截断，任务可能未完成，可发送“继续”</div>';
@@ -9308,6 +9819,7 @@ function sendAgent(text,s,resumeToken){
       });
       msgs.push({role:'assistant',content:contentText,
         tool_calls:norm.map(function(n){return n.call})});
+      if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'tool');
       /* 同批工具执行：连续只读真并行（上限 modeCfg.maxParallel，
        * Scheduler.canRunParallelDetail 判定），写工具/畸形调用串行屏障；
        * 结果按原顺序回 msgs，配对不乱。 */
@@ -9323,6 +9835,8 @@ function sendAgent(text,s,resumeToken){
           return Promise.resolve({n:n,content:'ERROR: 畸形 tool_call 已跳过、未执行：'+n.error+
             '。请重新以合法 tool_calls 调用（function.name 必填，arguments 须为合法 JSON 对象字符串），或直接文字回答。'});
         }
+        run.phaseDetail='工具 '+n.name+' 执行中（第 '+run.step+' 步）';
+        if(typeof recordTaskEvent==='function')recordTaskEvent(run,'tool',run.phaseDetail);
         var card=document.createElement('div');card.className='queue-item';
         var t0=Date.now();
         card.textContent='🔧 '+n.name+' '+JSON.stringify(n.args).slice(0,120)+' · 执行中 0s';
@@ -9375,7 +9889,9 @@ function sendAgent(text,s,resumeToken){
           });
         });
       });
-      chain.then(function(){loop()}).catch(function(e){
+      chain.then(function(){
+        if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'tool-done');
+        loop()}).catch(function(e){
         // chain 任何意外抛错都 finish 收尾，队列不被占死
         if(agentRun===run&&!run.finished)
           finishAgent('(Agent 内部错误，已结束本任务：'+((e&&e.message)||e)+')');

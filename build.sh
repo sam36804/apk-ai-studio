@@ -6,11 +6,11 @@ die(){ echo "ERROR: $*" >&2; exit 1; }
 warn(){ echo "WARNING: $*" >&2; }
 
 # ---- 版本（单一来源；界面 APP_VERSION 在 app/web/core.js，必须同步）----
-VERSION_NAME="${VERSION_NAME:-4.4.24}"
-VERSION_CODE="${VERSION_CODE:-111}"
+VERSION_NAME="${VERSION_NAME:-5.0}"
+VERSION_CODE="${VERSION_CODE:-118}"
 # 环境变量覆盖必须校验：防路径穿越（../、/）与畸形版本写进产物名/Manifest
-if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$'; then
-  die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y.z 或 x.y.z-后缀，不许 / 与 ..）"
+if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)*$'; then
+  die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y、x.y.z 或带后缀，不许 / 与 ..）"
 fi
 if ! printf '%s' "$VERSION_CODE" | grep -Eq '^[1-9][0-9]*$' \
    || [ "$VERSION_CODE" -gt 2100000000 ]; then

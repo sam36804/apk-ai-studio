@@ -1,5 +1,6 @@
 function sendChat(prefill,fromPump,resumeToken){
   var text=prefill||$('chatInput').value.trim();if(!text)return false;
+  try{if(B&&B.flightLogJs)B.flightLogJs('SEND','用户发送 len='+text.length+' agent='+($('agentMode').checked?'开':'关')+' 目标='+(knownPkg()||'未选')+' 内容头='+text.slice(0,160))}catch(e){}
   var busyReason=chatBusy()?'当前任务':stopGateBlocked?'未确认停止':unpackInFlight>0?'解包中':
     manualBusy>0?'手工修改进行中':termBusyNow()?'终端命令运行中':'';
   if(busyReason){
@@ -812,7 +813,7 @@ var AGENT_TOOLS=[
  {type:'function',function:{name:'unified_search',description:'统一搜索：一个入口跨全部 dex 类/方法/字段/字符串 + resources.arsc 条目级（resId/package:type/key/cfg/value）+ 无引用孤儿池字符串 + 工作区文本/assets，结构化结果带跳转目标（owner/name/signature/dexName 或 path/line），total 为真实总数分 kind 计数',parameters:{type:'object',properties:{keyword:{type:'string'}},required:['keyword']}}},
  {type:'function',function:{name:'write_file',description:'写工作区文件（整文件覆盖；优先使用 replace_text 做局部修改）',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},
  {type:'function',function:{name:'replace_text',description:'对工作区文本文件执行原子精确补丁。只有 expected_old 出现次数与 expected_count 完全一致才写入；匹配不符时拒绝修改。适合局部代码修改，避免整文件覆盖。',parameters:{type:'object',properties:{path:{type:'string'},expected_old:{type:'string'},replacement:{type:'string'},expected_count:{type:'integer',minimum:1,maximum:10000}},required:['path','expected_old','replacement']}}},
- {type:'function',function:{name:'run_command',description:'跑 shell 命令（默认真沙箱：工作区隔离副本里执行，成功后 diff 提交回原区并哈希复核，失败/超时丢弃不污染原区；相对路径改动才提交，out/ 排除区不提交，绝对路径写出隔离区不在保护内。root 同样走沙箱副本。设备级/root 绝对路径命令（logcat/pm/操作 /data 等）或超大工作区请显式 sandbox=false 直跑）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'},sandbox:{type:'boolean',description:'默认 true 沙箱执行；false 显式直跑（无隔离，改动直接落原区/系统）'},commit:{type:'boolean',description:'沙箱模式默认 true 提交 diff；false 只报告 diff 不落原区（试跑）'}},required:['cmd']}}},
+ {type:'function',function:{name:'run_command',description:'跑 shell 命令（只读命令 grep/find/cat/ls 等默认直跑不整区拷贝；写命令默认真沙箱：工作区隔离副本里执行，成功后 diff 提交回原区并哈希复核，失败/超时丢弃不污染原区，沙箱失败不中断任务。相对路径改动才提交，out/ 排除区不提交，绝对路径写出隔离区不在保护内。root 写命令同样走沙箱副本。设备级/root 绝对路径命令（logcat/pm/操作 /data 等）请显式 sandbox=false 直跑；显式 sandbox=true 强制沙箱）',parameters:{type:'object',properties:{cmd:{type:'string'},root:{type:'boolean'},sandbox:{type:'boolean',description:'不传=只读直跑/写命令沙箱；true 强制沙箱；false 显式直跑（无隔离，改动直接落原区/系统）'},commit:{type:'boolean',description:'沙箱模式默认 true 提交 diff；false 只报告 diff 不落原区（试跑）'}},required:['cmd']}}},
  {type:'function',function:{name:'grab_logcat',description:'抓当前应用日志',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'analyze',description:'当前 APK 分析报告',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'pack_apk',description:'把当前工作区重打包并测试签名，输出到工作区 out/ 目录，回报产物路径和大小。修改完 APK 后必须调用此工具真正打包，不要只给脚本。可选改版本号（须与原版同长度）',parameters:{type:'object',properties:{output_name:{type:'string',description:'输出文件名，如 mod.apk，留空自动命名'},new_version_name:{type:'string',description:'可选新 versionName，须与原版同长度'},new_version_code:{type:'integer',description:'可选新 versionCode'}}}}},
@@ -1002,6 +1003,8 @@ $('palette').innerHTML=PALETTE.map(function(c,i){
   return '<span class="swatch" style="background:'+c[0]+'" onclick="applyAccent('+i+')"></span>'}).join('');
 applyAccent(parseInt(lsGet('apkstudio_accent')||'0',10)||0);
 if(B){try{$('storageInfo2').textContent='工作区位置：'+B.storageInfo()}catch(e){}}
+if(B&&B.flightStatus){try{var _fs=B.flightStatus();var _fe=$('flightStatus');if(_fe)_fe.textContent=_fs;
+if(_fs.indexOf('异常退出')>=0)setTimeout(function(){toast('⚠️ 上次异常退出，闪退记录已保存：我的→闪退记录→导出并分享')},1200)}catch(e){}}
 // MCP 配置
 function sanitizeMcpTool(t){
   if(!isObj(t)||typeof t.name!=='string'||!t.name.trim())return null;
@@ -1295,9 +1298,14 @@ function noteUnconfirmedStop(entry){
   stopGateGen++; // 新闸门代次：旧 poll/force 迟到回调一律作废
   stopGateBlocked=true;
   setKillForceVisible(true);
-  if(entry&&entry.owner&&typeof entry.owner==='object'){
-    entry.owner.unconfirmedStop=true;entry.owner.stopped=true;}
-  toast('未确认停止：进程树可能仍在运行，确认终止前不会开始下一任务');
+  // v4.4.26：只标未确认、不标 stopped。旧版顺手把 Agent 标停止，
+  // 一次后台确认误判就整任务自动中断；现任务暂停等闸门确认后
+  // 自动续跑（工具 ERROR 已回模型可重试），用户点停止仍可真停。
+  if(entry&&entry.owner&&typeof entry.owner==='object')
+    entry.owner.unconfirmedStop=true;
+  try{if(B&&B.flightLogJs)B.flightLogJs('GATE','未确认停止闸门触发 method='+
+    ((entry&&entry.method)||'?'))}catch(e){}
+  toast('未确认停止：进程树可能仍在运行，任务暂停等确认，确认后自动继续');
   pollKillConfirm();
 }
 function pollKillConfirm(){
@@ -1314,13 +1322,14 @@ function pollKillConfirm(){
     if(stopGateBlocked&&!stopGateTimer)
       stopGateTimer=setTimeout(function(){stopGateTimer=null;pollKillConfirm()},1500);};
   try{
-    bridgeCall('killConfirmStatus',[],null,{timeoutSec:5,graceSec:1}).then(function(r){
+    bridgeCall('killConfirmStatus',[],null,{timeoutSec:20,graceSec:2}).then(function(r){
       if(gen!==stopGateGen){stale();return}
       if(String(r).indexOf('CONFIRMED')===0){
         stopGateBlocked=false;
         if(stopGateTimer){clearTimeout(stopGateTimer);stopGateTimer=null}
         stopGatePolling=false;stopGatePollGen=-1;
         setKillForceVisible(false);
+        try{if(B&&B.flightLogJs)B.flightLogJs('GATE','闸门放行 '+String(r).slice(0,80))}catch(e){}
         if(String(r).indexOf('CONFIRMED_TIMEOUT')===0)
           toast('未确认停止已超时放行：未确认进程树全灭，可能仍有子进程');
         else if(String(r).indexOf('CONFIRMED_FORCED')===0)
@@ -1606,13 +1615,17 @@ function resumePendingTask(){
   var injects=Array.isArray(t.injects)
     ?t.injects.filter(function(x){return typeof x==='string'&&x}):[];
   var resumeToken='resume'+(++seq)+'_'+Date.now();
+  var ckpt=(typeof validCheckpoint==='function')?validCheckpoint(t):null;
   pendingResume=t.agent?{id:resumeToken,text:t.text,injects:injects,
-    workMode:t.workMode||workMode(),wsPath:wsPath}:null;
+    workMode:t.workMode||workMode(),wsPath:wsPath,
+    checkpoint:ckpt,snapId:t.snapId||''}:null;
   $('agentMode').checked=!!t.agent;
   $('agentChip').classList.toggle('on',!!t.agent);
   lsSet('apkstudio_agent_mode',t.agent?'1':'0');
-  toast('重新发送上次中断任务'+(injects.length?'（带回 '+injects.length+' 条中途插入要求）':'')+
-    '（原任务可能已部分执行，先看快照/文件再确认结果）');
+  toast(ckpt?('断点恢复：接上第 '+ckpt.step+' 步继续，不从头'+
+      (injects.length?'（带回 '+injects.length+' 条中途插入要求）':''))
+    :('重新发送上次中断任务'+(injects.length?'（带回 '+injects.length+' 条中途插入要求）':'')+
+    '（无断点存档，原任务可能已部分执行，先看快照/文件再确认结果）'));
   var ok=false;
   try{ok=sendChat(t.text,false,resumeToken)}catch(e){ok=false}
   if(!ok){pendingResume=null;toast('重发未被受理，待恢复任务记录已保留');return}
@@ -1717,13 +1730,17 @@ function discardPendingTask(){pendingResume=null;persistPendingTask(null);
   // 在途任务恢复：只提示重发/丢弃，绝不自动重跑（可能已部分执行）
   var pt=pendingTask();
   if(pt){
+    if(typeof archiveInterruptedTask==='function')archiveInterruptedTask(pt);
+    var ptCkpt=(typeof validCheckpoint==='function')?validCheckpoint(pt):null;
     chatSink.html='<div class="chat-ai">⚠️ 上次任务可能被中断（'+
       esc(new Date(+pt.startedAt||Date.now()).toLocaleString())+'）：'+esc(pt.text.slice(0,200))+
       (pt.text.length>200?'…（共 '+pt.text.length+' 字）':'')+
       (pt.snapId?'\n快照 '+esc(pt.snapId)+'（工作区 '+esc(pt.wsPath||'')+'），可先看变更/回滚':'')+
       (pt.workMode?'\n原工作模式：'+(pt.workMode==='inject'?'插件注入（不改包）':'改包')+'（重发按原模式，不换模式）':'')+
-      (Array.isArray(pt.injects)&&pt.injects.length?'\n含 '+pt.injects.length+' 条中途插入要求，重发时带回':'')+
-      '\n<button class="ghost" onclick="resumePendingTask()">重新发送</button> '+
+      (Array.isArray(pt.injects)&&pt.injects.length?'\n含 '+pt.injects.length+' 条中途插入要求，恢复时带回':'')+
+      (ptCkpt?'\n已保存断点：第 '+ptCkpt.step+' 步 · 工具记录 '+ptCkpt.toolLog.length+
+        ' 条，点「继续任务」接上进度不从头（结果未知的工具会先核查）':'')+
+      '\n<button class="ghost" onclick="resumePendingTask()">'+(ptCkpt?'继续任务':'重新发送')+'</button> '+
       '<button class="ghost" onclick="discardPendingTask()">丢弃</button></div>';
   }
 })();
@@ -3919,18 +3936,44 @@ function runToolAsyncInner(name,args,run){
           });});
       }
       else if(name==='run_command'){
-        /* v4.4.4 真沙箱默认开：sandbox 未传/true 走隔离副本+commit
+        /* v4.4.26：只读命令（grep/find/cat/ls 等严格白名单）未显式
+         * sandbox=true 时默认直跑，不整区拷贝（大工作区拷贝+哈希
+         * 又慢又易误拒）；写命令默认真沙箱隔离副本+commit
          * （commit=false 只报 diff）；sandbox=false 显式直跑。无工作区
-         * 无从复制，明示直跑不假装沙箱（结果尾注）。注入模式 Java 侧
-         * 强制 commit=false。 */
+         * 明示直跑。注入模式 Java 侧强制 commit=false 且写命令拦截。
+         * 沙箱失败不中断任务：只读命令自动降级直跑重试一次（无未
+         * 确认停止标记时），写命令明示未落原区回模型继续后续步骤。 */
+        var readOnlyCmd=(typeof isReadOnlyShellCmd==='function')
+          &&isReadOnlyShellCmd(args.cmd);
         if(args.sandbox===false){
           call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run)
             .then(function(r){return String(r)+'\n[sandbox] sandbox=false 显式直跑，无隔离保护'});
+        }else if(args.sandbox!==true&&readOnlyCmd){
+          call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run)
+            .then(function(r){return String(r)+'\n[sandbox] 只读命令默认直跑，未整区拷贝进沙箱'});
         }else if(!wsPath){
           call=bridgeCall('runShellTimeout',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec()],run)
-            .then(function(r){return String(r)+'\n[sandbox] 无工作区无法沙箱，已直跑（无隔离保护）；打开工作区后默认走沙箱'});
+            .then(function(r){return String(r)+'\n[sandbox] 无工作区无法沙箱，已直跑（无隔离保护）；打开工作区后写命令默认走沙箱'});
         }else{
-          call=bridgeCall('runShellSandboxed',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec(),args.commit!==false],run);
+          call=bridgeCall('runShellSandboxed',[args.cmd,args.root===true,args.timeout_sec||toolTimeoutSec(),args.commit!==false],run)
+            .then(function(r){
+              var text=String(r);
+              var sandboxFailed=text.indexOf('ERROR: 沙箱')===0;
+              if(!sandboxFailed)return r;
+              try{if(B&&B.flightLogJs)B.flightLogJs('SANDBOX',
+                '沙箱失败不中断 readOnly='+readOnlyCmd+' '+text.slice(0,160))}catch(e){}
+              if(readOnlyCmd&&text.indexOf('[[UNCONFIRMED_STOP]]')<0){
+                return bridgeCall('runShellTimeout',
+                  [args.cmd,args.root===true,
+                   args.timeout_sec||toolTimeoutSec()],run)
+                  .then(function(r2){return String(r2)
+                    +'\n[sandbox] 沙箱失败已自动降级直跑（只读命令，'
+                    +'未整区拷贝）；原沙箱错误: '+text.slice(0,300)});
+              }
+              return text+'\n[sandbox] 沙箱失败未落原区，任务未中断：'
+                +'可拆小命令重试、改用文件工具，或显式 sandbox=false '
+                +'直跑（写命令直跑无隔离，须确认）后继续后续步骤';
+            });
         }
       }
       else if(name==='grab_logcat'){

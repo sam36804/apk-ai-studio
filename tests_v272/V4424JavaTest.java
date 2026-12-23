@@ -71,12 +71,12 @@ public class V4424JavaTest{
    String chat=src("app/web/chat.js");
    assertTrue(chat.contains("窗口4-15秒"),"工具描述窗口同步");
   });
-  test("版本4.4.24/code111三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='4.4.24'"),
+  test("版本5.0/code118三处一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.0'"),
     "core.js版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-4.4.24}"),"build.sh版本名");
-   assertTrue(bs.contains("VERSION_CODE:-111}"),"build.sh版本码");
+   assertTrue(bs.contains("VERSION_NAME:-5.0}"),"build.sh版本名");
+   assertTrue(bs.contains("VERSION_CODE:-118}"),"build.sh版本码");
   });
   System.out.println("V4424JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

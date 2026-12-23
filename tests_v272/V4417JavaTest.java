@@ -79,7 +79,9 @@ public class V4417JavaTest{
     .contains(".catch"),"奇数往返handler");
   });
   test("真实dex(map_list)try方法导出回贴重建",()->{
-   File apk=new File("output/APK_AI工坊_v4.4.18.apk");
+   String fixture=System.getenv("FIXTURE_APK");
+   File apk=new File(fixture!=null&&!fixture.isEmpty()?fixture
+    :"output/APK_AI工坊_v4.4.18.apk");
    assertTrue(apk.isFile(),"夹具APK存在 "+apk.getAbsolutePath());
    byte[] real=null;
    ZipFile z=new ZipFile(apk);

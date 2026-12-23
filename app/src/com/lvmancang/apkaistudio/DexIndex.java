@@ -62,7 +62,9 @@ public class DexIndex implements AutoCloseable {
             + "未扫描：注解、静态字段初始值(encoded_array)、debug_info、"
             + "invoke-custom 的 call_site 目标与 const-method-handle/const-method-type 的目标"
             + "（只计数不解析）、反射等运行时字符串引用。结构引用（继承/实现/字段类型/方法签名）"
-            + "单独列在 structuralRefs，不混入代码引用。";
+            + "单独列在 structuralRefs，不混入代码引用。"
+            + "每目标存储的 Ref 封顶 500 条（防大包索引常驻爆堆），"
+            + "totalCodeRefs 为真实总数，超出封顶时 truncated=true。";
 
     /** 反汇编覆盖范围。 */
     public static final String DISASM_COVERAGE =
@@ -77,6 +79,9 @@ public class DexIndex implements AutoCloseable {
 
     public static final int DEFAULT_LIMIT = 200;
     public static final int DEFAULT_XREF_LIMIT = 500;
+    /** 每 target 常驻存储 Ref 上限（v4.4.27）：真实总数另存计数表，
+     *  超出只计数不存 Ref 对象，索引常驻内存与引用热度解耦。 */
+    public static final int XREF_STORE_CAP = 500;
 
     // ------------------------------------------------------------------ 数据模型
 
@@ -251,6 +256,11 @@ public class DexIndex implements AutoCloseable {
     private final Map<String, List<Ref>> methodXrefs = new HashMap<String, List<Ref>>();
     private final Map<String, List<Ref>> fieldXrefs = new HashMap<String, List<Ref>>();
     private final Map<String, List<Ref>> stringXrefs = new HashMap<String, List<Ref>>();
+    // 真实引用总数（不受 XREF_STORE_CAP 截断），与上面四表同键
+    private final Map<String, Integer> classXrefCounts = new HashMap<String, Integer>();
+    private final Map<String, Integer> methodXrefCounts = new HashMap<String, Integer>();
+    private final Map<String, Integer> fieldXrefCounts = new HashMap<String, Integer>();
+    private final Map<String, Integer> stringXrefCounts = new HashMap<String, Integer>();
 
     /** 文件窗口源单窗大小（字节）。 */
     public static final int FILE_WINDOW_BYTES = 65536;
@@ -617,38 +627,38 @@ public class DexIndex implements AutoCloseable {
         DexFile d = dex;
         try {
             if (op == 0x1a) {                       // const-string
-                addRef(stringXrefs, dex.string(u16At(dex, insnsOff, pc + 1)),
+                addRef(stringXrefs, stringXrefCounts, dex.string(u16At(dex, insnsOff, pc + 1)),
                         dex, fromClass, fromMethod, pc, op, "string", null, null);
             } else if (op == 0x1b) {                // const-string/jumbo
                 int idx = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
-                addRef(stringXrefs, dex.string(idx),
+                addRef(stringXrefs, stringXrefCounts, dex.string(idx),
                         dex, fromClass, fromMethod, pc, op, "string", null, null);
             } else if (op == 0x1c || op == 0x1f || op == 0x22
                     || op == 0x20 || op == 0x23 || op == 0x24 || op == 0x25) {
                 // const-class/check-cast/new-instance(21c) instance-of/new-array(22c)
                 // filled-new-array(35c)/range(3rc)：引用单元都在 pc+1
                 String type = dex.typeDescriptor(u16At(dex, insnsOff, pc + 1));
-                addRef(classXrefs, type, dex, fromClass, fromMethod, pc, op, "class", type, null);
+                addRef(classXrefs, classXrefCounts, type, dex, fromClass, fromMethod, pc, op, "class", type, null);
                 String elem = arrayElementClass(type);
                 if (elem != null && !elem.equals(type)) {
-                    addRef(classXrefs, elem, dex, fromClass, fromMethod, pc, op,
+                    addRef(classXrefs, classXrefCounts, elem, dex, fromClass, fromMethod, pc, op,
                             "class", elem, type);
                 }
             } else if (op >= 0x52 && op <= 0x6d) {  // iget/iput/sget/sput 全族
                 int fieldIdx = u16At(dex, insnsOff, pc + 1);
                 String full = dex.fieldFull(fieldIdx);
-                addRef(fieldXrefs, full, dex, fromClass, fromMethod, pc, op, "field", full, null);
+                addRef(fieldXrefs, fieldXrefCounts, full, dex, fromClass, fromMethod, pc, op, "field", full, null);
                 String owner = dex.fieldOwner(fieldIdx);
-                addRef(classXrefs, owner, dex, fromClass, fromMethod, pc, op,
+                addRef(classXrefs, classXrefCounts, owner, dex, fromClass, fromMethod, pc, op,
                         "class", owner, full);
             } else if ((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78)
                     || op == 0xfa || op == 0xfb) {  // invoke 全族 + polymorphic
                 int methodIdx = u16At(dex, insnsOff, pc + 1);
                 String full = dex.methodFull(methodIdx);
-                addRef(methodXrefs, full, dex, fromClass, fromMethod, pc, op,
+                addRef(methodXrefs, methodXrefCounts, full, dex, fromClass, fromMethod, pc, op,
                         "method", full, null);
                 String owner = dex.methodOwner(methodIdx);
-                addRef(classXrefs, owner, dex, fromClass, fromMethod, pc, op,
+                addRef(classXrefs, classXrefCounts, owner, dex, fromClass, fromMethod, pc, op,
                         "class", owner, full);
             } else if (op == 0xfc || op == 0xfd) {  // invoke-custom(/range)
                 stats.invokeCustomRefs++;
@@ -663,9 +673,18 @@ public class DexIndex implements AutoCloseable {
         }
     }
 
-    private void addRef(Map<String, List<Ref>> map, String key, DexFile dex,
+    private void addRef(Map<String, List<Ref>> map,
+                        Map<String, Integer> counts, String key, DexFile dex,
                         String fromClass, String fromMethod, int pc, int op,
                         String kind, String target, String via) {
+        Integer c = counts.get(key);
+        counts.put(key, Integer.valueOf(c == null ? 1 : c.intValue() + 1));
+        List<Ref> list = map.get(key);
+        if (list == null) {
+            list = new ArrayList<Ref>();
+            map.put(key, list);
+        }
+        if (list.size() >= XREF_STORE_CAP) return; // 只计数，不再存 Ref
         Ref r = new Ref();
         r.dexIndex = dex.index;
         r.fromClass = fromClass;
@@ -676,12 +695,12 @@ public class DexIndex implements AutoCloseable {
         r.targetKind = kind;
         r.target = target == null ? key : target;
         r.via = via;
-        List<Ref> list = map.get(key);
-        if (list == null) {
-            list = new ArrayList<Ref>();
-            map.put(key, list);
-        }
         list.add(r);
+    }
+
+    private static int xrefCount(Map<String, Integer> counts, String key) {
+        Integer c = counts.get(key);
+        return c == null ? 0 : c.intValue();
     }
 
     // ------------------------------------------------------------------ 公开查询
@@ -832,7 +851,7 @@ public class DexIndex implements AutoCloseable {
         SearchHits r = new SearchHits();
         r.scope = "classes: defined(class_defs)+referencedOnly(type_ids L...;)";
         for (ClassEntry e : classes.values()) {
-            if (e.descriptor.toLowerCase(Locale.ROOT).contains(kw)) {
+            if (containsIgnoreCase(e.descriptor, kw)) {
                 r.total++;
                 if (r.hits.size() < limit) {
                     r.hits.add((e.defined ? "[defined] " : "[referenced] ") + e.descriptor);
@@ -852,7 +871,7 @@ public class DexIndex implements AutoCloseable {
         SearchHits r = new SearchHits();
         r.scope = "methods: defined(class_data)+referencedOnly(method_ids), owner->name+signature";
         for (MethodEntry e : methods.values()) {
-            if (e.full.toLowerCase(Locale.ROOT).contains(kw)) {
+            if (containsIgnoreCase(e.full, kw)) {
                 r.total++;
                 if (r.hits.size() < limit) {
                     r.hits.add((e.defined ? "[defined] " : "[referenced] ") + e.full);
@@ -872,7 +891,7 @@ public class DexIndex implements AutoCloseable {
         SearchHits r = new SearchHits();
         r.scope = "fields: defined(class_data)+referencedOnly(field_ids), owner->name:type";
         for (FieldEntry e : fields.values()) {
-            if (e.full.toLowerCase(Locale.ROOT).contains(kw)) {
+            if (containsIgnoreCase(e.full, kw)) {
                 r.total++;
                 if (r.hits.size() < limit) {
                     r.hits.add((e.defined ? "[defined] " : "[referenced] ") + e.full);
@@ -893,7 +912,7 @@ public class DexIndex implements AutoCloseable {
         r.scope = "strings: string_ids pool (distinct across dexes); "
                 + "[code-referenced]=被 const-string 引用，[pool]=仅在池中";
         for (String s : stringPoolCount.keySet()) {
-            if (s.toLowerCase(Locale.ROOT).contains(kw)) {
+            if (containsIgnoreCase(s, kw)) {
                 r.total++;
                 if (r.hits.size() < limit) {
                     r.hits.add((stringXrefs.containsKey(s) ? "[code-referenced] " : "[pool] ") + s);
@@ -965,7 +984,7 @@ public class DexIndex implements AutoCloseable {
         r.target = desc;
         ClassEntry e = classes.get(desc);
         r.defined = e != null && e.defined;
-        fillRefs(r, classXrefs.get(desc), limit);
+        fillRefs(r, classXrefs.get(desc), xrefCount(classXrefCounts, desc), limit);
         // 结构引用：继承/实现/字段类型/方法签名（不含成员归属，那是定义不是引用）
         for (ClassEntry c : classes.values()) {
             if (!c.defined) continue;
@@ -1013,8 +1032,10 @@ public class DexIndex implements AutoCloseable {
         r.kind = "method";
         r.target = matched.size() == 1 ? matched.get(0).full : target;
         List<Ref> all = new ArrayList<Ref>();
+        int totalRefs = 0;
         for (MethodEntry m : matched) {
             if (m.defined) r.defined = true;
+            totalRefs += xrefCount(methodXrefCounts, m.full);
             List<Ref> refs = methodXrefs.get(m.full);
             if (refs != null) all.addAll(refs);
             r.structuralRefs.add((m.defined
@@ -1026,7 +1047,7 @@ public class DexIndex implements AutoCloseable {
             r.structuralRefs.add("not found in method_ids: " + target);
         }
         sortRefs(all);
-        fillRefs(r, all, limit);
+        fillRefs(r, all, totalRefs, limit);
         return r;
     }
 
@@ -1047,8 +1068,10 @@ public class DexIndex implements AutoCloseable {
         r.kind = "field";
         r.target = matched.size() == 1 ? matched.get(0).full : target;
         List<Ref> all = new ArrayList<Ref>();
+        int totalRefs = 0;
         for (FieldEntry f : matched) {
             if (f.defined) r.defined = true;
+            totalRefs += xrefCount(fieldXrefCounts, f.full);
             List<Ref> refs = fieldXrefs.get(f.full);
             if (refs != null) all.addAll(refs);
             r.structuralRefs.add((f.defined
@@ -1059,7 +1082,7 @@ public class DexIndex implements AutoCloseable {
             r.structuralRefs.add("not found in field_ids: " + target);
         }
         sortRefs(all);
-        fillRefs(r, all, limit);
+        fillRefs(r, all, totalRefs, limit);
         return r;
     }
 
@@ -1075,7 +1098,8 @@ public class DexIndex implements AutoCloseable {
         r.target = exactString;
         Integer pool = stringPoolCount.get(exactString);
         r.defined = pool != null;
-        fillRefs(r, stringXrefs.get(exactString), limit);
+        fillRefs(r, stringXrefs.get(exactString),
+                xrefCount(stringXrefCounts, exactString), limit);
         r.structuralRefs.add(pool == null
                 ? "not in string pool"
                 : "in string pool of " + pool + " dex(es); "
@@ -1126,16 +1150,29 @@ public class DexIndex implements AutoCloseable {
         return sb.toString();
     }
 
-    private void fillRefs(XrefResult r, List<Ref> refs, int limit) {
+    /** 大小写不敏感包含，无整串 toLowerCase 拷贝（v4.4.27 防搜索爆堆）。
+     *  kwLower 须已小写。 */
+    static boolean containsIgnoreCase(String text, String kwLower) {
+        if (text == null || kwLower == null) return false;
+        int n = text.length(), m = kwLower.length();
+        if (m == 0) return true;
+        if (m > n) return false;
+        for (int i = 0; i <= n - m; i++)
+            if (text.regionMatches(true, i, kwLower, 0, m)) return true;
+        return false;
+    }
+
+    private void fillRefs(XrefResult r, List<Ref> refs, int total,
+                          int limit) {
         if (limit <= 0) limit = DEFAULT_XREF_LIMIT;
-        if (refs == null) {
-            r.totalCodeRefs = 0;
+        r.totalCodeRefs = total;
+        if (refs == null || refs.isEmpty()) {
+            r.truncated = total > 0;
             return;
         }
-        r.totalCodeRefs = refs.size();
         int n = Math.min(limit, refs.size());
         r.codeRefs.addAll(refs.subList(0, n));
-        r.truncated = refs.size() > n;
+        r.truncated = total > n;
     }
 
     private void sortRefs(List<Ref> refs) {
@@ -1160,11 +1197,17 @@ public class DexIndex implements AutoCloseable {
             String owner = normalizeClassDescriptor(target.substring(0, arrow));
             String rest = target.substring(arrow + 2);
             for (MethodEntry m : methods.values()) {
-                if (m.owner.equals(owner) && m.name.equals(rest)) out.add(m);
+                if (m.owner.equals(owner) && m.name.equals(rest)) {
+                    out.add(m);
+                    if (out.size() >= 50) break; // 巨方法列表封顶(v4.4.28)
+                }
             }
         } else {
             for (MethodEntry m : methods.values()) {
-                if (m.name.equals(target)) out.add(m);
+                if (m.name.equals(target)) {
+                    out.add(m);
+                    if (out.size() >= 50) break; // 巨方法列表封顶(v4.4.28)
+                }
             }
         }
         return out;
@@ -1182,11 +1225,17 @@ public class DexIndex implements AutoCloseable {
             String owner = normalizeClassDescriptor(target.substring(0, arrow));
             String rest = target.substring(arrow + 2);
             for (FieldEntry f : fields.values()) {
-                if (f.owner.equals(owner) && f.name.equals(rest)) out.add(f);
+                if (f.owner.equals(owner) && f.name.equals(rest)) {
+                    out.add(f);
+                    if (out.size() >= 50) break;
+                }
             }
         } else {
             for (FieldEntry f : fields.values()) {
-                if (f.name.equals(target)) out.add(f);
+                if (f.name.equals(target)) {
+                    out.add(f);
+                    if (out.size() >= 50) break;
+                }
             }
         }
         return out;
@@ -1206,7 +1255,8 @@ public class DexIndex implements AutoCloseable {
         List<MethodEntry> matched = matchMethods(target);
         if (matched.isEmpty()) return null;
         if (matched.size() > 1) {
-            StringBuilder sb = new StringBuilder("ambiguous method ").append(target).append(": ");
+            StringBuilder sb = new StringBuilder("ambiguous method ").append(target)
+                    .append(matched.size() >= 50 ? " (at least 50 candidates, capped): " : ": ");
             for (int i = 0; i < matched.size() && i < 10; i++) {
                 if (i > 0) sb.append(", ");
                 sb.append(matched.get(i).full);
@@ -1282,6 +1332,12 @@ public class DexIndex implements AutoCloseable {
     }
 
     public String methodDetailText(String target) {
+        return methodDetailTextCapped(target, Integer.MAX_VALUE);
+    }
+
+    /** 方法详情文本封顶（v4.4.27）：反汇编逐行边拼边封顶，超限明示
+     *  已显示/总行数，不先全量生成巨型字符串再截断。 */
+    public String methodDetailTextCapped(String target, int maxChars) {
         MethodDetail d = methodDetail(target);
         if (d == null) return "method not found: " + target + "\n";
         StringBuilder sb = new StringBuilder();
@@ -1301,7 +1357,17 @@ public class DexIndex implements AutoCloseable {
               .append(" insnsSize=").append(d.insnsSize).append('\n');
             for (String h : d.handlers) sb.append("  ").append(h).append('\n');
             sb.append("disassembly:\n");
-            for (String line : d.disassembly) sb.append("  ").append(line).append('\n');
+            int shownLines = 0;
+            for (String line : d.disassembly) {
+                if (sb.length() + line.length() + 3 > maxChars) break;
+                sb.append("  ").append(line).append('\n');
+                shownLines++;
+            }
+            if (shownLines < d.disassembly.size())
+                sb.append("... (反汇编已截断：显示 ").append(shownLines)
+                  .append('/').append(d.disassembly.size())
+                  .append(" 行，字符上限 ").append(maxChars)
+                  .append("；大方法请分段查看)\n");
         }
         for (String w : d.warnings) sb.append("warning: ").append(w).append('\n');
         sb.append("disasmCoverage: ").append(d.disasmCoverage).append('\n');

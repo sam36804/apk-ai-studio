@@ -147,9 +147,28 @@ public final class UnifiedSearch {
     /** 取消检查点：调用方传 Thread 中断检查，桌面测试传 null。 */
     public interface CancelCheck { void check() throws InterruptedException; }
 
+    /** 大小写不敏感包含，无整串 toLowerCase 拷贝（v4.4.27：旧版对每个
+     *  类/方法/字段/字符串/文件行整串拷贝，大包并行搜索堆 142MB→511MB
+     *  OOM）。kwLower 须已小写。 */
+    static boolean containsIgnoreCase(String text, String kwLower) {
+        if (text == null || kwLower == null) return false;
+        int n = text.length(), m = kwLower.length();
+        if (m == 0) return true;
+        if (m > n) return false;
+        for (int i = 0; i <= n - m; i++)
+            if (text.regionMatches(true, i, kwLower, 0, m)) return true;
+        return false;
+    }
+
     private static boolean hit(String text, String kwLower) {
-        return text != null
-                && text.toLowerCase(Locale.ROOT).contains(kwLower);
+        return containsIgnoreCase(text, kwLower);
+    }
+
+    /** arsc 整份读入上限：min(32MB, 堆上限/8)（v4.4.27，旧版 256MB
+     *  整份 readAllBytes + Table.parse 展开是 OOM 放大因素）。 */
+    static long arscCapBytes() {
+        long heapCap = Runtime.getRuntime().maxMemory() / 8;
+        return Math.min(32L * 1024 * 1024, Math.max(heapCap, 1024 * 1024));
     }
 
     private static String cap(String s, int max) {
@@ -289,9 +308,12 @@ public final class UnifiedSearch {
         }
         if (cancel != null) cancel.check();
         try {
-            if (f.length() > 256L * 1024 * 1024) {
+            long arscCap = arscCapBytes();
+            if (f.length() > arscCap) {
                 r.errors.add("resources.arsc 过大（" + f.length()
-                        + " 字节）未搜 arsc 条目");
+                        + " 字节，上限 " + arscCap
+                        + "=min(32MB,堆上限/8)）未搜 arsc 条目"
+                        + "（防整份读入爆堆，其余 dex/文件已搜）");
                 return;
             }
             byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
@@ -335,18 +357,21 @@ public final class UnifiedSearch {
                 h.path = f.getAbsolutePath();
                 r.add("arsc-orphan", h, limit);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // 取消不吞：InterruptedException 直接上抛；Arsc 内部以
             // 中断标志抛 IllegalArgumentException("已取消（中断）")
-            // 时同样转回 InterruptedException，不记成解析失败
+            // 时同样转回 InterruptedException，不记成解析失败。
+            // OOM 等 Throwable 转 errors 明示未搜，不崩整次搜索。
             if (e instanceof InterruptedException)
                 throw (InterruptedException) e;
             if (Thread.currentThread().isInterrupted()
                     || (e.getMessage() != null
                             && e.getMessage().contains("已取消")))
                 throw new InterruptedException("统一搜索已取消（arsc）");
-            r.errors.add("resources.arsc 解析失败未搜 arsc 条目: "
-                    + e.getMessage());
+            r.errors.add("resources.arsc "
+                    + (e instanceof OutOfMemoryError
+                        ? "内存不足未搜 arsc 条目（已跳过，其余结果保留）"
+                        : "解析失败未搜 arsc 条目: " + e.getMessage()));
         }
     }
 
@@ -406,51 +431,124 @@ public final class UnifiedSearch {
         }
     }
 
-    /** 逐行流式扫描：大文件不整份进堆；含 NUL 判二进制跳过并计数。 */
+    /** 分段流式扫描（v4.4.27）：8K 字符块 + KMP 增量匹配，超长单行
+     *  （app-service.js 类）不整行进堆、不整行 toLowerCase；行号/每行
+     *  命中计数/超长行计数口径与旧 readLine 版一致（\r、\r\n、\n 均
+     *  为行终止；含 NUL 的行判二进制：该行不计数并中止本文件，已计数
+     *  的前行保留）。detail 只留行首非空白起 500 字 + 真实修剪长。
+     *  单文件 Throwable（含 OOM）进 errors，不拖垮整次搜索。 */
     private static void scanTextFile(Result r, File f, String rel, String kw,
                                      int limit, CancelCheck cancel)
             throws InterruptedException {
         CharsetDecoder dec = Charset.forName("UTF-8").newDecoder()
                 .onMalformedInput(CodingErrorAction.REPLACE)
                 .onUnmappableCharacter(CodingErrorAction.REPLACE);
-        BufferedReader br = null;
+        // KMP 失败函数（kw 已小写，喂入字符逐个 toLowerCase 比对）
+        int m = kw.length();
+        int[] fail = new int[m];
+        for (int a = 1, b = 0; a < m; a++) {
+            while (b > 0 && kw.charAt(a) != kw.charAt(b)) b = fail[b - 1];
+            if (kw.charAt(a) == kw.charAt(b)) b++;
+            fail[a] = b;
+        }
+        java.io.Reader rd = null;
         try {
-            br = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(f), dec), 65536);
+            rd = new java.io.BufferedReader(new InputStreamReader(
+                    new FileInputStream(f), dec), 8192);
             r.filesScanned++;
-            String line;
-            int lineNo = 0;
-            while ((line = br.readLine()) != null) {
-                lineNo++;
-                if ((lineNo & 1023) == 0 && cancel != null) cancel.check();
-                if (line.indexOf('\0') >= 0) {
-                    r.filesSkippedBinary++;
-                    return;
-                }
-                // readLine 已整行进堆，截断扫描只会漏检不省内存：
-                // 全行扫，超长只计数明示。
-                if (line.length() > MAX_LINE_CHARS)
-                    r.longLinesTruncated++;
-                if (!hit(line, kw)) continue;
-                r.count("file");
-                {
-                    Hit h = new Hit();
-                    h.kind = "file";
-                    h.title = rel + ":" + lineNo;
-                    h.detail = cap(line.trim(), 500);
-                    h.path = f.getAbsolutePath();
-                    h.line = lineNo;
-                    r.add("file:" + rel, h, limit);
+            char[] buf = new char[8192];
+            int lineNo = 1;
+            long lineLen = 0;          // 本行字符数（不含终止符）
+            boolean lineHasChars = false;
+            boolean hitLine = false;
+            int kmp = 0;
+            StringBuilder head = new StringBuilder(); // 首非空白起 <=500 字
+            long firstNonWs = -1, lastNonWs = -1;
+            boolean skipLf = false;    // \r 后吞掉紧跟的 \n
+            int n;
+            while ((n = rd.read(buf)) >= 0) {
+                if (cancel != null) cancel.check(); // 每 8K 字符取消点
+                for (int i = 0; i < n; i++) {
+                    char c = buf[i];
+                    if (skipLf) {
+                        skipLf = false;
+                        if (c == '\n') continue;
+                    }
+                    if (c == '\0') {
+                        r.filesSkippedBinary++;
+                        return;
+                    }
+                    if (c == '\n' || c == '\r') {
+                        if (c == '\r') skipLf = true;
+                        // 行结束：结算本行（空行也占行号）
+                        if (lineLen > MAX_LINE_CHARS)
+                            r.longLinesTruncated++;
+                        if (hitLine) addFileHit(r, f, rel, lineNo, head,
+                                firstNonWs, lastNonWs, limit);
+                        lineNo++;
+                        lineLen = 0;
+                        lineHasChars = false;
+                        hitLine = false;
+                        kmp = 0;
+                        head.setLength(0);
+                        firstNonWs = -1;
+                        lastNonWs = -1;
+                        continue;
+                    }
+                    lineHasChars = true;
+                    if (!Character.isWhitespace(c)) {
+                        if (firstNonWs < 0) firstNonWs = lineLen;
+                        lastNonWs = lineLen;
+                    }
+                    if (firstNonWs >= 0 && head.length() < 500)
+                        head.append(c);
+                    lineLen++;
+                    if (!hitLine && m > 0) {
+                        char lc = Character.toLowerCase(c);
+                        while (kmp > 0 && lc != kw.charAt(kmp))
+                            kmp = fail[kmp - 1];
+                        if (lc == kw.charAt(kmp)) kmp++;
+                        if (kmp == m) { hitLine = true; kmp = 0; }
+                    }
                 }
             }
+            // 末行无终止符：有字符才结算（与 readLine 口径一致）
+            if (lineHasChars) {
+                if (lineLen > MAX_LINE_CHARS) r.longLinesTruncated++;
+                if (hitLine) addFileHit(r, f, rel, lineNo, head,
+                        firstNonWs, lastNonWs, limit);
+            }
         } catch (InterruptedException e) {
-            // 取消不吞：不记成文件错误，直接上抛
-            throw e;
-        } catch (Exception e) {
-            r.errors.add(rel + ": " + (e.getMessage() == null
-                    ? e.getClass().getSimpleName() : e.getMessage()));
+            throw e; // 取消不吞
+        } catch (Throwable e) {
+            r.errors.add(rel + ": " + (e instanceof OutOfMemoryError
+                    ? "内存不足，本文件未搜完（其余结果保留）"
+                    : e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage()));
         } finally {
-            if (br != null) try { br.close(); } catch (Exception ignored) {}
+            if (rd != null) try { rd.close(); } catch (Exception ignored) {}
         }
+    }
+
+    private static void addFileHit(Result r, File f, String rel, int lineNo,
+                                   StringBuilder head, long firstNonWs,
+                                   long lastNonWs, int limit) {
+        r.count("file");
+        Hit h = new Hit();
+        h.kind = "file";
+        h.title = rel + ":" + lineNo;
+        long trimmedLen = firstNonWs < 0 ? 0 : lastNonWs - firstNonWs + 1;
+        String shown = head.toString();
+        if (trimmedLen <= 500) {
+            h.detail = shown.length() > trimmedLen
+                    ? shown.substring(0, (int) trimmedLen) : shown;
+        } else {
+            h.detail = (shown.length() > 500
+                    ? shown.substring(0, 500) : shown)
+                    + "…(共" + trimmedLen + "字)";
+        }
+        h.path = f.getAbsolutePath();
+        h.line = lineNo;
+        r.add("file:" + rel, h, limit);
     }
 }
