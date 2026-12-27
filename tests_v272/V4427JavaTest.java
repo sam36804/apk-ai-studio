@@ -191,12 +191,12 @@ public class V4427JavaTest{
    assertTrue(src("tests_v272/run_all.sh")
     .contains("FIXTURE_APK=\"$FIXTURE_ABS\""),"run_all传FIXTURE_APK");
   });
-  test("版本5.0/code118三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.0'"),
+  test("版本5.1.1/code122三处一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.1.1'"),
     "core版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.0}")
-    &&bs.contains("VERSION_CODE:-118}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-5.1.1}")
+    &&bs.contains("VERSION_CODE:-122}"),"build.sh版本");
   });
   System.out.println("V4427JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

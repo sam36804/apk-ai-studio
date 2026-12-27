@@ -29,6 +29,10 @@ public final class PluginConfig {
     public static final String TYPE_TOAST = "toast";
     public static final String TYPE_METHOD_HOOK = "method_hook";
     public static final String TYPE_UI_PROBE = "ui_probe";
+    /** 悬浮窗录制（v5.1.0）：注入后挂控制条录制操作 */
+    public static final String TYPE_RECORDER = "recorder";
+    /** 声明式 UI 规则（v5.1.0）：录制生成的 hide/click 步骤链 */
+    public static final String TYPE_UI_RULE = "ui_rule";
     public static final String DEFAULT_TOAST_TEXT = "注入成功";
     public static final String DEFAULT_ID = "bridge_ok_probe";
     /** XSharedPreferences 通道（v3.1.3 主通道）：工坊以
@@ -43,6 +47,13 @@ public final class PluginConfig {
         public String returnSpec = ""; public boolean logArgs = false;
         /** 方法签名过滤（描述符如 (Ljava/lang/String;I)Z，空=全部重载） */
         public String signature = "";
+        /** 参数改写规格（v5.0.2）：0=boolean:true;1=int:0（空=不改） */
+        public String argSpec = "";
+        /** 字段置位规格（v5.0.2）：couldReward=boolean:true（空=不置） */
+        public String fieldSpec = "";
+        /** 录制/规则规格（v5.1.0 第14列）：recorder 空或 mode=record；
+         *  ui_rule 为 RecordEngine.encodeRules 文本。旧配置无此列兼容。 */
+        public String ruleSpec = "";
         public boolean enabled = true;
         /** 是否对该包生效：启用且（目标为空=所有作用域，或与包名相等） */
         public boolean appliesTo(String pkg) {
@@ -85,6 +96,8 @@ public final class PluginConfig {
             p.type = TYPE_METHOD_LOG.equals(ty) ? TYPE_METHOD_LOG
                     : TYPE_METHOD_HOOK.equals(ty) ? TYPE_METHOD_HOOK
                     : TYPE_UI_PROBE.equals(ty) ? TYPE_UI_PROBE
+                    : TYPE_RECORDER.equals(ty) ? TYPE_RECORDER
+                    : TYPE_UI_RULE.equals(ty) ? TYPE_UI_RULE
                     : TYPE_TOAST.equals(ty) ? TYPE_TOAST : TYPE_PROBE;
             if (f.size() > 4) p.name = f.get(4);
             if (f.size() > 5) p.cls = f.get(5).trim();
@@ -93,6 +106,9 @@ public final class PluginConfig {
             if (f.size() > 8) p.returnSpec = f.get(8); // 保真：string 值尾随空格不丢，kind 解析时再 trim
             if (f.size() > 9) p.logArgs = "1".equals(f.get(9).trim());
             if (f.size() > 10) p.signature = f.get(10).trim();
+            if (f.size() > 11) p.argSpec = f.get(11);
+            if (f.size() > 12) p.fieldSpec = f.get(12);
+            if (f.size() > 13) p.ruleSpec = f.get(13);
             out.add(p);
         }
         return out;
@@ -111,7 +127,10 @@ public final class PluginConfig {
               .append(esc(p.text)).append('\t')
               .append(esc(p.returnSpec)).append('\t')
               .append(p.logArgs ? "1" : "0").append('\t')
-              .append(esc(p.signature)).append('\n');
+              .append(esc(p.signature)).append('\t')
+              .append(esc(p.argSpec)).append('\t')
+              .append(esc(p.fieldSpec)).append('\t')
+              .append(esc(p.ruleSpec)).append('\n');
         }
         return sb.toString();
     }
@@ -237,7 +256,10 @@ public final class PluginConfig {
                 + "\t" + esc(text == null ? "" : text)
                 + "\t" + esc(p.returnSpec == null ? "" : p.returnSpec)
                 + "\t" + (p.logArgs ? "1" : "0")
-                + "\t" + esc(p.signature == null ? "" : p.signature);
+                + "\t" + esc(p.signature == null ? "" : p.signature)
+                + "\t" + esc(p.argSpec == null ? "" : p.argSpec)
+                + "\t" + esc(p.fieldSpec == null ? "" : p.fieldSpec)
+                + "\t" + esc(p.ruleSpec == null ? "" : p.ruleSpec);
     }
 
     /** 类型描述符（基本类型/类/数组，void 仅返回值由调用方限）。 */
@@ -439,8 +461,182 @@ public final class PluginConfig {
         if ("long".equals(kind)) { if(rt!=Long.TYPE&&rt!=Long.class) throw new IllegalArgumentException("return type not long"); return Long.valueOf(v.trim()); }
         if ("float".equals(kind)) { if(rt!=Float.TYPE&&rt!=Float.class) throw new IllegalArgumentException("return type not float"); return Float.valueOf(v.trim()); }
         if ("double".equals(kind)) { if(rt!=Double.TYPE&&rt!=Double.class) throw new IllegalArgumentException("return type not double"); return Double.valueOf(v.trim()); }
+        if ("byte".equals(kind)) { if(rt!=Byte.TYPE&&rt!=Byte.class) throw new IllegalArgumentException("type not byte"); return Byte.valueOf(v.trim()); }
+        if ("short".equals(kind)) { if(rt!=Short.TYPE&&rt!=Short.class) throw new IllegalArgumentException("type not short"); return Short.valueOf(v.trim()); }
+        if ("char".equals(kind)) { if(rt!=Character.TYPE&&rt!=Character.class) throw new IllegalArgumentException("type not char"); String cv=v; if(cv.length()!=1) throw new IllegalArgumentException("char only one character"); return Character.valueOf(cv.charAt(0)); }
         if ("string".equals(kind)) { if(rt!=String.class&&rt!=CharSequence.class&&rt!=Object.class) throw new IllegalArgumentException("return type not String"); return v; }
         throw new IllegalArgumentException("unsupported returnSpec: "+kind);
+    }
+
+    /**
+     * 参数改写/字段置位规格（v5.0.2，纯逻辑桌面可测）。
+     * argSpec: {@code 0=boolean:true;1=int:0;2=string:text;3=null}
+     * fieldSpec: {@code couldReward=boolean:true;count=int:0}
+     * 值规格与 returnSpec 同口径（boolean/int/long/float/double/
+     * byte/short/char/string/null；void 不可作参数/字段值）。
+     * string 值可含 = 与 :，但不能含 ;（条目分隔符）。
+     * 任一条目非法/类型不符整单抛错，调用方不得部分改写后
+     * 还宣称成功；原参数数组不被修改，返回新数组。
+     */
+    public static String argSpecError(String spec) {
+        if (spec == null || spec.trim().isEmpty()) return null;
+        try { for (String vs : parseArgSpec(spec).values())
+                valueKindError(vs); return null; }
+        catch (Throwable t) { return "arg_rewrite " + t.getMessage(); }
+    }
+    public static String fieldSpecError(String spec) {
+        if (spec == null || spec.trim().isEmpty()) return null;
+        try { for (String vs : parseFieldSpec(spec).values())
+                valueKindError(vs); return null; }
+        catch (Throwable t) { return "field_set " + t.getMessage(); }
+    }
+    private static void valueKindError(String vs) {
+        String t = vs.trim(); int i = t.indexOf(':');
+        String kind = (i < 0 ? t : t.substring(0, i)).trim().toLowerCase();
+        if (!java.util.Arrays.asList("boolean","int","integer","long",
+                "float","double","byte","short","char","string","null")
+                .contains(kind))
+            throw new IllegalArgumentException("不支持的值规格: " + kind);
+        if ("void".equals(kind))
+            throw new IllegalArgumentException("void 不能作参数/字段值");
+        // 数值/布尔本身合法性借对应类型转换验（string/null 除外）
+        Class<?> c = "boolean".equals(kind) ? boolean.class
+            : "int".equals(kind) || "integer".equals(kind) ? int.class
+            : "long".equals(kind) ? long.class
+            : "float".equals(kind) ? float.class
+            : "double".equals(kind) ? double.class
+            : "byte".equals(kind) ? byte.class
+            : "short".equals(kind) ? short.class
+            : "char".equals(kind) ? char.class : String.class;
+        if (!"null".equals(kind)) convertReturn(vs, c);
+    }
+    private static java.util.Map<Integer,String> parseArgSpec(String spec) {
+        java.util.Map<Integer,String> out =
+                new java.util.LinkedHashMap<Integer,String>();
+        for (String item : spec.split(";", -1)) {
+            String t = item.trim();
+            if (t.isEmpty()) throw new IllegalArgumentException("空条目");
+            int eq = t.indexOf('=');
+            if (eq <= 0) throw new IllegalArgumentException(
+                    "条目须形如 0=boolean:true，收到: " + t);
+            int idx;
+            try { idx = Integer.parseInt(t.substring(0, eq).trim()); }
+            catch (Exception e) { throw new IllegalArgumentException(
+                    "参数下标须为整数: " + t); }
+            if (idx < 0 || idx > 255) throw new IllegalArgumentException(
+                    "参数下标越界: " + idx);
+            String vs = t.substring(eq + 1);
+            if (vs.trim().isEmpty()) throw new IllegalArgumentException(
+                    "参数 " + idx + " 缺值规格");
+            if (out.put(Integer.valueOf(idx), vs) != null)
+                throw new IllegalArgumentException("参数 " + idx + " 重复改写");
+        }
+        return out;
+    }
+    private static java.util.Map<String,String> parseFieldSpec(String spec) {
+        java.util.Map<String,String> out =
+                new java.util.LinkedHashMap<String,String>();
+        for (String item : spec.split(";", -1)) {
+            String t = item.trim();
+            if (t.isEmpty()) throw new IllegalArgumentException("空条目");
+            int eq = t.indexOf('=');
+            if (eq <= 0) throw new IllegalArgumentException(
+                    "条目须形如 couldReward=boolean:true，收到: " + t);
+            String name = t.substring(0, eq).trim();
+            if (!name.matches("[A-Za-z_$][A-Za-z0-9_$]*"))
+                throw new IllegalArgumentException("字段名非法: " + name);
+            String vs = t.substring(eq + 1);
+            if (vs.trim().isEmpty()) throw new IllegalArgumentException(
+                    "字段 " + name + " 缺值规格");
+            if (out.put(name, vs) != null)
+                throw new IllegalArgumentException("字段 " + name + " 重复置位");
+        }
+        return out;
+    }
+    /** 校验 argSpec 与某重载参数类型全兼容（装 Hook 前预检）。 */
+    public static void checkArgSpec(String spec, Class<?>[] paramTypes) {
+        if (spec == null || spec.trim().isEmpty()) return;
+        for (java.util.Map.Entry<Integer,String> e
+                : parseArgSpec(spec).entrySet()) {
+            int i = e.getKey().intValue();
+            if (paramTypes == null || i >= paramTypes.length)
+                throw new IllegalArgumentException(
+                        "参数下标 " + i + " 超出参数个数 "
+                        + (paramTypes == null ? 0 : paramTypes.length));
+            convertValue(e.getValue(), paramTypes[i]);
+        }
+    }
+    /** 返回改写后的新参数数组（原数组不动）；无规格返回原数组。 */
+    public static Object[] applyArgSpec(String spec, Object[] argv,
+                                        Class<?>[] paramTypes) {
+        if (spec == null || spec.trim().isEmpty()) return argv;
+        checkArgSpec(spec, paramTypes);
+        Object[] out = argv == null ? new Object[0] : argv.clone();
+        for (java.util.Map.Entry<Integer,String> e
+                : parseArgSpec(spec).entrySet()) {
+            int i = e.getKey().intValue();
+            if (i >= out.length) throw new IllegalArgumentException(
+                    "参数下标 " + i + " 超出实际参数个数 " + out.length);
+            out[i] = convertValue(e.getValue(), paramTypes[i]);
+        }
+        return out;
+    }
+    /** 在类层级里找字段（含 private/父类；接口字段为常量不取）。 */
+    public static java.lang.reflect.Field resolveField(Class<?> clazz,
+                                                      String name) {
+        for (Class<?> c = clazz; c != null; c = c.getSuperclass()) {
+            try { return c.getDeclaredField(name); }
+            catch (NoSuchFieldException e) { /* 继续父类 */ }
+            catch (Throwable t) { return null; }
+        }
+        return null;
+    }
+    /** 校验 fieldSpec 字段存在且值类型兼容（装 Hook 前预检）。 */
+    public static void checkFieldSpec(String spec, Class<?> clazz) {
+        if (spec == null || spec.trim().isEmpty()) return;
+        for (java.util.Map.Entry<String,String> e
+                : parseFieldSpec(spec).entrySet()) {
+            java.lang.reflect.Field f = resolveField(clazz, e.getKey());
+            if (f == null) throw new IllegalArgumentException(
+                    "类 " + (clazz == null ? "?" : clazz.getName())
+                    + " 无字段 " + e.getKey());
+            convertValue(e.getValue(), f.getType());
+        }
+    }
+    /**
+     * 对 thisObject 置字段（静态方法 this 为 null 时置声明类静态
+     * 字段）。全部条目先校验后逐个置位；任一失败抛错，已置的
+     * 不回滚（调用方打 HOOK_FAIL 明示，不假装全成功）。
+     * 返回置位个数。
+     */
+    public static int applyFieldSpec(String spec, Object target,
+                                     Class<?> declaringClass)
+            throws Exception {
+        if (spec == null || spec.trim().isEmpty()) return 0;
+        Class<?> base = target != null ? target.getClass()
+                : declaringClass;
+        checkFieldSpec(spec, base);
+        int n = 0;
+        for (java.util.Map.Entry<String,String> e
+                : parseFieldSpec(spec).entrySet()) {
+            java.lang.reflect.Field f = resolveField(base, e.getKey());
+            boolean isStatic = java.lang.reflect.Modifier.isStatic(
+                    f.getModifiers());
+            if (!isStatic && target == null)
+                throw new IllegalArgumentException(
+                        "字段 " + e.getKey() + " 非静态且无 this 对象");
+            f.setAccessible(true);
+            f.set(isStatic ? null : target,
+                    convertValue(e.getValue(), f.getType()));
+            n++;
+        }
+        return n;
+    }
+    /** 值规格转换（returnSpec 同口径，void 仅返回值）。 */
+    public static Object convertValue(String spec, Class<?> rt) {
+        if (spec != null && "void".equals(spec.trim().toLowerCase()))
+            throw new IllegalArgumentException("void 不能作参数/字段值");
+        return convertReturn(spec, rt);
     }
     public static String formatValue(Object v) {
         if (v==null) return "null";

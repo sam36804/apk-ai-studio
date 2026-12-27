@@ -1865,6 +1865,19 @@ test('v410','method_hook 配置往返与校验',async()=>{
  assert(!sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'foo',return_value:'int:0',log_args:true}).error,'校验误拒');
  assert(sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'foo',return_value:'bad:1'}).error,'坏返回值未拒');
 });
+test('v502','method_hook参数改写/字段置位配置往返与校验',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const list=sb.lpParse('x\t1\tcom.a\tmethod_hook\tH\tcom.a.Main\tonClose\t\t\t1\t(Z)Z\t0=boolean:true\tcouldReward=boolean:true\n');
+ assert(list[0].argSpec==='0=boolean:true'&&list[0].fieldSpec==='couldReward=boolean:true','新列解析错 '+JSON.stringify(list[0]));
+ const back=sb.lpParse(sb.lpSerialize(list))[0];
+ assert(back.argSpec===list[0].argSpec&&back.fieldSpec===list[0].fieldSpec,'新列往返错');
+ assert(!sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'onClose',arg_rewrite:'0=boolean:true',field_set:'couldReward=boolean:true'}).error,'合法规格误拒');
+ assert(sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'onClose',arg_rewrite:'0=boolean:yes'}).error,'坏arg未拒');
+ assert(sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'onClose',arg_rewrite:'0=void'}).error,'void arg未拒');
+ assert(sb.validatePluginCfg({action:'create',type:'method_hook',cls:'com.a.Main',method:'onClose',field_set:'1x=boolean:true'}).error,'坏字段名未拒');
+ assert(sb.validatePluginCfg({action:'create',type:'method_log',cls:'com.a.Main',method:'onClose',field_set:'couldReward=boolean:true'}).error,'method_log带field_set未拒');
+ assert(sb.lpSearchText(list[0]).indexOf('couldreward')>=0,'fieldSpec应可搜');
+});
 
 test('v411','流式空/错误/纯文本/只有思考不假完成，429详情保留',async()=>{
  const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
@@ -1888,6 +1901,31 @@ test('v411','流式空/错误/纯文本/只有思考不假完成，429详情保�
  r=await one([['chunk',200,'data: {"choices":[{"delta":{"content":"好"}}]}'],['done',200,'']]);
  assert(r.ok&&JSON.parse(r.body).choices[0].message.content==='好','正常流式被误杀 '+JSON.stringify(r));
 });
+test('v510','悬浮窗录制配置往返/校验/导入解析',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const spec='#rule v1 pkg=com.a vc=7 shadow=1\nstep\t0\thide\t\tid=ad_close;text=;desc=;cls=;path=;list=;x=1;y=2\t80\t1\t8000\tgone\t\n';
+ const list=sb.lpParse('r1\t1\tcom.a\tui_rule\t录制规则\t\t\t\t\t0\t\t\t\t'+spec.replace(/\t/g,'\\t').replace(/\n/g,'\\n')+'\n');
+ assert(list[0].type==='ui_rule'&&list[0].ruleSpec===spec,'ui_rule解析错 '+JSON.stringify(list[0]));
+ assert(sb.lpParse(sb.lpSerialize(list))[0].ruleSpec===spec,'ruleSpec往返错');
+ assert(sb.ruleSpecSummary(spec).indexOf('影子')>=0,'摘要应报影子');
+ assert(!sb.validatePluginCfg({action:'create',type:'recorder',target:'com.a'}).error,'recorder合法误拒');
+ assert(sb.validatePluginCfg({action:'create',type:'recorder'}).error,'recorder无target未拒');
+ assert(sb.validatePluginCfg({action:'create',type:'ui_rule',target:'com.a'}).error,'ui_rule无rule_spec未拒');
+ assert(!sb.validatePluginCfg({action:'create',type:'ui_rule',target:'com.a',rule_spec:spec}).error,'ui_rule合法误拒');
+ // 导入分片：构造事件文本 -> base64 分片 -> 解析验 CRC
+ const evText='#rec v1 pkg=com.a vc=7 n=1\nclick\tcom.a.Main\tbtn\t确定\t\tandroid.widget.Button\t\t\t1\t2\t1\t0\t0\t0\n';
+ const b64=Buffer.from(evText,'utf8').toString('base64');
+ const crc=sb.crc32HexJs(evText);
+ const half=Math.ceil(b64.length/2);
+ const log='x RECORDER_EXPORT sess1 1/2 '+crc+' '+b64.slice(0,half)+'\ny RECORDER_EXPORT sess1 2/2 '+crc+' '+b64.slice(half)+'\n';
+ const parsed=sb.parseRecorderExport(log);
+ assert(parsed.text===evText,'分片拼装错 '+JSON.stringify(parsed));
+ assert(sb.parseRecorderExport('x RECORDER_EXPORT sess1 1/2 '+crc+' '+b64.slice(0,half)).error,'缺片未拒');
+ assert(sb.parseRecorderExport(log.replace(crc,'00000000')).error,'CRC坏未拒');
+ assert(sb.parseRecorderExport('no recorder here').error,'无导出未拒');
+ assert(sb.TOOL_SPECS.recorder_import&&sb.TOOL_SPECS.recorder_import.category==='plugin','recorder_import工具规格');
+});
+
 test('v411','流式无数据超时：长回答不掐、超时等确认才settle',async()=>{
  const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
  let id='';sb.B.httpPostStream=(u,h,b,i)=>{id=i};sb.B.httpCancel=()=>{};
@@ -2109,7 +2147,7 @@ test('v4427','只读白名单收紧:路径命令/环境赋值/sort-o/tail-F绕�
  assert(ro('tail -n 5 app.log'),'tail -n仍只读');
  assert(ro('tail --lines=5 app.log'),'tail --lines仍只读');
  assert(ro('ls -la; du -sh .'),'普通ls/du仍只读');
- assert(html.indexOf("CAPABILITY_VERSION='cap-9'")>=0,'cap-9能力版本');
+ assert(html.indexOf("CAPABILITY_VERSION='cap-12'")>=0,'cap-12能力版本');
 });
 
 

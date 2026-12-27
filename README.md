@@ -1,3 +1,33 @@
+## v5.1.1（versionCode 122：悬浮窗录制独立页，Eva）
+- 基线 v5.1.0/code121。用户反馈：工具箱点「悬浮窗录制」跳转到插件中心。根因入口 onclick 写成 openPluginCenter()，录制卡又埋在插件中心里、目标包名还要用下方插件表单的输入框。
+- 修复：新增独立页 page-recorder，工具箱入口改 openRecorder() 直达；录制页自带目标包名输入（已选应用自动带入）、建录制插件/导入生成规则/强停重启目标，插件中心只留入口按钮管已生成插件开关与编辑；recorderResult/recPkg 全局唯一 id，页标题与底栏归工具箱。
+- 验证：assemble OK 650341 bytes APP_VERSION=5.1.1；BUILD_OK/VERIFY_OK code122/5.1.1、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 989 PASS（987+V511JavaTest 2：入口直达不跳插件中心/独立页唯一id/版本一致）。公开版无个人提示词，个人版盲注入哈希一致未上传。未上传 GitHub，先发原文件。
+- 真机未验：工具箱点悬浮窗进独立页、包名自动带入、建插件/导入、覆盖升级。
+## v5.1.0（versionCode 121：悬浮窗录制生成插件，Eva）
+- 基线 v5.0.2/code120。详细计划见 悬浮窗录制_详细计划.md。双信号录制+意图状态机+分级生成，宁可停下不乱点。
+- 录制：新插件类型 recorder（须目标包名），注入后目标 Activity 顶部挂悬浮控制条（开始/暂停/标记/结束，长按拖动，控制区外不拦截触摸）；Hook View.performClick+Activity 跳转+dispatchTouchEvent 触摸坐标兜底（Flutter/自绘低置信），点击描边高亮，密码不录（脱敏双查），事件封顶 500。
+- 理解/生成：RecordEngine 纯逻辑选择器四维评分（唯一/稳定/语义/位置最后）、意图状态机（触发+选择器+动作+成功判据+超时）、标记/广告模式生成 hide 动态规则、普通点击成 click 链、列表容器指纹、Hook 模板只建议不自动生成；低置信步默认禁用，生成 ui_rule 默认影子试跑。
+- 执行：ui_rule 注入层扫描匹配，影子只描边+RECORDER_SHADOW，命中多/零/低置信停步 RECORDER_STOP，版本指纹不一致降影子，健康度日志；配置新增 ruleSpec 第 14 列（旧兼容、身份键含规格、门控沿用）。
+- 闭环：结束录制分片导出 RECORDER_EXPORT（CRC 校验），插件中心「导入录制生成规则」+工具箱悬浮窗录制入口；AI 工具 recorder_import（preview/generate）+ lsposed_plugin_save 扩 recorder/ui_rule/rule_spec，能力版本 cap-12。复用 method_hook arg_rewrite/field_set（cap-11）不动。
+- 验证：assemble OK APP_VERSION=5.1.0；BUILD_OK/VERIFY_OK code121/5.1.0、正式证书 b8967ac6 可覆盖；run_all root 与 nobody 均 987 PASS（977+V510JavaTest 9+JS v510 1）。公开版无个人提示词，个人版盲注入哈希一致未上传。未上传 GitHub，先发原文件。
+- 真机未验：悬浮条挂载/拖动、点击录制与描边、导出导入、影子/正式执行、覆盖升级。无障碍兜底未做（下版），Flutter 只有坐标低置信须确认。
+## v5.0.2（versionCode 120：method_hook 参数改写+字段置位、CI 沙箱修复，Eva）
+- 基线 v5.0.1/code119。真机取证：插件注入与探针命中正常，但 method_hook 只能改返回值，改不了 close(Z) 的 isEnded 参数、也置不了 couldReward 字段，广告奖励链打在改不动的点上。
+- 参数改写 arg_rewrite：规格 `0=boolean:true;1=int:0`，Hook 拦截后调用原方法前替换对应下标参数（chain.proceed(新参数)），原参数数组不动；装 Hook 前按重载参数类型预检，不兼容重载跳过打 HOOK_FAIL。
+- 字段置位 field_set：规格 `couldReward=boolean:true`，方法被调用时先置 this 对象字段（父类 private 字段可达，静态方法置静态字段）再走原逻辑；装 Hook 前校验字段存在与值类型。两者都以被 Hook 方法被调用为前提，方法从不被调用不会触发，系统提示已明示选链路必经方法挂载。
+- 全链路接线：配置新增两列（旧配置兼容）、身份键含新规格（改规格旧 Hook 门控）、插件中心输入/编辑/列表/搜索、lsposed_plugin_save 的 arg_rewrite/field_set 参数与校验、AI 列表回显、能力版本 cap-11。值规格扩 byte/short/char。
+- CI 沙箱修复：套 fix-v50-ci-sandbox-000.patch，沙箱命令把副本目录 chmod 000 后提交前扫描补属主权限，普通用户（CI/App uid）不再整单未提交；原区扫描不改权限。
+- 验证：assemble OK 637581 bytes APP_VERSION=5.0.2；BUILD_OK/VERIFY_OK code120/5.0.2、正式证书 b8967ac6 可覆盖；run_all root 与 nobody 普通用户均 977 PASS（969+V502JavaTest 7+JS v502 1，含沙箱000目录普通用户提交）。公开版无个人提示词，个人版盲注入哈希一致未上传。
+- 真机未验：arg_rewrite/field_set 在目标进程实际改参/置字段与 isEnded 变 true、覆盖升级。未上传 GitHub，先发原文件。
+## v5.0.1（versionCode 119：真机 OOM 闪退修复，Eva）
+- 基线 v5.0/code118。真机记录（v4.4.30 会话）17:11 SESSION START 堆基线 477MB/512MB、线程 47（initFlight 在 onCreate，非冷启动：同进程 Activity 重建，旧实例 retained）；listProjects 两次并行、堆冲 504MB；method_detail 被内存守卫拒（534MB）后 smali_export 把守卫拒绝当索引不可用、回退整份读 dex 建第二份索引，492MB→511MB，main 线程 OOM 16 字节崩。重启冷启动堆 2MB，listProjects 后 235MB、12 秒后 5MB（启动临时分配可回收）。
+- 根因修复：重型工具入口统一守卫（高压清 dex 索引缓存+GC 落飞行记录，临界且建索引类明示拒绝不执行；analyze/search/dex_search 清后走逐文件守卫）；守卫拒绝统一前缀，unified/smali_export/smali_patch 识别后绝不回退逐 dex 整份试探；readGuardedFile 临界堆整份读一律拒绝；smali_patch 过守卫+guarded 读。
+- retained 修复：Xposed 监听器改弱引用当前 Activity（旧匿名监听器捕获首个 MainActivity 被框架静态持有，旧 WebView/Bridge/dex 缓存永不释放，onTrimMemory 清的是新实例空缓存）；onDestroy 清 dex 缓存/JS 队列；JS 回调队列封顶 1000 条/8M 字（终结回调不丢）；DexIndex xref 存储总量封顶 200000 条、字符串缓存字符封顶、常驻估算超 128MB 或高压时索引只用不留缓存。
+- 启动降载：JS refreshProjects/refreshApps 在途合并（不再两次并行 listProjects），Java 侧单飞锁兜底，dirSize 改迭代遍历；manifestInfo 走 guarded 读。
+- 飞行记录 SESSION 标注 activitySeq/processAgeMs/heapBaseline 与冷启动/非冷启动高压基线，DESTROY 行带堆数字。能力版本 cap-10。未上传 GitHub，先发原文件。
+- 验证：assemble OK 632377 bytes APP_VERSION=5.0.1；BUILD_OK/VERIFY_OK code119/5.0.1、正式证书 b8967ac6 可覆盖；run_all RUN_ALL_OK 969 PASS（963+V501JavaTest 6）。公开版无个人提示词，个人版盲注入哈希一致未上传；源码包扫无私人域名/邮箱/局域网 IP/个人提示词/钥匙。
+- 真机未验：高压基线下重型工具拒绝文案与堆回落、Activity 重建后旧实例释放、覆盖升级（覆盖会杀正在跑任务，先等停下再装）。
+- 产物：公开版 APK_AI工坊_v5.0.1.apk 1530128 字节 sha256 cd66389c252521859d3a81205ada5650fc43c9007953e81c07615730842248d6；个人版 1538392 字节 sha256 4a4b64b27fcb67628f08815f6f886e17a06c6c05abe687523cf20137c1454b7e，盲注入哈希一致、正式证书，未上传。
 ## v5.0（versionCode 118：正式版，Eva）
 - 基线 v4.4.30/code117。用户要求版本号改 5.0 并上传 GitHub（含 Release）。versionName 字面 5.0、versionCode 118，build.sh 版本格式放宽为 x.y/x.y.z，界面 APP_VERSION、闪退/任务检测导出标题、版本一致性测试同步。
 - 自 GitHub v4.4.24 以来合入：闪退/中断持续落盘记录与导出（v4.4.25）；只读命令默认不进沙箱、沙箱失败不中断任务链、长任务保活（v4.4.26）；重型工具并行 OOM 修复——xref 封顶、统一搜索降载、重型串行、smali 整类导出封顶、白名单绕过修复、CI 夹具修复（v4.4.27）；任务断点恢复+任务检测页（v4.4.28）；任务链中断记录、失败保留断点、空响应重试、断点恢复跳过 Planner 重规划、运行心跳（v4.4.29）；dex_search OOM 守卫、插件模式 cd/for 只读组合、切后台保活（v4.4.30）。

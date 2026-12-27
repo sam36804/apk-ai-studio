@@ -74,6 +74,41 @@ public final class MemoryGuard {
         return r.totalMemory() - r.freeMemory();
     }
     public static long maxHeap() { return Runtime.getRuntime().maxMemory(); }
+    /** 建 dex 索引类重型工具：临界堆时必须拒绝（清缓存+GC 后仍临界）。
+     *  analyze/search_workspace/dex_search 只清缓存降载后继续走各自
+     *  逐文件守卫（可部分结果），不在此列。v5.0.1：smali_export 入口
+     *  此前无守卫，索引守卫拒绝又被当"索引不可用"回退整份读 dex
+     *  重建第二份索引，492MB/512MB 时把 main 线程顶到 OOM。 */
+    public static boolean heavyMustRefuse(String what, long usedBytes,
+                                          long maxBytes) {
+        if (!heapCritical(usedBytes, maxBytes)) return false;
+        return "dex_index".equals(what) || "unified_search".equals(what)
+                || "dex_xref".equals(what) || "method_detail".equals(what)
+                || "smali_export".equals(what) || "smali_patch".equals(what)
+                || "dex_context".equals(what);
+    }
+    /** 守卫拒绝统一前缀：调用方据此识别"守卫拒绝"与普通索引失败，
+     *  守卫拒绝绝不回退逐 dex 整份试探（那正是要防的 OOM 路径）。 */
+    public static final String GUARD_REFUSAL_PREFIX = "内存守卫：";
+    public static boolean isGuardRefusal(String msg) {
+        return msg != null && msg.startsWith(GUARD_REFUSAL_PREFIX);
+    }
+    public static String heavyRefuseMessage(String what, long usedBytes,
+                                            long maxBytes) {
+        return GUARD_REFUSAL_PREFIX + "堆已用 " + usedBytes + "/" + maxBytes
+                + "（已清 dex 索引缓存并 GC 仍临界），暂不执行重型工具 "
+                + what + " 以防 OOM 闪退；未执行、未回退整份读 dex，"
+                + "请等任务停下/关掉其他应用或重开 App 释放堆后重试";
+    }
+    /** dex 索引缓存常驻估算上限：超限只用不留（租约释放即关），
+     *  防单条目缓存本身长期占住大半堆（v5.0.1 retained 修复）。 */
+    public static final long DEX_CACHE_MAX_RETAINED_BYTES =
+            128L * 1024 * 1024;
+    public static boolean shouldRetainDexCache(long usedBytes, long maxBytes,
+                                               long estimatedBytes) {
+        if (estimatedBytes > DEX_CACHE_MAX_RETAINED_BYTES) return false;
+        return !heapPressure(usedBytes, maxBytes);
+    }
     /** 明示文案：带实际数字，用户/Agent 能判断是降载拒绝而非假失败。 */
     public static String refuseMessage(String what, long incomingBytes) {
         return "内存守卫拒绝整份驻留 " + what + "（" + incomingBytes

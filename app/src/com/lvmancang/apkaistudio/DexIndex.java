@@ -63,7 +63,8 @@ public class DexIndex implements AutoCloseable {
             + "invoke-custom 的 call_site 目标与 const-method-handle/const-method-type 的目标"
             + "（只计数不解析）、反射等运行时字符串引用。结构引用（继承/实现/字段类型/方法签名）"
             + "单独列在 structuralRefs，不混入代码引用。"
-            + "每目标存储的 Ref 封顶 500 条（防大包索引常驻爆堆），"
+            + "每目标存储的 Ref 封顶 500 条、存储总量封顶 200000 条"
+            + "（防大包索引常驻爆堆），"
             + "totalCodeRefs 为真实总数，超出封顶时 truncated=true。";
 
     /** 反汇编覆盖范围。 */
@@ -82,6 +83,11 @@ public class DexIndex implements AutoCloseable {
     /** 每 target 常驻存储 Ref 上限（v4.4.27）：真实总数另存计数表，
      *  超出只计数不存 Ref 对象，索引常驻内存与引用热度解耦。 */
     public static final int XREF_STORE_CAP = 500;
+    /** xref 存储 Ref 总量上限（v5.0.1）：每 target 500 条封顶挡不住
+     *  target 数量本身（大包几十万 target × Ref+字符串可常驻数百 MB，
+     *  是 retained 堆主嫌疑）。总量超限只计数不存，totalCodeRefs
+     *  仍真实、truncated 仍正确。 */
+    public static final int XREF_TOTAL_STORE_CAP = 200000;
 
     // ------------------------------------------------------------------ 数据模型
 
@@ -261,6 +267,8 @@ public class DexIndex implements AutoCloseable {
     private final Map<String, Integer> methodXrefCounts = new HashMap<String, Integer>();
     private final Map<String, Integer> fieldXrefCounts = new HashMap<String, Integer>();
     private final Map<String, Integer> stringXrefCounts = new HashMap<String, Integer>();
+    private int storedRefCount;
+    private long stringPoolChars;
 
     /** 文件窗口源单窗大小（字节）。 */
     public static final int FILE_WINDOW_BYTES = 65536;
@@ -388,6 +396,7 @@ public class DexIndex implements AutoCloseable {
             try {
                 String s = dex.string(i);
                 Integer c = stringPoolCount.get(s);
+                if (c == null) stringPoolChars += s.length();
                 stringPoolCount.put(s, c == null ? 1 : c + 1);
             } catch (IllegalArgumentException e) {
                 stats.skippedMalformedIds++;
@@ -684,7 +693,9 @@ public class DexIndex implements AutoCloseable {
             list = new ArrayList<Ref>();
             map.put(key, list);
         }
-        if (list.size() >= XREF_STORE_CAP) return; // 只计数，不再存 Ref
+        if (list.size() >= XREF_STORE_CAP
+                || storedRefCount >= XREF_TOTAL_STORE_CAP)
+            return; // 只计数，不再存 Ref（单 target/总量双封顶）
         Ref r = new Ref();
         r.dexIndex = dex.index;
         r.fromClass = fromClass;
@@ -696,7 +707,23 @@ public class DexIndex implements AutoCloseable {
         r.target = target == null ? key : target;
         r.via = via;
         list.add(r);
+        storedRefCount++;
     }
+
+    /** 常驻估算字节（粗估，供缓存保留决策）：字符串池字符+各表条目
+     *  +存储 Ref。只用于封顶判断，不冒充精确堆占用。 */
+    public long estimatedRetainedBytes() {
+        long est = stringPoolChars * 2L
+                + (long) stringPoolCount.size() * 64L
+                + (long) classes.size() * 256L
+                + (long) methods.size() * 256L
+                + (long) fields.size() * 256L
+                + (long) distinctTypes.size() * 80L
+                + (long) storedRefCount * 192L
+                + (long) dexes.size() * 1024L * 1024L;
+        return est;
+    }
+    public int storedRefCount() { return storedRefCount; }
 
     private static int xrefCount(Map<String, Integer> counts, String key) {
         Integer c = counts.get(key);
@@ -2315,6 +2342,11 @@ public class DexIndex implements AutoCloseable {
         final int classCount, classDefsOff;
         private final Map<Integer, String> stringCache = new HashMap<Integer, String>();
         private static final int MAX_CACHED_STRINGS = 4096;
+        // 字符总量封顶（v5.0.1，同 DexTools 口径）：只封条数时
+        // 4096 条超长串可常驻数十 MB 且随索引缓存长期保留
+        private static final int MAX_CACHED_CHARS = 2 * 1024 * 1024;
+        private static final int MAX_CACHED_STRING_CHARS = 65536;
+        private int cachedChars;
 
         DexFile(int index, Source src) {
             this.index = index;
@@ -2458,8 +2490,15 @@ public class DexIndex implements AutoCloseable {
             int[] cur = {(int) off};
             src.readUleb128(cur); // utf16 长度
             String s = src.decodeMutf8(cur[0]);
-            if (stringCache.size() >= MAX_CACHED_STRINGS) stringCache.clear();
-            stringCache.put(idx, s);
+            if (s.length() <= MAX_CACHED_STRING_CHARS) {
+                if (stringCache.size() >= MAX_CACHED_STRINGS
+                        || cachedChars + s.length() > MAX_CACHED_CHARS) {
+                    stringCache.clear();
+                    cachedChars = 0;
+                }
+                stringCache.put(idx, s);
+                cachedChars += s.length();
+            }
             return s;
         }
 

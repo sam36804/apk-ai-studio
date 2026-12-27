@@ -129,6 +129,7 @@
     <div class="tool" onclick="navTool('test','logCard')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
     <div class="tool" onclick="navTool('test','packCard')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
     <div class="tool" onclick="openPluginCenter()"><span class="ico">🪝</span><b>插件中心</b><span>打开/关闭 · 按目标分组</span></div>
+    <div class="tool" onclick="openRecorder()"><span class="ico">🎬</span><b>悬浮窗录制</b><span>录操作生成隐藏/点击插件 · 影子试跑</span></div>
     <div class="tool" onclick="navTool('analysis','mfCard')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
     <div class="tool" onclick="navTool('files','snapCard')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
   </div>
@@ -328,6 +329,19 @@
     <div class="row"><button class="ghost" onclick="appAct('launch')">启动</button><button class="ghost" onclick="appAct('forceStop')">强制停止</button><button class="ghost" onclick="appAct('clearData')">清除数据</button></div></div>
 </section>
 
+<!-- 悬浮窗录制 v5.1.1 独立页（工具箱入口直达，不经插件中心） -->
+<section class="page" id="page-recorder">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🎬 悬浮窗录制</b></div>
+  <div class="card"><div class="label">🎬 录操作生成插件</div>
+    <div class="small">① 填目标包名（已选应用会自动带入），点「建录制插件」；② 强停重启目标应用，顶部出现录制控制条；③ 点开始，正常操作（广告/弹窗先点它、再点标记=生成隐藏规则），点暂停可暂停记录，点结束导出；④ 回这里点「导入录制生成规则」。生成的是影子试跑规则：只描边+日志不真点，确认命中正确后到插件中心编辑规则把 shadow=1 改 shadow=0 才正式执行。低置信步默认禁用，命中多/零停步，密码不录，宁可停下不乱点。</div>
+    <input type="text" id="recPkg" placeholder="目标包名，如 com.example.app">
+    <div class="row"><button onclick="recorderCreateUi()">建录制插件</button>
+    <button class="ghost" onclick="recorderImportUi()">导入录制生成规则</button></div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button>
+    <button class="ghost" onclick="openPluginCenter()">去插件中心管插件</button></div>
+    <pre id="recorderResult" style="white-space:pre-wrap"></pre></div>
+</section>
+
 <!-- 插件中心 -->
 <section class="page" id="page-plugin">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🪝 插件中心</b></div>
@@ -344,13 +358,16 @@
     <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button>
     <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
     <div class="small" style="margin-top:6px">选定应用后工坊会自动检测作用域，未勾选时右上角弹窗一键勾选（框架确认框需你确认）；也可手动勾（模块→APK AI 工坊→作用域→勾目标应用）。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
+  <div class="card"><div class="label">🎬 悬浮窗录制生成插件</div>
+    <div class="small">录制入口在工具箱「悬浮窗录制」独立页：建录制插件、导入生成规则都在那里；这里只管已生成的插件开关与编辑（shadow=1 改 shadow=0 正式执行）。</div>
+    <div class="row"><button onclick="openRecorder()">打开悬浮窗录制</button></div></div>
   <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
-    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志；方法 Hook：可记录参数并按规格修改返回值（类型不符不替换、打 HOOK_FAIL）。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
+    <div class="small">探针：注入后打 BRIDGE_OK 日志。方法日志：Hook 指定方法打日志；方法 Hook：可记录参数并按规格改返回值、改写参数（arg_rewrite 如 0=boolean:true）、置 this 字段（field_set 如 couldReward=boolean:true），类型不符不执行、打 HOOK_FAIL。屏幕提示：注入后打开目标应用弹 Toast（默认「注入成功」，可改文字），最直观验证插件是否生效。目标包名留空=所有已勾作用域。插件中心列表点「编辑」可改已有插件，保存后重启目标生效。</div>
     <input type="text" id="lpName" placeholder="插件名，如 BRIDGE_OK 探针">
     <input type="text" id="lpPkg" placeholder="目标包名（留空=所有作用域）">
-    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook（参数/返回值）</option><option value="ui_probe">运行时探针（控件树+性能）</option></select></div>
+    <div class="row"><select id="lpType" style="flex:1;margin:0"><option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option><option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook（参数/返回值）</option><option value="ui_probe">运行时探针（控件树+性能）</option><option value="recorder">悬浮窗录制</option><option value="ui_rule">录制规则（隐藏/自动点击）</option></select></div>
     <input type="text" id="lpText" placeholder="提示文字（屏幕提示用，留空=注入成功）">
-    <input type="text" id="lpCls" placeholder="类名（方法插件用）"><input type="text" id="lpMethod" placeholder="方法名（方法插件用）"><input type="text" id="lpSignature" placeholder="签名过滤（可选，如 (Ljava/lang/String;I)Z，留空=全部重载）"><input type="text" id="lpReturn" placeholder="返回值（method_hook，如 boolean:true / int:0 / string:text / null，留空不替换）"><label class="small"><input type="checkbox" id="lpLogArgs"> 记录方法参数与原返回值</label>
+    <input type="text" id="lpCls" placeholder="类名（方法插件用）"><input type="text" id="lpMethod" placeholder="方法名（方法插件用）"><input type="text" id="lpSignature" placeholder="签名过滤（可选，如 (Ljava/lang/String;I)Z，留空=全部重载）"><input type="text" id="lpReturn" placeholder="返回值（method_hook，如 boolean:true / int:0 / string:text / null，留空不替换）"><input type="text" id="lpArgSpec" placeholder="参数改写（method_hook，如 0=boolean:true;1=int:0，留空不改）"><input type="text" id="lpFieldSpec" placeholder="字段置位（method_hook，如 couldReward=boolean:true，留空不置）"><label class="small"><input type="checkbox" id="lpLogArgs"> 记录方法参数与原返回值</label><input type="text" id="lpRuleSpec" placeholder="规则规格（ui_rule 用，导入录制自动生成；shadow=1 影子试跑，改 shadow=0 正式执行）">
     <input type="hidden" id="lpEditId">
     <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
     <button class="ghost" id="lpCancelEdit" onclick="lsposedCancelEdit()" style="display:none">取消编辑</button></div>

@@ -53,6 +53,7 @@ final class ToolSpecs {
         put("lsposed_plugin_list", "plugin", true, 60, false, false);
         put("lsposed_plugin_save", "plugin", false, 60, true, false);
         put("lsposed_probe_log", "plugin", true, 60, false, false);
+        put("recorder_import", "plugin", false, 60, true, false);
         put("smali_export", "apk", true, 300, false, false);
         put("smali_validate", "apk", true, 60, false, false);
         put("smali_patch_method", "apk", false, 300, true, true);

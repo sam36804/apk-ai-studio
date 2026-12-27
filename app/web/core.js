@@ -6,7 +6,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='5.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='5.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -482,6 +482,7 @@ var TOOL_SPECS={};
 ["lsposed_plugin_list", "plugin", 1, 60, 0, 0],
 ["lsposed_plugin_save", "plugin", 0, 60, 1, 0],
 ["lsposed_probe_log", "plugin", 1, 60, 0, 0],
+["recorder_import", "plugin", 0, 60, 1, 0],
 ["smali_export", "apk", 1, 300, 0, 0],
 ["smali_validate", "apk", 1, 60, 0, 0],
 ["smali_patch_method", "apk", 0, 300, 1, 1],
@@ -496,7 +497,7 @@ function toolSpec(name){return TOOL_SPECS[name]||null}
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-9'; // cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-12'; // cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -1263,7 +1264,8 @@ function workModeSystemPrompt(mode){
   '目标 APK 不修改、不重打包、不重装。工坊本身是 LSPosed 模块：用户在 LSPosed 启用工坊并勾选目标应用作用域后，插件配置注入目标进程工作。'+
   '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe、方法日志 method_log 填 cls+method，或屏幕提示 toast 填 text 提示文字默认注入成功，或运行时探针 ui_probe（控件树+性能快照写日志）；target 填目标包名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
   '改包类工具（write_file/replace_text/pack_apk/install_apk/manifest_edit/dex_replace_string 等）、MCP 工具已被系统拦截，run_command 只允许只读命令（写文件重定向、rm/mv/cp 写工作区、pm install、sed -i、解包打包等会被拦截并明示原因）；拦截在前端与 Java 桥层双重执行（任务模式随桥调用传给 Java），但 shell 判定是启发式而非沙箱，不要尝试绕过，也不要建议改包；用户要改包时请他切回改包模式发新任务。'+
-  '插件能力边界如实说明：插件类型有探针、方法日志、method_hook、toast 与 ui_probe（只读控件树/性能快照，无悬浮无截图）；method_hook 可记录参数并按 return_value 规格（boolean/int/long/float/double/string/null/void）改返回值，类型不符不替换并打 HOOK_FAIL；不能任意改逻辑，超出能力时明示做不到，不要假装已实现。'+
+  '插件能力边界如实说明：插件类型有探针、方法日志、method_hook、toast、ui_probe（只读控件树/性能快照）、recorder 悬浮窗录制与 ui_rule 录制规则；悬浮窗录制流程：lsposed_plugin_save type=recorder target=目标包名建录制插件→用户重启目标，顶部控制条点开始、正常操作（广告/弹窗先点它再点标记生成隐藏规则）、点结束→recorder_import action=preview 预览每步置信、generate 生成 ui_rule（默认影子试跑只描边不执行，确认 RECORDER_SHADOW 命中正确后才改 shadow=0 正式执行）；选择器四维评分（唯一/稳定/语义/位置最后），低置信步默认禁用，命中多/零停步，版本指纹不一致降影子，密码不录，Flutter/自绘只有坐标低置信须确认，宁可停下不乱点，不要宣称已自动执行。'+
+  'method_hook 可记录参数并按规格改返回值（return_value）、改写参数（arg_rewrite 如 0=boolean:true，调用原方法前替换对应下标参数）、置 this 字段（field_set 如 couldReward=boolean:true，方法被调用时先置字段再走原逻辑，静态方法置静态字段）；值规格 boolean/int/long/float/double/byte/short/char/string/null，类型不符/字段不存在不执行并打 HOOK_FAIL。注意：字段置位与参数改写都以被 Hook 方法被调用为前提，方法从不被调用时不会触发，应选链路上必经的方法（如 onClose）挂 field_set/arg_rewrite；不能任意改逻辑、不能阻止第三方 Activity 启动，超出能力时明示做不到，不要假装已实现。'+
   '选定应用后工坊会检测作用域并在未勾选时右上角弹窗一键勾选（框架确认框需用户确认）；未弹窗时引导用户重选应用触发检测或在 LSPosed 手动勾。'+
   '双向同步：你新建/启停/删除的插件会同步显示在插件中心（按目标包分组，用户可用开关打开/关闭、整组开关、搜索）；用户在插件中心改的开关你用 lsposed_plugin_list 能读到最新状态（分组报已打开/已关闭数）。保存结果若报同步失败/partial/file_only，不得宣称已生效，先点插件中心「重试同步」并确认 LSPosed 模块总开关已启用。';
   return '当前任务工作模式：改包模式（本任务内锁定）。修改工作区 APK 内容后打包签名并重新安装，走改→pack_apk→install_apk 闭环。'+
@@ -1699,8 +1701,8 @@ if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
   setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
 else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
-var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
-var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',recorder:'悬浮窗录制',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',recorder:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
 function switchPage(p){
   var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
@@ -1713,6 +1715,7 @@ function switchPage(p){
   if(p==='task'&&typeof renderTaskCenter==='function')renderTaskCenter();
   if(p==='diagnose'&&typeof renderDiagnose==='function')renderDiagnose();
   if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
+  if(p==='recorder'&&typeof recorderPrefill==='function')recorderPrefill();
 }
 function navTool(page,cardId){
   switchPage(page);

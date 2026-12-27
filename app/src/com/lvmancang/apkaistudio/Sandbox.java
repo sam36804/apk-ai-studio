@@ -211,11 +211,34 @@ public final class Sandbox {
 
     private static Manifest scan(File root, boolean hash, Limits limits)
             throws Exception {
+        return scan(root, hash, limits, false);
+    }
+
+    /**
+     * repairOwnerPerms=true 只用于命令后的隔离区副本扫描：命令把副本里
+     * 自己建的目录 chmod 000（app 属主）时，非 root 下 listFiles 直接
+     * 返回 null，旧版整单抛「目录不可读」未提交（本地 root 跑测试绕过
+     * 权限假绿，CI 普通用户必挂）。现先补属主 rwx 再扫，记录的 perms
+     * 同步补上 u+rwx，提交后目录为 0700 而非 000（否则提交后复核扫
+     * 原区同样读不了）；文件无读权限时只补属主读（不加执行位）。
+     * 原区基线/复核扫描不传 true，绝不擅自改原区权限；root 属主等
+     * 补不动的仍抛错拒绝提交，不假装已扫。
+     */
+    private static Manifest scan(File root, boolean hash, Limits limits,
+                                 boolean repairOwnerPerms) throws Exception {
         Manifest m = new Manifest();
         List<File> stack = new ArrayList<File>();
         stack.add(root);
         while (!stack.isEmpty()) {
             File dir = stack.remove(stack.size() - 1);
+            if (repairOwnerPerms
+                    && (!dir.canRead() || !dir.canExecute())) {
+                chmodOwnerRwx(dir);
+                if (!dir.equals(root)) {
+                    Entry de = m.entries.get(relOf(root, dir));
+                    if (de != null && de.perms >= 0) de.perms |= 0700;
+                }
+            }
             File[] kids = dir.listFiles();
             if (kids == null)
                 throw new IOException("目录不可读: " + dir.getAbsolutePath());
@@ -253,7 +276,14 @@ public final class Sandbox {
                         throw new LimitException("总字节超过沙箱上限 "
                                 + limits.maxBytes + "（已数到 " + m.bytes
                                 + "），拒绝执行；可 sandbox=false 显式直跑");
-                    if (hash) e.hash = sha256Hex(f);
+                    if (hash) {
+                        if (repairOwnerPerms && !f.canRead()) {
+                            try { f.setReadable(true, true); }
+                            catch (Exception ignored) {}
+                            if (e.perms >= 0) e.perms |= 0400;
+                        }
+                        e.hash = sha256Hex(f);
+                    }
                 } else {
                     e.kind = K_SPECIAL;
                 }
@@ -989,7 +1019,7 @@ public final class Sandbox {
             // 扫隔离区算 diff
             Manifest after;
             try {
-                after = scan(work, true, o.limits);
+                after = scan(work, true, o.limits, true);
             } catch (LimitException le) {
                 verifyOriginal(workspace, baseline, r);
                 r.error = "隔离区超限，拒绝提交: " + le.getMessage();

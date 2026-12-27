@@ -86,6 +86,8 @@ public class V4416JavaTest{
    assertTrue(r.report.contains("清/改")||r.report.contains("标记"),
      "边界文案明示 "+r.report);
    assertTrue(!new File(ws,".sandbox/sb4416").exists(),"隔离区已清");
+   assertTrue(new File(ws,"b.txt").isFile()
+     &&new File(ws,"sub/x").isFile(),"000目录内外文件真提交");
   });
   System.out.println("V4416JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

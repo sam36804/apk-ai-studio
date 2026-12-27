@@ -53,6 +53,14 @@ import io.github.libxposed.service.XposedServiceHelper;
 public class MainActivity extends Activity {
     static volatile XposedService xposedService;
     private static boolean xposedListenerRegistered=false;
+    /** 当前 Activity 弱引用（v5.0.1）：Xposed 监听器只注册一次，
+     *  旧匿名监听器捕获首个 MainActivity.this 被框架静态持有，
+     *  Activity 重建后旧实例（含 WebView/Bridge/dex 索引缓存）
+     *  永不释放——真机 SESSION START 堆基线 477MB/512MB 且
+     *  onTrimMemory 清不掉（清的是新实例的空缓存）与此吻合。 */
+    private static volatile java.lang.ref.WeakReference<MainActivity>
+            currentActivity;
+    private static int activitySeq;
     private WebView webView;
     private Bridge bridge;
     private volatile boolean pageReady = false;
@@ -65,10 +73,34 @@ public class MainActivity extends Activity {
     private final java.util.ArrayDeque<String> jsQueue =
             new java.util.ArrayDeque<String>();
     private boolean jsDrainScheduled = false;
+    private long jsQueueChars = 0;
+    /** JS 回调队列封顶（v5.0.1）：页面未就绪/UI 卡住时回调字符串
+     *  无上限堆积也是 retained 堆来源。超限先丢最旧的非终结回调
+     *  （toast/日志/流式 chunk 可丢），桥终结回调绝不丢（丢了任务
+     *  永远等不到结果）；全是终结回调时宁可超限也不丢。 */
+    private static final int JS_QUEUE_MAX = 1000;
+    private static final long JS_QUEUE_MAX_CHARS = 8L * 1024 * 1024;
+    private void trimJsQueueLocked() {
+        while (jsQueue.size() > JS_QUEUE_MAX
+                || jsQueueChars > JS_QUEUE_MAX_CHARS) {
+            String drop = null;
+            for (String q : jsQueue) {
+                if (!q.contains("__bridgeCallback")
+                        && !q.contains("'done'") && !q.contains("'error'")) {
+                    drop = q; break;
+                }
+            }
+            if (drop == null) return;
+            jsQueue.remove(drop);
+            jsQueueChars -= drop.length();
+        }
+    }
 
     private void queueJs(final String js) {
         synchronized (jsQueue) {
             jsQueue.add(js);
+            jsQueueChars += js.length();
+            trimJsQueueLocked();
             if (jsDrainScheduled) return;
             jsDrainScheduled = true;
         }
@@ -97,6 +129,7 @@ public class MainActivity extends Activity {
             String js;
             synchronized (jsQueue) {
                 js = jsQueue.poll();
+                if (js != null) jsQueueChars -= js.length();
                 if (js == null) {
                     jsDrainScheduled = false;
                     return;
@@ -120,11 +153,15 @@ public class MainActivity extends Activity {
                 new XposedServiceHelper.OnServiceListener(){
                     public void onServiceBind(XposedService service){
                         xposedService=service;
-                        queueJs("window.checkLspScope&&checkLspScope()");
+                        java.lang.ref.WeakReference<MainActivity> ref =
+                                currentActivity;
+                        MainActivity act = ref == null ? null : ref.get();
+                        if (act == null) return;
+                        act.queueJs("window.checkLspScope&&checkLspScope()");
                         // 服务后到：按序号取新补同步（不拿旧盖新）
                         try{
                             String file=PluginConfigProvider
-                                .readConfigForHook(MainActivity.this);
+                                .readConfigForHook(act);
                             String remote=readRemotePluginPrefs();
                             String best=PluginConfig.chooseConfig(
                                     remote,file,file!=null);
@@ -133,7 +170,11 @@ public class MainActivity extends Activity {
                     }
                     public void onServiceDied(XposedService service){
                         if(xposedService==service)xposedService=null;
-                        queueJs("window.checkLspScope&&checkLspScope()");
+                        java.lang.ref.WeakReference<MainActivity> ref =
+                                currentActivity;
+                        MainActivity act = ref == null ? null : ref.get();
+                        if (act != null)
+                            act.queueJs("window.checkLspScope&&checkLspScope()");
                     }
                 });
         }catch(Throwable ignored){}
@@ -259,12 +300,32 @@ public class MainActivity extends Activity {
             flight = new FlightRecorder(dir, sid);
             if (!flight.open()) { flight = null; return; }
             flightActive = flight;
-            flightLogSync("SESSION", "START 工坊闪退记录 v5.0 设备="
+            // SESSION 标注进程/实例基线（v5.0.1）：initFlight 在
+            // onCreate 跑，同一进程 Activity 重建也会新开会话；
+            // 进程存活时长+实例序号+堆基线可区分冷启动与旧实例
+            // retained（基线高压=非冷启动，优先查旧实例/缓存未释放）。
+            long procAgeMs = -1;
+            try {
+                procAgeMs = android.os.SystemClock.elapsedRealtime()
+                        - android.os.Process.getStartElapsedRealtime();
+            } catch (Throwable ignored) {}
+            int seq;
+            synchronized (MainActivity.class) { seq = ++activitySeq; }
+            long used0 = MemoryGuard.usedHeap();
+            long max0 = MemoryGuard.maxHeap();
+            flightLogSync("SESSION", "START 工坊闪退记录 v5.1.1 设备="
                     + android.os.Build.MANUFACTURER + " "
                     + android.os.Build.MODEL + " 安卓"
                     + android.os.Build.VERSION.RELEASE + "(API"
                     + android.os.Build.VERSION.SDK_INT + ") pid="
-                    + android.os.Process.myPid() + " " + memLine());
+                    + android.os.Process.myPid()
+                    + " activitySeq=" + seq
+                    + " processAgeMs=" + procAgeMs
+                    + " heapBaseline=" + used0 + "/" + max0
+                    + (MemoryGuard.heapPressure(used0, max0)
+                        ? " 非冷启动高压基线(疑似旧实例/缓存retained)"
+                        : " 冷启动基线")
+                    + " " + memLine());
             if (flightPrevAbnormal != null)
                 flightLogSync("SESSION", "ABNORMAL_PREV " + flightPrevAbnormal);
             if (!flightExitInfo.isEmpty())
@@ -366,6 +427,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        currentActivity =
+                new java.lang.ref.WeakReference<MainActivity>(this);
         initFlight();
         registerXposedService();
         webView = new WebView(this);
@@ -467,6 +530,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         flightRunning = false;
+        // Activity 销毁即释放大缓存/队列（v5.0.1）：旧版只在
+        // onTrimMemory 清 dex 缓存，实例重建后旧缓存靠 GC 迟迟
+        // 不回收（且曾被静态监听器强引用）。先清再关记录器，
+        // 销毁行带堆数字便于下次对照基线。
+        try { if (bridge != null) bridge.trimMemory(); }
+        catch (Throwable ignored) {}
+        synchronized (jsQueue) { jsQueue.clear(); jsQueueChars = 0; }
+        synchronized (pendingJs) { pendingJs.clear(); }
+        flightLogSync("SESSION", "DESTROY " + memLine());
+        java.lang.ref.WeakReference<MainActivity> ref = currentActivity;
+        if (ref != null && ref.get() == this) currentActivity = null;
         try {
             if (flight != null) {
                 if (flightRendererRestarting)
@@ -1707,6 +1781,12 @@ public class MainActivity extends Activity {
         /** dex 索引单条目哈希缓存：同内容 dex 不重复读入/重建（v3.9.3）。 */
         private final DexIndexCache<DexIndex> dexIndexCache =
                 new DexIndexCache<DexIndex>();
+        /** 启动期单飞锁（v5.0.1）：真机记录 listProjects 两次并行
+         *  全量递归 dirSize（renderProjects 与恢复存档各调一次），
+         *  堆临时冲到 235MB。JS 侧合并在途调用为主，Java 侧再串行
+         *  兜底，任何重复调用都不并行遍历/枚举。 */
+        private final Object listProjectsLock = new Object();
+        private final Object listAppsLock = new Object();
         /** v4.4.27 重型只读串行锁：unified_search/dex_xref/dex_search/
          *  dex_index/method_detail/dex_context/search_workspace(_ex)/analyze 等
          *  重型工具同一时刻只跑一个（14:22 事故 unifiedSearch 与
@@ -1715,8 +1795,30 @@ public class MainActivity extends Activity {
          *  analyze 内部调 dexIndex 同线程不死锁。 */
         private final java.util.concurrent.locks.ReentrantLock heavyLock =
                 new java.util.concurrent.locks.ReentrantLock(true);
+        /** 重型工具入口内存守卫（v5.0.1）：高压先清 dex 索引缓存
+         *  +GC 并落飞行记录；清后仍临界且属建索引类工具则明示
+         *  拒绝不执行（smali_export 此前入口无守卫直接进重活）。
+         *  analyze/search/dex_search 清后继续走逐文件守卫可部分
+         *  结果。重入（同线程已持重型锁）不重复清缓存防清掉在用索引。 */
+        private String heavyGate(String what) {
+            if (heavyLock.isHeldByCurrentThread()) return null;
+            long used = MemoryGuard.usedHeap();
+            long max = MemoryGuard.maxHeap();
+            if (!MemoryGuard.heapPressure(used, max)) return null;
+            dexIndexCache.clear();
+            System.gc();
+            long used2 = MemoryGuard.usedHeap();
+            flightLog("MEM", "重型工具 " + what + " 高压降载: 清 dex "
+                    + "索引缓存+GC 堆 " + used + "->" + used2 + "/" + max);
+            if (MemoryGuard.heavyMustRefuse(what, used2, max))
+                return "ERROR: " + MemoryGuard.heavyRefuseMessage(
+                        what, used2, max);
+            return null;
+        }
         private String withHeavyLock(String what,
                 java.util.concurrent.Callable<String> task) {
+            String gate = heavyGate(what);
+            if (gate != null) return gate;
             try { heavyLock.lockInterruptibly(); }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -2043,6 +2145,20 @@ public class MainActivity extends Activity {
          *  最大堆/文件字节；arsc/dex 整份路径统一走这里防 OOM。 */
         private byte[] readGuardedFile(File f, String purpose)
                 throws Exception {
+            // 临界堆整份读入一律拒绝（v5.0.1）：canHoldWhole 只按
+            // 文件字节算，492MB/512MB 时小 dex 也能过，但随后建
+            // 索引的分配远大于文件本身，照样 OOM。先清缓存+GC 复查。
+            if (MemoryGuard.heapPressure(MemoryGuard.usedHeap(),
+                    MemoryGuard.maxHeap())) {
+                dexIndexCache.clear();
+                System.gc();
+                if (MemoryGuard.heapCritical(MemoryGuard.usedHeap(),
+                        MemoryGuard.maxHeap()))
+                    throw new java.io.IOException(
+                            MemoryGuard.heavyRefuseMessage(purpose,
+                                    MemoryGuard.usedHeap(),
+                                    MemoryGuard.maxHeap()));
+            }
             long len = f.length();
             if (!MemoryGuard.canHoldWhole(MemoryGuard.usedHeap(),
                     MemoryGuard.maxHeap(), len))
@@ -2672,7 +2788,7 @@ public class MainActivity extends Activity {
             if (flight == null) return "ERROR: 闪退记录未启动";
             try {
                 flightLogSync("SESSION", "导出闪退记录 " + memLine());
-                String header = "APK AI 工坊任务检测/闪退记录 v5.0\n导出时间 "
+                String header = "APK AI 工坊任务检测/闪退记录 v5.1.1\n导出时间 "
                         + new java.text.SimpleDateFormat(
                                 "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
                                 .format(new java.util.Date())
@@ -2860,6 +2976,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String listApps() {
+          synchronized (listAppsLock) {
             try {
                 PackageManager pm = getPackageManager();
                 List<ApplicationInfo> apps = pm.getInstalledApplications(0);
@@ -2880,6 +2997,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "[]";
             }
+          }
         }
 
 
@@ -4480,6 +4598,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String listProjects() {
+          synchronized (listProjectsLock) {
             try {
                 File[] dirs = workspaceRoot().listFiles();
                 JSONArray arr = new JSONArray();
@@ -4506,16 +4625,32 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "[]";
             }
+          }
         }
 
+        /** 目录大小迭代遍历（v5.0.1）：旧递归每层 listFiles 全量
+         *  分配 File 数组，大工作区+快照并行两次遍历堆冲 235MB。
+         *  改显式栈单次遍历、可中断检查；语义不变（不跟随链接）。 */
         private long dirSize(File d) {
             if (isSymlink(d)) return 0; // 不跟随，防成环
+            if (d.isFile()) return d.length();
             long total = 0;
-            File[] fs = d.listFiles();
-            if (fs == null) return d.isFile() ? d.length() : 0;
-            for (File f : fs) {
-                if (isSymlink(f)) continue;
-                total += f.isDirectory() ? dirSize(f) : f.length();
+            java.util.ArrayDeque<File> stack =
+                    new java.util.ArrayDeque<File>();
+            stack.push(d);
+            long seen = 0;
+            while (!stack.isEmpty()) {
+                File cur = stack.pop();
+                File[] fs = cur.listFiles();
+                if (fs == null) continue;
+                for (File f : fs) {
+                    if ((++seen & 0x3fff) == 0
+                            && Thread.currentThread().isInterrupted())
+                        return total;
+                    if (isSymlink(f)) continue;
+                    if (f.isDirectory()) stack.push(f);
+                    else total += f.length();
+                }
             }
             return total;
         }
@@ -4544,6 +4679,7 @@ public class MainActivity extends Activity {
                     } finally { zip.close(); }
                 } else {
                     if (!mfOrApk.isFile()) return false;
+                    if (mfOrApk.length() > 16L * 1024 * 1024) return false;
                     data = java.nio.file.Files.readAllBytes(mfOrApk.toPath());
                 }
                 // 结构化判定：只认 manifest 根元素 android 命名空间
@@ -5765,6 +5901,17 @@ public class MainActivity extends Activity {
                 for(PluginConfig.Plugin pl:list){
                     if(!pl.target.isEmpty()&&!isValidPkg(pl.target))
                         return "ERROR: 目标包名不合法: "+pl.target;
+                    if(PluginConfig.TYPE_UI_RULE.equals(pl.type)){
+                        if(pl.ruleSpec==null||pl.ruleSpec.trim().isEmpty())
+                            return "ERROR: ui_rule 插件缺 rule_spec（录制生成或导入后保存），未保存";
+                        if(pl.ruleSpec.length()>60000)
+                            return "ERROR: rule_spec 超过 60000 字，已拒绝未截断保存";
+                        if(RecordEngine.decodeRules(pl.ruleSpec).steps.isEmpty())
+                            return "ERROR: ui_rule rule_spec 解析不出步骤，未保存（格式见录制导入）";
+                    }
+                    if(PluginConfig.TYPE_RECORDER.equals(pl.type)
+                            &&pl.target.isEmpty())
+                        return "ERROR: recorder 悬浮窗录制必须填目标包名（不录所有作用域），未保存";
                 }
                 long seq=Math.max(PluginConfig.nextSeq(
                         PluginConfigProvider.readConfigForHook(
@@ -5798,6 +5945,49 @@ public class MainActivity extends Activity {
             }catch(Exception e){ return "ERROR: "+e.getMessage(); }
         }
 
+
+        /** 悬浮窗录制生成（v5.1.0）：事件文本 -> ui_rule 规则规格。
+         *  纯逻辑走 RecordEngine（评分/状态机/影子默认/低置信禁用），
+         *  前端只负责 logcat 分片拼装与保存，不复制一份生成逻辑。 */
+        @JavascriptInterface
+        public String recorderGenerate(String eventsText){
+            try{
+                if(eventsText==null||eventsText.trim().isEmpty())
+                    return "ERROR: 录制事件为空，先在目标应用悬浮窗录制并点结束";
+                if(eventsText.length()>300000)
+                    return "ERROR: 录制事件过大（"+eventsText.length()
+                        +" 字），已拒绝未截断生成";
+                RecordEngine.Recording rec=
+                    RecordEngine.decodeEvents(eventsText);
+                if(rec.events.isEmpty())
+                    return "ERROR: 录制事件解析为空（格式不对或日志分片不齐），未生成";
+                RecordEngine.RuleSet rs=RecordEngine.generate(
+                    rec.pkg,rec.versionCode,rec.events);
+                JSONObject o=new JSONObject();
+                o.put("pkg",rec.pkg);
+                o.put("versionCode",rec.versionCode);
+                o.put("events",rec.events.size());
+                o.put("ruleSpec",RecordEngine.encodeRules(rs));
+                o.put("summary",RecordEngine.summarize(rs));
+                org.json.JSONArray steps=new org.json.JSONArray();
+                for(RecordEngine.Step st:rs.steps){
+                    JSONObject so=new JSONObject();
+                    so.put("idx",st.idx);
+                    so.put("action",st.action);
+                    so.put("trigger",st.triggerActivity);
+                    so.put("selector",st.selector.idName.isEmpty()
+                        ?st.selector.text:st.selector.idName);
+                    so.put("score",st.selector.score);
+                    so.put("confidence",st.selector.confidence());
+                    so.put("enabled",st.enabled);
+                    so.put("success",st.success);
+                    so.put("hookHint",st.hookHint);
+                    steps.put(so);
+                }
+                o.put("steps",steps);
+                return o.toString();
+            }catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
 
         // ---- v2.6 新增桥方法 ----
 
@@ -6401,7 +6591,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String manifestInfo(String ws) {
             try {
-                byte[] data = java.nio.file.Files.readAllBytes(wsManifest(ws).toPath());
+                byte[] data = readGuardedFile(wsManifest(ws),
+                        "AndroidManifest.xml");
                 Axml.Info in = Axml.parse(data);
                 JSONObject o = new JSONObject();
                 o.put("pkg", in.pkg); o.put("versionName", in.versionName);
@@ -8173,10 +8364,10 @@ public class MainActivity extends Activity {
                         if (MemoryGuard.heapCritical(MemoryGuard.usedHeap(),
                                 MemoryGuard.maxHeap()))
                             throw new IllegalStateException(
-                                "内存守卫：堆已用 " + MemoryGuard.usedHeap()
-                                + "/" + MemoryGuard.maxHeap()
-                                + "，暂不建 dex 索引以防 OOM 闪退，"
-                                + "请关掉其他应用或稍后重试");
+                                MemoryGuard.heavyRefuseMessage(
+                                        "dex_index",
+                                        MemoryGuard.usedHeap(),
+                                        MemoryGuard.maxHeap()));
                     }
                     try {
                         return DexIndex.fromFiles(fs);
@@ -8203,6 +8394,20 @@ public class MainActivity extends Activity {
                 lease.close(); // 取消/哈希异常不得漏租约（fd 永不释放）
                 throw e;
             }
+            // 缓存常驻封顶（v5.0.1）：估算超限或当前高压时只用不留，
+            // 租约释放后索引即 close 回收，不长期占住大半堆；
+            // 下次用重建（重建前入口守卫会先清+GC 复查）。
+            try {
+                long est = lease.get().estimatedRetainedBytes();
+                if (!MemoryGuard.shouldRetainDexCache(
+                        MemoryGuard.usedHeap(), MemoryGuard.maxHeap(), est)) {
+                    dexIndexCache.clearIfKey(hash);
+                    flightLog("MEM", "dex 索引不保留缓存: 估算常驻 "
+                            + est + " 字节 堆已用 "
+                            + MemoryGuard.usedHeap() + "/"
+                            + MemoryGuard.maxHeap());
+                }
+            } catch (Throwable ignored) {}
             return lease;
         }
         private String dexError(String what, Throwable e) {
@@ -8270,6 +8475,10 @@ public class MainActivity extends Activity {
                     return "ERROR: 统一搜索内存不足（dex 索引阶段 OOM），"
                             + "已释放 dex 索引缓存，请缩小范围或稍后重试";
                 } catch (Throwable e) {
+                    // 守卫拒绝不降级只搜文件（v5.0.1）：临界堆下文件
+                    // 扫描同样分配，明示拒绝等堆释放后重试
+                    if (MemoryGuard.isGuardRefusal(e.getMessage()))
+                        return "ERROR: " + e.getMessage();
                     dexErr = e.getClass().getSimpleName() + ": "
                             + e.getMessage();
                 }
@@ -8494,6 +8703,11 @@ public class MainActivity extends Activity {
                 } catch (OutOfMemoryError e) {
                     throw e; // OOM 不回退逐 dex 试探加重，外层清缓存
                 } catch (Throwable e) {
+                    // 守卫拒绝绝不回退逐 dex 整份试探（v5.0.1 根因：
+                    // method_detail 被守卫拒后 smali_export 把拒绝当
+                    // 索引不可用，整份读 dex 建第二份索引顶爆 main）
+                    if (MemoryGuard.isGuardRefusal(e.getMessage()))
+                        return "ERROR: " + e.getMessage();
                     indexErr = e.getClass().getSimpleName() + ": "
                             + e.getMessage();
                 }
@@ -8650,6 +8864,10 @@ public class MainActivity extends Activity {
             boolean written = false;
             try {
                 checkInterrupted();
+                String gate = heavyGate("smali_patch");
+                if (gate != null)
+                    return Verify.failed(gate.replaceFirst("^ERROR: ", "")
+                            + "，未修改");
                 // 先用缓存索引定位：唯一定义只补该 dex；重复定义或
                 // 索引不可用才逐 dex 试探（保留各 dex 失败原因）。
                 StringBuilder reason = new StringBuilder();
@@ -8662,6 +8880,8 @@ public class MainActivity extends Activity {
                 } catch (InterruptedException e) {
                     throw e;
                 } catch (Throwable e) {
+                    if (MemoryGuard.isGuardRefusal(e.getMessage()))
+                        return Verify.failed(e.getMessage() + "，未修改");
                     indexErr = e.getClass().getSimpleName() + ": "
                             + e.getMessage();
                 }
@@ -8694,8 +8914,7 @@ public class MainActivity extends Activity {
                             .append(" 处重复定义，逐 dex 试探\n");
                 for (File f : targets) {
                     checkInterrupted();
-                    byte[] data = java.nio.file.Files.readAllBytes(
-                            f.toPath());
+                    byte[] data = readGuardedFile(f, "smali 补丁 dex");
                     SmaliEngine.PatchResult r = SmaliEngine.patchMethod(
                         data, cls, method,
                         signature == null || signature.isEmpty()

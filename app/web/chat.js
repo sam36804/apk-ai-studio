@@ -128,7 +128,7 @@ function lpClean(v){var t=String(v==null?'':v);
 t=t.replace(/\\u([0-9a-fA-F]{4})/g,function(m,h){return String.fromCharCode(parseInt(h,16))});
 return t.replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,'').replace(/\s+/g,' ').trim()}
 function lpName(p){var n=lpClean(p&&p.name);if(n)return n;
-return (p&&p.type==='method_hook'?'方法 Hook 插件':p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':p.type==='ui_probe'?'运行时探针插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
+return (p&&p.type==='method_hook'?'方法 Hook 插件':p&&p.type==='method_log'?'方法日志插件':p&&p.type==='toast'?'屏幕提示插件':p.type==='ui_probe'?'运行时探针插件':p.type==='recorder'?'悬浮窗录制插件':p.type==='ui_rule'?'录制规则插件':'探针插件')+'（'+(lpClean(p&&p.target)||'所有作用域')+'）'}
 function lpParse(text){var out=[];String(text||'').split('\n').forEach(function(line){
 if(!line.trim())return;var f=[],cur='',i,c,n;
 for(i=0;i<line.length;i++){c=line[i];
@@ -139,13 +139,13 @@ f.push(cur);if(f.length<4||!f[0].trim())return;
    name/text/returnSpec 原样保留（string 返回值/toast 的空格、字面 \uXXXX、
    控制符都不得被任意保存静默改掉）。显示处再 lpClean。 */
 out.push({id:String(f[0]).trim(),enabled:f[1].trim()==='1',target:String(f[2]).trim(),
-type:(f[3].trim()==='method_hook'?'method_hook':f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':f[3].trim()==='ui_probe'?'ui_probe':'probe'),name:String(f[4]==null?'':f[4]),
-cls:String(f[5]==null?'':f[5]).trim(),method:String(f[6]==null?'':f[6]).trim(),text:String(f[7]==null?'':f[7]),returnSpec:String(f[8]==null?'':f[8]),logArgs:String(f[9]||'').trim()==='1',signature:String(f[10]==null?'':f[10]).trim()})});return out}
+type:(f[3].trim()==='method_hook'?'method_hook':f[3].trim()==='method_log'?'method_log':f[3].trim()==='toast'?'toast':f[3].trim()==='ui_probe'?'ui_probe':f[3].trim()==='recorder'?'recorder':f[3].trim()==='ui_rule'?'ui_rule':'probe'),name:String(f[4]==null?'':f[4]),
+cls:String(f[5]==null?'':f[5]).trim(),method:String(f[6]==null?'':f[6]).trim(),text:String(f[7]==null?'':f[7]),returnSpec:String(f[8]==null?'':f[8]),logArgs:String(f[9]||'').trim()==='1',signature:String(f[10]==null?'':f[10]).trim(),argSpec:String(f[11]==null?'':f[11]),fieldSpec:String(f[12]==null?'':f[12]),ruleSpec:String(f[13]==null?'':f[13])})});return out}
 function lpEsc(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/\t/g,'\\t').replace(/\n/g,'\\n').replace(/\r/g,'\\r')}
-function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||'',p.returnSpec||'',p.logArgs?'1':'0',p.signature||''].map(lpEsc).join('\t')}).join('\n')+'\n'}
-function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_hook'?'方法 Hook（参数/返回值）':p.type==='method_log'?'方法日志':p.type==='ui_probe'?'运行时探针（控件树+性能日志）':'探针 BRIDGE_OK（只验证注入）'}
+function lpSerialize(list){return list.map(function(p){return [p.id,p.enabled?'1':'0',p.target,p.type,p.name,p.cls,p.method,p.text||'',p.returnSpec||'',p.logArgs?'1':'0',p.signature||'',p.argSpec||'',p.fieldSpec||'',p.ruleSpec||''].map(lpEsc).join('\t')}).join('\n')+'\n'}
+function lpTypeLabel(p){return p.type==='toast'?'屏幕提示 Toast':p.type==='method_hook'?'方法 Hook（参数/返回值）':p.type==='method_log'?'方法日志':p.type==='ui_probe'?'运行时探针（控件树+性能日志）':p.type==='recorder'?'悬浮窗录制（注入后挂控制条录操作）':p.type==='ui_rule'?'录制规则（隐藏/自动点击，影子试跑）':'探针 BRIDGE_OK（只验证注入）'}
 /* 统一搜索口径（网格/详情共用）：显示名+中文类型+全部字段 */
-function lpSearchText(p){return [lpName(p),p&&p.name,p&&p.id,p&&p.target,p&&p.type,lpTypeLabel(p||{}),p&&p.cls,p&&p.method,p&&p.text,p&&p.returnSpec,p&&p.signature].join(' ').toLowerCase()}
+function lpSearchText(p){return [lpName(p),p&&p.name,p&&p.id,p&&p.target,p&&p.type,lpTypeLabel(p||{}),p&&p.cls,p&&p.method,p&&p.text,p&&p.returnSpec,p&&p.signature,p&&p.argSpec,p&&p.fieldSpec,p&&p.ruleSpec].join(' ').toLowerCase()}
 /* 默认探针判定（纯函数）：Java 无配置时回默认探针文本供展示，未落盘不生效。
 * v3.8 起优先走 lsposedPluginListEx 的 saved 真值区分「未落盘默认探针」与
 * 「用户真保存的同 id 探针」；旧桥无 Ex 时 saved=null，退回同 id 启发式明示。 */
@@ -378,7 +378,7 @@ return '<div class="lp-row"><span class="lp-row-text">'
 +'<br><span class="small">管理目标：'+esc(lpClean(p.target)||'所有作用域（LSPosed 勾了哪个应用就管哪个）')+'</span>'
 +'<br><span class="small">类型：'+lpTypeLabel(p)
 +(p.type==='toast'?'<br>提示文字：'+esc(lpClean(p.text)||'注入成功（默认）'):'')
-+(p.cls?'<br>类：'+esc(lpClean(p.cls))+'<br>方法：'+esc(lpClean(p.method)||'（未填）'):'')+(p.returnSpec?'<br>返回值：'+esc(lpClean(p.returnSpec)):'')+(p.signature?'<br>签名过滤：'+esc(lpClean(p.signature)):'')+(p.logArgs?'<br>记录参数/结果：是':'')
++(p.cls?'<br>类：'+esc(lpClean(p.cls))+'<br>方法：'+esc(lpClean(p.method)||'（未填）'):'')+(p.returnSpec?'<br>返回值：'+esc(lpClean(p.returnSpec)):'')+(p.argSpec?'<br>参数改写：'+esc(lpClean(p.argSpec)):'')+(p.fieldSpec?'<br>字段置位：'+esc(lpClean(p.fieldSpec)):'')+(p.type==='ui_rule'?'<br>录制规则：'+esc(ruleSpecSummary(p.ruleSpec)):'')+(p.type==='recorder'?'<br>打开目标应用后顶部出现录制控制条：开始/暂停/标记/结束':'')+(p.signature?'<br>签名过滤：'+esc(lpClean(p.signature)):'')+(p.logArgs?'<br>记录参数/结果：是':'')
 +'<br>id：'+esc(lpClean(p.id))+'</span></span><span class="lp-row-actions">'
 +'<label class="lp-switch" title="打开/关闭插件"><input type="checkbox" '
 +(p.enabled?'checked ':'')+'onchange="lsposedToggle('+i+',this.checked)">'
@@ -442,7 +442,7 @@ if(!lsposedSave()&&wasLast)
 toast('删除最后一个插件保存未确认成功，列表已按文件真值刷新')}
 function lsposedEdit(i){var p=lsposedPlugins[i];if(!p)return;
 $('lpEditId').value=p.id;$('lpName').value=p.name||'';$('lpPkg').value=p.target||'';
-$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';if($('lpReturn'))$('lpReturn').value=p.returnSpec||'';if($('lpLogArgs'))$('lpLogArgs').checked=!!p.logArgs;if($('lpSignature'))$('lpSignature').value=p.signature||'';
+$('lpType').value=p.type;$('lpCls').value=p.cls||'';$('lpMethod').value=p.method||'';if($('lpText'))$('lpText').value=p.text||'';if($('lpReturn'))$('lpReturn').value=p.returnSpec||'';if($('lpLogArgs'))$('lpLogArgs').checked=!!p.logArgs;if($('lpSignature'))$('lpSignature').value=p.signature||'';if($('lpArgSpec'))$('lpArgSpec').value=p.argSpec||'';if($('lpFieldSpec'))$('lpFieldSpec').value=p.fieldSpec||'';if($('lpRuleSpec'))$('lpRuleSpec').value=p.ruleSpec||'';
 $('lpSaveBtn').textContent='保存修改';$('lpCancelEdit').style.display='';
 $('lpResult').textContent='编辑中：'+(p.name||p.id)+'（保存后重启目标生效）';
 var form=$('lpFormCard');if(form&&form.scrollIntoView)form.scrollIntoView({behavior:'smooth',block:'start'})}
@@ -471,10 +471,10 @@ function lsposedAdd(){var name=$('lpName').value.trim()||'BRIDGE_OK 探针';
 var type=$('lpType').value;
 var p={id:'p'+Date.now().toString(36),enabled:true,
 target:$('lpPkg').value.trim(),type:type,name:name,
-cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:$('lpText')?$('lpText').value:'',returnSpec:$('lpReturn')?$('lpReturn').value:'',logArgs:$('lpLogArgs')?$('lpLogArgs').checked:false,signature:$('lpSignature')?$('lpSignature').value.trim():''};
+cls:$('lpCls').value.trim(),method:$('lpMethod').value.trim(),text:$('lpText')?$('lpText').value:'',returnSpec:$('lpReturn')?$('lpReturn').value:'',logArgs:$('lpLogArgs')?$('lpLogArgs').checked:false,signature:$('lpSignature')?$('lpSignature').value.trim():'',argSpec:$('lpArgSpec')?$('lpArgSpec').value:'',fieldSpec:$('lpFieldSpec')?$('lpFieldSpec').value:'',ruleSpec:$('lpRuleSpec')?$('lpRuleSpec').value:''};
 if(type==='toast'&&p.text==='')p.text='注入成功';
 if(p.returnSpec.trim()==='')p.returnSpec='';
-if((type==='method_log'||type==='method_hook')&&(!p.cls||!p.method)){toast('方法插件要填类名和方法名');return} if(type==='method_hook'&&p.returnSpec){var rerr=validateReturnSpec(p.returnSpec);if(rerr){toast(rerr);return}} if(p.signature){var serr2=validateSignature(p.signature);if(serr2){toast(serr2);return}}
+if((type==='method_log'||type==='method_hook')&&(!p.cls||!p.method)){toast('方法插件要填类名和方法名');return} if(type==='method_hook'&&p.returnSpec){var rerr=validateReturnSpec(p.returnSpec);if(rerr){toast(rerr);return}} if(p.signature){var serr2=validateSignature(p.signature);if(serr2){toast(serr2);return}} var aerr=validateArgSpec(p.argSpec);if(aerr){toast(aerr);return} var ferr=validateFieldSpec(p.fieldSpec);if(ferr){toast(ferr);return} if(type==='ui_rule'&&!p.ruleSpec.trim()){toast('ui_rule 要填规则规格（或用上方导入录制自动生成）');return} if(type==='recorder'&&!p.target){toast('悬浮窗录制必须填目标包名');return}
 if(!lsposedList()){toast('读取现有插件配置失败，已中止（未写回，旧配置未动）');return}
 var editId=$('lpEditId').value;
 if(editId){
@@ -516,7 +516,7 @@ el.textContent=note+body})},'看日志')}
 function validateReturnSpec(spec){
 var s=String(spec==null?'':spec);if(s.trim()==='')return '';
 var i=s.indexOf(':'),kind=(i<0?s:s.slice(0,i)).trim().toLowerCase(),v=i<0?null:s.slice(i+1);
-if(['boolean','int','integer','long','float','double','string','null','void'].indexOf(kind)<0)
+if(['boolean','int','integer','long','float','double','byte','short','char','string','null','void'].indexOf(kind)<0)
 return 'return_value 格式须为 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void';
 if(kind==='null'||kind==='void'){
 if(v!==null&&v.trim()!=='')return 'return_value '+kind+' 不得带值（写 '+kind+' 即可）';
@@ -531,37 +531,82 @@ var n=Number(t);return n>=-2147483648&&n<=2147483647?'':'return_value int 超出
 if(kind==='long'){
 if(!/^[+-]?\d+$/.test(t))return 'return_value long 须为整数，收到：'+t.slice(0,40);
 try{var b=BigInt(t);return b>=-9223372036854775808n&&b<=9223372036854775807n?'':'return_value long 超出 64 位范围'}catch(e){return 'return_value long 不合法：'+t.slice(0,40)}}
+if(kind==='byte'||kind==='short'){
+if(!/^[+-]?\d+$/.test(t))return 'return_value '+kind+' 须为整数，收到：'+t.slice(0,40);
+var m=Number(t),lo=kind==='byte'?-128:-32768,hi=kind==='byte'?127:32767;
+return m>=lo&&m<=hi?'':'return_value '+kind+' 超出范围 '+lo+'..'+hi}
+if(kind==='char')return v.length===1?'':'return_value char 只接受一个字符';
 var f=Number(t);
 return t!==''&&isFinite(f)?'':'return_value '+kind+' 须为有限数值，收到：'+t.slice(0,40);
 }
 function validateSignature(sig){sig=String(sig||'').trim();if(!sig)return '';
 if(!/^\((?:[ZBCSIJFD]|\[*(?:[ZBCSIJFD]|L[^;.()]+;))*\)(?:V|[ZBCSIJFD]|\[*(?:[ZBCSIJFD]|L[^;.()]+;))$/.test(sig))
 return 'signature 须为描述符签名，如 (Ljava/lang/String;I)Z（留空=全部重载）';return ''}
+
+/* arg_rewrite/field_set 规格校验（纯函数，v5.0.2）：
+   arg_rewrite: 0=boolean:true;1=int:0  field_set: couldReward=boolean:true
+   值规格同 return_value（void 不可）；string 值不能含 ; */
+function validateValueSpec(vs,label){
+var e=validateReturnSpec(vs);if(e)return label+' '+e.replace('return_value','值规格');
+if(String(vs).trim().toLowerCase()==='void')return label+' void 不能作参数/字段值';
+return ''}
+function validateArgSpec(spec){
+var s=String(spec==null?'':spec);if(s.trim()==='')return '';
+var seen={};
+var items=s.split(';');
+for(var i=0;i<items.length;i++){var t=items[i].trim();
+if(!t)return 'arg_rewrite 有空条目（格式 0=boolean:true;1=int:0）';
+var eq=t.indexOf('=');if(eq<=0)return 'arg_rewrite 条目须形如 0=boolean:true，收到：'+t.slice(0,40);
+var idx=t.slice(0,eq).trim();
+if(!/^\d+$/.test(idx)||+idx>255)return 'arg_rewrite 参数下标须为 0-255 整数：'+idx;
+if(seen[idx])return 'arg_rewrite 参数 '+idx+' 重复改写';seen[idx]=1;
+var e=validateValueSpec(t.slice(eq+1),'arg_rewrite 参数 '+idx);if(e)return e}
+return ''}
+function validateFieldSpec(spec){
+var s=String(spec==null?'':spec);if(s.trim()==='')return '';
+var seen={};
+var items=s.split(';');
+for(var i=0;i<items.length;i++){var t=items[i].trim();
+if(!t)return 'field_set 有空条目（格式 couldReward=boolean:true）';
+var eq=t.indexOf('=');if(eq<=0)return 'field_set 条目须形如 couldReward=boolean:true，收到：'+t.slice(0,40);
+var name=t.slice(0,eq).trim();
+if(!/^[A-Za-z_$][\w$]*$/.test(name))return 'field_set 字段名非法：'+name;
+if(seen[name])return 'field_set 字段 '+name+' 重复置位';seen[name]=1;
+var e=validateValueSpec(t.slice(eq+1),'field_set 字段 '+name);if(e)return e}
+return ''}
 function validatePluginCfg(args){
 args=isObj(args)?args:{};
 var action=String(args.action||'create');
 if(['create','update','enable','disable','delete'].indexOf(action)<0)
 return {error:'action 须为 create/update/enable/disable/delete'};
 var type=args.type===undefined?'probe':String(args.type);
-if(type!=='probe'&&type!=='method_log'&&type!=='method_hook'&&type!=='toast'&&type!=='ui_probe')
-return {error:'type 须为 probe、method_log、method_hook、toast 或 ui_probe'};
+if(type!=='probe'&&type!=='method_log'&&type!=='method_hook'&&type!=='toast'&&type!=='ui_probe'&&type!=='recorder'&&type!=='ui_rule')
+return {error:'type 须为 probe、method_log、method_hook、toast、ui_probe、recorder 或 ui_rule'};
 /* text/returnSpec 保真：不 trim、不静默截断；超限明示拒绝。 */
 var cfg={action:action,id:String(args.id||'').trim(),
 name:String(args.name||'').trim(),
 target:String(args.target||'').trim(),
 type:type,cls:String(args.cls||'').trim(),
-method:String(args.method||'').trim(),text:String(args.text==null?'':args.text),returnSpec:String(args.return_value!==undefined?args.return_value:(args.returnSpec==null?'':args.returnSpec)),logArgs:args.log_args===true||args.logArgs===true,signature:String(args.signature==null?'':args.signature).trim(),
+method:String(args.method||'').trim(),text:String(args.text==null?'':args.text),returnSpec:String(args.return_value!==undefined?args.return_value:(args.returnSpec==null?'':args.returnSpec)),logArgs:args.log_args===true||args.logArgs===true,signature:String(args.signature==null?'':args.signature).trim(),argSpec:String(args.arg_rewrite!==undefined?args.arg_rewrite:(args.argSpec==null?'':args.argSpec)),fieldSpec:String(args.field_set!==undefined?args.field_set:(args.fieldSpec==null?'':args.fieldSpec)),ruleSpec:String(args.rule_spec!==undefined?args.rule_spec:(args.ruleSpec==null?'':args.ruleSpec)),
 enabled:args.enabled===undefined?undefined:args.enabled===true};
 if(cfg.returnSpec.trim()==='')cfg.returnSpec='';
 if(cfg.name.length>80)return {error:'name 超过 80 字，已拒绝未截断保存'};
 if(cfg.text.length>100)return {error:'text 超过 100 字，已拒绝未截断保存'};
 if(cfg.returnSpec.length>500)return {error:'return_value 超过 500 字，已拒绝未截断保存'};
+if(cfg.argSpec.length>500)return {error:'arg_rewrite 超过 500 字，已拒绝未截断保存'};
+if(cfg.fieldSpec.length>500)return {error:'field_set 超过 500 字，已拒绝未截断保存'};
+if(cfg.ruleSpec.length>60000)return {error:'rule_spec 超过 60000 字，已拒绝未截断保存'};
 if(cfg.target&&!/^[A-Za-z][\w]*(\.[A-Za-z][\w]*)+$/.test(cfg.target))
 return {error:'target 不是合法包名：'+cfg.target};
 if((action==='create'||action==='update')&&(type==='method_log'||type==='method_hook')&&(!cfg.cls||!cfg.method))
 return {error:'方法插件必须填 cls（全限定类名）和 method（方法名）'};
 if(cfg.returnSpec){var rerr2=validateReturnSpec(cfg.returnSpec);if(rerr2)return {error:rerr2}}
 if(cfg.signature){var serr=validateSignature(cfg.signature);if(serr)return {error:serr}}
+if(cfg.argSpec){var aerr2=validateArgSpec(cfg.argSpec);if(aerr2)return {error:aerr2}}
+if(cfg.fieldSpec){var ferr2=validateFieldSpec(cfg.fieldSpec);if(ferr2)return {error:ferr2}}
+if((cfg.argSpec||cfg.fieldSpec)&&type!=='method_hook'&&(action==='create'||args.type!==undefined))return {error:'arg_rewrite/field_set 只能用于 method_hook'};
+if(type==='ui_rule'&&(action==='create')&&!cfg.ruleSpec.trim())return {error:'ui_rule 必须给 rule_spec（用 recorder_import 生成，或录制导入）'};
+if(type==='recorder'&&action==='create'&&!cfg.target)return {error:'recorder 悬浮窗录制必须给 target 目标包名'};
 if(cfg.cls&&!/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(cfg.cls))
 return {error:'cls 不是合法全限定类名：'+cfg.cls};
 if(cfg.method&&!/^[A-Za-z_$][\w$]*$/.test(cfg.method))
@@ -586,7 +631,7 @@ var body=pluginGroups(list).map(function(g){
 var on=g.items.filter(function(x){return x.p.enabled}).length;
 return '目标应用：'+(g.target||'所有作用域')+'（'+on+'/'+g.items.length+' 已打开）\n'+g.items.map(function(x){var p=x.p;
 return '- '+(x.i+1)+'. '+lpName(p)+' id='+p.id+' '+(p.enabled?'[已打开]':'[已关闭]')+' 管理目标='+(p.target||'所有作用域')+
-' type='+p.type+(p.type==='toast'?' text='+(p.text||'注入成功'):'')+(p.cls?' '+p.cls+'.'+p.method:'')}).join('\n')}).join('\n');
+' type='+p.type+(p.type==='toast'?' text='+(p.text||'注入成功'):'')+(p.cls?' '+p.cls+'.'+p.method:'')+(p.returnSpec?' return_value='+p.returnSpec:'')+(p.argSpec?' arg_rewrite='+p.argSpec:'')+(p.fieldSpec?' field_set='+p.fieldSpec:'')+(p.type==='ui_rule'?' 规则:'+ruleSpecSummary(p.ruleSpec):'')}).join('\n')}).join('\n');
 return head+(lpSyncLabel()?'\n'+lpSyncLabel():'')+(rc.warning?'\n⚠️ '+rc.warning:'')+'\n'+body+'\n用户可在插件中心用开关打开/关闭（整组开关作用于全组），改动重启目标应用后生效。';
 }
 function lsposedAiSave(args){
@@ -618,8 +663,8 @@ note=rc.saved===false
 var p={id:cfg.id||('p'+Date.now().toString(36)),
 enabled:cfg.enabled===undefined?true:cfg.enabled,
 target:cfg.target,type:cfg.type,
-name:cfg.name||(cfg.type==='probe'?'BRIDGE_OK 探针':cfg.type==='toast'?'屏幕提示':cfg.type==='ui_probe'?'运行时探针':'方法日志'),
-cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text,returnSpec:cfg.returnSpec,logArgs:cfg.logArgs,signature:cfg.signature};
+name:cfg.name||(cfg.type==='probe'?'BRIDGE_OK 探针':cfg.type==='toast'?'屏幕提示':cfg.type==='ui_probe'?'运行时探针':cfg.type==='recorder'?'悬浮窗录制':cfg.type==='ui_rule'?'录制规则':'方法日志'),
+cls:cfg.cls,method:cfg.method,text:cfg.type==='toast'?(cfg.text||'注入成功'):cfg.text,returnSpec:cfg.returnSpec,logArgs:cfg.logArgs,signature:cfg.signature,argSpec:cfg.argSpec,fieldSpec:cfg.fieldSpec,ruleSpec:cfg.ruleSpec};
 list.push(p);verb='已新建插件 id='+p.id+'「'+p.name+'」';
 }else{
 if(idx<0)return 'ERROR: 找不到插件（id/name 不匹配），先 lsposed_plugin_list 查看';
@@ -639,6 +684,9 @@ if(args.text!==undefined)o.text=cfg.text;
 if(args.return_value!==undefined||args.returnSpec!==undefined)o.returnSpec=cfg.returnSpec;
 if(args.log_args!==undefined||args.logArgs!==undefined)o.logArgs=cfg.logArgs;
 if(args.signature!==undefined)o.signature=cfg.signature;
+if(args.arg_rewrite!==undefined||args.argSpec!==undefined)o.argSpec=cfg.argSpec;
+if(args.field_set!==undefined||args.fieldSpec!==undefined)o.fieldSpec=cfg.fieldSpec;
+if(args.rule_spec!==undefined||args.ruleSpec!==undefined)o.ruleSpec=cfg.ruleSpec;
 if(o.type==='toast'&&!o.text)o.text='注入成功';
 if(cfg.enabled!==undefined)o.enabled=cfg.enabled;
 if((o.type==='method_log'||o.type==='method_hook')&&(!o.cls||!o.method))
@@ -660,6 +708,103 @@ if(!verdict.ok)return 'ERROR: 插件配置保存失败：'+sr.slice(0,300);
 return '[状态: unverified] '+verb+'，配置已保存。'+note+
 '尚未验证注入：请用户确认 LSPosed 已启用工坊并勾选目标作用域，强停重启目标应用后用 lsposed_probe_log 看带时间的新 BRIDGE_OK 日志确认（toast 插件还应看到屏幕提示）。';
 }
+
+
+/* ---- 悬浮窗录制导入（v5.1.0）：logcat 分片拼装+CRC 校验，
+   生成走 Java 桥 recorderGenerate（RecordEngine 单一逻辑），
+   默认影子试跑，低置信步禁用，宁可停下不乱点。 ---- */
+function crc32HexJs(text){
+var table=crc32HexJs._t;
+if(!table){table=[];for(var n=0;n<256;n++){var c=n;for(var k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;table[n]=c>>>0}crc32HexJs._t=table}
+var bytes=unescape(encodeURIComponent(String(text==null?'':text)));
+var crc=0xFFFFFFFF;
+for(var i=0;i<bytes.length;i++)crc=table[(crc^bytes.charCodeAt(i))&0xFF]^(crc>>>8);
+return ('0000000'+((crc^0xFFFFFFFF)>>>0).toString(16)).slice(-8)}
+function b64DecodeUtf8(b64){
+var str=String(b64||'').replace(/\s/g,''),bin='';
+if(typeof atob==='function')bin=atob(str);
+else{var chars='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',buf=0,bits=0;
+for(var i=0;i<str.length;i++){var c=str[i];if(c==='=')break;
+var v=chars.indexOf(c);if(v<0)throw new Error('base64 非法字符');
+buf=(buf<<6)|v;bits+=6;
+if(bits>=8){bits-=8;bin+=String.fromCharCode((buf>>bits)&0xFF)}}}
+try{return decodeURIComponent(escape(bin))}catch(e){return bin}}
+/* 解析 RECORDER_EXPORT 分片：取最新 session，拼齐验 CRC。
+   返回 {text,session} 或 {error}（不齐/校验坏明示拒绝不生成）。 */
+function parseRecorderExport(logText){
+var sessions={},order=[];
+String(logText||'').split('\n').forEach(function(line){
+var m=line.match(/RECORDER_EXPORT\s+(\S+)\s+(\d+)\/(\d+)\s+([0-9a-fA-F]{8})\s+([A-Za-z0-9+/=]+)/);
+if(!m)return;
+var sid=m[1];
+if(!sessions[sid]){sessions[sid]={total:+m[3],crc:m[4].toLowerCase(),parts:{}};order.push(sid)}
+sessions[sid].parts[+m[2]]=m[5]});
+if(!order.length)return {error:'日志里没有 RECORDER_EXPORT 录制导出：先在目标应用悬浮窗点开始录制、操作、点结束，再回来导入（日志可能已被冲掉，重新录一次）'};
+var sid=order[order.length-1],s=sessions[sid],b64='';
+for(var i=1;i<=s.total;i++){
+if(!s.parts[i])return {error:'录制导出分片不齐（缺第 '+i+'/'+s.total+' 片，session='+sid+'），未生成；重新录制或立刻导入，别让日志被冲掉'};
+b64+=s.parts[i]}
+var text;
+try{text=b64DecodeUtf8(b64)}catch(e){return {error:'录制导出解码失败，未生成：'+((e&&e.message)||e)}}
+if(crc32HexJs(text)!==s.crc)return {error:'录制导出校验和不符（期望 '+s.crc+'），数据已损坏，未生成；重新录制'};
+return {text:text,session:sid}}
+/* 规则规格摘要（纯函数）：步数/影子/低置信，供列表与 AI 回显 */
+function ruleSpecSummary(spec){
+var t=String(spec||'');if(!t.trim())return '（无规则规格）';
+var steps=t.split('\n').filter(function(l){return l.indexOf('step\t')===0});
+var shadow=/shadow=1/.test(t.split('\n')[0]||'');
+var low=0,disabled=0;
+steps.forEach(function(l){var f=l.split('\t');if((+f[5]||0)<45)low++;if(f[6]!=='1')disabled++});
+return steps.length+' 步，'+(shadow?'影子试跑（只描边）':'正式执行')+'，低置信 '+low+' 步，禁用 '+disabled+' 步'}
+function recorderGenerateViaBridge(eventsText){
+if(!B||!B.recorderGenerate)return {error:'桥不可用（无 recorderGenerate），未生成'};
+var r;try{r=String(B.recorderGenerate(eventsText))}catch(e){return {error:'生成失败：'+((e&&e.message)||e)}}
+if(r.indexOf('ERROR')===0)return {error:r};
+try{var o=JSON.parse(r);if(o&&o.ruleSpec)return o}catch(e){}
+return {error:'recorderGenerate 返回结构不合法，未生成'}}
+/* 导入核心：logText -> 生成预览；save=true 时建 ui_rule 插件（默认影子）。 */
+function recorderImportFromLog(logText,save,name){
+var parsed=parseRecorderExport(logText);
+if(parsed.error)return {error:parsed.error};
+var gen=recorderGenerateViaBridge(parsed.text);
+if(gen.error)return gen;
+var head='录制导入（session='+parsed.session+'，目标 '+(gen.pkg||'未知')+'，事件 '+gen.events+' 条）：'+gen.summary;
+var detail=(gen.steps||[]).map(function(st){
+return '- 步'+st.idx+' '+st.action+' 选择器='+(st.selector||'(坐标)')+' 分='+st.score+' 置信='+st.confidence+(st.enabled?'':' [已禁用，须确认]')+' 成功判据：'+st.success}).join('\n');
+if(!save)return {text:head+'\n'+detail+'\n（预览未保存；确认后用 action=generate 生成 ui_rule 插件，默认影子试跑只描边）',gen:gen};
+var saveRes=lsposedAiSave({action:'create',type:'ui_rule',
+name:name||('录制规则 '+(gen.pkg||'')),target:gen.pkg||'',rule_spec:gen.ruleSpec});
+if(saveRes.indexOf('ERROR')===0)return {error:saveRes};
+return {text:head+'\n'+detail+'\n'+saveRes+'\n默认影子试跑：重启目标后只描边+RECORDER_SHADOW 日志，确认命中正确再到插件中心编辑 rule_spec 把 shadow=1 改 shadow=0 正式执行；低置信步已禁用。',gen:gen}}
+function recorderImportUi(){
+var el=$('recorderResult');if(el)el.textContent='读取录制日志中…';
+return guardOnce('recorderImport',function(){
+return bridgeCall('runShellTimeout',['logcat -d -t 8000 | grep -E "RECORDER_EXPORT|RECORDER_DONE"',true,30]).then(function(r){
+var raw=String(r==null?'':r);
+if(raw.indexOf('ERROR')===0){if(el)el.textContent='读日志失败：'+raw.slice(0,300);return}
+var res=recorderImportFromLog(raw,true,'');
+if(el)el.textContent=res.error?res.error:res.text;
+toast(res.error?res.error.slice(0,200):'已生成录制规则插件（影子试跑），重启目标确认描边');
+lsposedList();
+})},'导入录制')}
+function recorderPrefill(){var el=$('recPkg');if(el&&!el.value.trim()&&knownPkg())el.value=knownPkg()}
+function openRecorder(){switchPage('recorder');recorderPrefill()}
+function recorderCreateUi(){
+var pkg=(($('recPkg')&&$('recPkg').value.trim())||($('lpPkg')&&$('lpPkg').value.trim())||knownPkg());
+if(!pkg){toast('先填目标包名或选择应用');return}
+var res=lsposedAiSave({action:'create',type:'recorder',name:'悬浮窗录制',target:pkg});
+var el=$('recorderResult');if(el)el.textContent=res;
+toast(res.slice(0,200))}
+function recorderAiImport(args){
+args=isObj(args)?args:{};
+var action=String(args.action||'preview');
+if(action!=='preview'&&action!=='generate')
+return Promise.resolve('ERROR: action 须为 preview（只预览）或 generate（生成 ui_rule 插件，默认影子）');
+return bridgeCall('runShellTimeout',['logcat -d -t 8000 | grep -E "RECORDER_EXPORT|RECORDER_DONE"',true,30]).then(function(r){
+var raw=String(r==null?'':r);
+if(raw.indexOf('ERROR')===0)return raw;
+var res=recorderImportFromLog(raw,action==='generate',String(args.name||''));
+return res.error?('ERROR: '+res.error):res.text})}
 
 var lastDex='';
 function dexToAi(){if(!lastDex){toast('先搜索');return}switchPage('chat');sendChat('分析这些 Dex 搜索结果：\n'+lastDex.slice(0,6000))}
@@ -1378,24 +1523,37 @@ function bridgeTimeoutSec(method,args,opts){
   if(method==='searchWorkspaceEx'||method==='dexSearch'||method==='unifiedSearch'||method==='analyzeApk'||method==='smaliExport')return 300;
   return 120;
 }
+/* 启动期在途合并（v5.0.1）：renderProjects 与恢复存档同时调
+ * refreshProjectsAsync 时旧版发两次 listProjects 并行全量遍历，
+ * 堆临时冲 235MB。在途期间后续调用只排队回调共用一次结果，
+ * 完成后下一次调用照常发新请求（不拿旧缓存冒充新列表）。 */
+var _appsInFlight=null;
 function refreshAppsAsync(done){
   if(!B){appsState='error';if(done)done();return}
   appsState=apps.length?'ok':'loading';renderApps();
+  if(_appsInFlight){if(done)_appsInFlight.push(done);return}
+  _appsInFlight=done?[done]:[];
   bridgeCall('listApps',[]).then(function(r){
     try{apps=sanitizeApps(JSON.parse(r));appsState='ok'}
     catch(e){appsState='error'}
-    renderApps();if(done)done();
+    renderApps();
+    var cbs=_appsInFlight;_appsInFlight=null;
+    cbs.forEach(function(cb){cb()});
   });
 }
 var projectsGen=0;
+var _projectsInFlight=null;
 function refreshProjectsAsync(done){
   if(!B){if(done)done(projectsCache);return}
+  if(_projectsInFlight){if(done)_projectsInFlight.push(done);return}
   var gen=++projectsGen;
+  _projectsInFlight=done?[done]:[];
   bridgeCall('listProjects',[]).then(function(r){
     if(gen===projectsGen){
       try{projectsCache=sanitizeProjects(JSON.parse(r))}catch(e){/* 保留旧缓存，不冒充空 */}
     }
-    if(done)done(projectsCache);
+    var cbs=_projectsInFlight;_projectsInFlight=null;
+    cbs.forEach(function(cb){cb(projectsCache)});
   });
 }
 window.__bridgeCallback=function(id,result){
@@ -3549,8 +3707,9 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'arsc_replace_any_length',description:'arsc 全局池整串精确匹配任意长度替换（整池重建，落盘复读+一致性检查）',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
  {type:'function',function:{name:'arsc_consistency',description:'resources.arsc 结构与引用一致性检查',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'lsposed_plugin_list',description:'列插件中心现有 LSPosed 插件配置（按目标包分组，报已打开/已关闭数；用户在插件中心改的开关以此为准）',parameters:{type:'object',properties:{}}}},
- {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志、method_hook 方法 Hook（须 cls+method，可 log_args 记录参数、return_value 修改返回值）或 toast 屏幕提示（text 提示文字，默认注入成功）；或 ui_probe 运行时探针（Activity.onResume 后控件树+性能快照写 BRIDGE_OK 日志，只读无悬浮无截图）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','method_hook','toast','ui_probe']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},return_value:{type:'string',description:'method_hook 返回值规格 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void，留空只记录不替换'},log_args:{type:'boolean',description:'记录方法参数与原返回值'},signature:{type:'string',description:'方法签名过滤描述符如 (Ljava/lang/String;I)Z，留空=全部重载'},enabled:{type:'boolean'}},required:['action']}}},
- {type:'function',function:{name:'lsposed_probe_log',description:'抓 BRIDGE_OK/INJECTED/HOOK_FAIL 注入日志（带时间标注）确认插件是否真进目标进程；旧日志/无时间不得宣称注入成功',parameters:{type:'object',properties:{}}}}
+ {type:'function',function:{name:'lsposed_plugin_save',description:'AI 生成/更新 LSPosed 插件配置（不改目标 APK），同步显示在插件中心。action=create/update/enable/disable/delete；type=probe 探针、method_log 方法日志、method_hook 方法 Hook（须 cls+method，可 log_args 记录参数、return_value 修改返回值、arg_rewrite 改写参数、field_set 置 this 字段）或 toast 屏幕提示（text 提示文字，默认注入成功）；或 ui_probe 运行时探针（控件树+性能日志）、recorder 悬浮窗录制（注入后挂控制条，用户开始/暂停/标记/结束录操作，须 target）、ui_rule 录制规则（隐藏/自动点击步骤链，rule_spec 由 recorder_import 生成，默认影子试跑）；target 目标包名留空=所有作用域。保存后须用户确认 LSPosed 作用域并重启目标，看带时间的新日志才算注入成功；prefs 同步失败报 partial 不得宣称生效',parameters:{type:'object',properties:{action:{type:'string',enum:['create','update','enable','disable','delete']},id:{type:'string'},name:{type:'string'},target:{type:'string'},type:{type:'string',enum:['probe','method_log','method_hook','toast','ui_probe','recorder','ui_rule']},cls:{type:'string'},method:{type:'string'},text:{type:'string'},return_value:{type:'string',description:'method_hook 返回值规格 boolean:true/int:0/long:0/float:0/double:0/string:text/null/void，留空只记录不替换'},log_args:{type:'boolean',description:'记录方法参数与原返回值'},signature:{type:'string',description:'方法签名过滤描述符如 (Ljava/lang/String;I)Z，留空=全部重载'},arg_rewrite:{type:'string',description:'method_hook 参数改写规格如 0=boolean:true;1=int:0，调用原方法前替换对应下标参数，留空不改'},field_set:{type:'string',description:'method_hook 字段置位规格如 couldReward=boolean:true，方法被调用时先置 this 对象字段（静态方法置静态字段），留空不置'},rule_spec:{type:'string',description:'ui_rule 录制规则规格（recorder_import 生成，勿手编）；recorder 为悬浮窗录制插件须 target'},enabled:{type:'boolean'}},required:['action']}}},
+ {type:'function',function:{name:'lsposed_probe_log',description:'抓 BRIDGE_OK/INJECTED/HOOK_FAIL 注入日志（带时间标注）确认插件是否真进目标进程；旧日志/无时间不得宣称注入成功',parameters:{type:'object',properties:{}}}},
+ {type:'function',function:{name:'recorder_import',description:'导入悬浮窗录制并生成插件：读 logcat RECORDER_EXPORT 分片（拼齐验 CRC，不齐拒绝），按选择器四维评分+意图状态机生成 ui_rule（隐藏/自动点击步骤链，默认影子试跑只描边、低置信步禁用、命中多/零停）。action=preview 只预览每步置信，generate 生成插件。用户须先在目标应用悬浮窗开始录制、操作（广告先点再标记）、结束',parameters:{type:'object',properties:{action:{type:'string',enum:['preview','generate']},name:{type:'string',description:'生成插件名（可选）'}},required:['action']}}}
 ]);
 // 修正旧工具描述：read_file 分段、pack 任意长度
 AGENT_TOOLS_V26.forEach(function(t){
@@ -3795,6 +3954,7 @@ function runToolAsyncInner(name,args,run){
         resolve('项目记忆已保存到当前工作区（'+plan.mode+'，共 '+plan.value.length+' 字）；仅存本机。');return}
       if(name==='lsposed_plugin_list'){resolve(lsposedAiList());return}
       if(name==='lsposed_plugin_save'){resolve(lsposedAiSave(args));return}
+      if(name==='recorder_import'){recorderAiImport(args).then(resolve,function(e){resolve('ERROR: recorder_import 失败：'+((e&&e.message)||e))});return}
       if(name==='analyze'){resolve(report&&reportForWs===wsPath?(reportRestored?'⚠️ 这是恢复的旧报告，可能已过期\n':'')+trunc(JSON.stringify(report),6000):'ERROR: 当前工作区暂无报告（未打开或报告未生成完），不要用旧报告');return}
       var call=null;
       if(name==='lsposed_probe_log'){

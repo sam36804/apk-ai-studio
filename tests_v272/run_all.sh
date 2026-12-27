@@ -140,7 +140,11 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V4426JavaTest.java" \
     "$ROOT/tests_v272/V4427JavaTest.java" \
     "$ROOT/tests_v272/V4428JavaTest.java" \
-    "$ROOT/tests_v272/V4430JavaTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V4430JavaTest.java" \
+    "$ROOT/tests_v272/V501JavaTest.java" \
+    "$ROOT/tests_v272/V502JavaTest.java" \
+    "$ROOT/tests_v272/V510JavaTest.java" \
+    "$ROOT/tests_v272/V511JavaTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -309,6 +313,22 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
      com.lvmancang.apkaistudio.V4430JavaTest) \
     || note_fail "[java] V4430JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V501JavaTest) \
+    || note_fail "[java] V501JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V502JavaTest) \
+    || note_fail "[java] V502JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V510JavaTest) \
+    || note_fail "[java] V510JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     com.lvmancang.apkaistudio.V511JavaTest) \
+    || note_fail "[java] V511JavaTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

@@ -91,6 +91,24 @@ public class HookEntry extends XposedModule {
     /** 已排程重试键（pkg|配置键）：attach 兜底与重试链不重复排。 */
     private final java.util.Set<String> retryPending =
             new java.util.HashSet<String>();
+    /** 悬浮窗录制运行时（v5.1.0） */
+    private final RecorderRuntime recorder = new RecorderRuntime(
+            new RecorderRuntime.Host() {
+        @Override public void log(String msg) { HookEntry.this.log(msg); }
+        @Override public boolean isCurrent(String pkg,
+                PluginConfig.Plugin p) {
+            return HookEntry.this.isCurrent(pkg, p);
+        }
+        @Override public List<PluginConfig.Plugin> current(String pkg) {
+            synchronized (currentByPkg) {
+                List<PluginConfig.Plugin> cur = currentByPkg.get(pkg);
+                return cur == null
+                        ? new java.util.ArrayList<PluginConfig.Plugin>()
+                        : new java.util.ArrayList<PluginConfig.Plugin>(cur);
+            }
+        }
+    });
+    private boolean recorderHooked = false;
 
     public HookEntry() {}
 
@@ -287,6 +305,12 @@ public class HookEntry extends XposedModule {
                 log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
                         + " id=" + p.id + " type=ui_probe pkg=" + pkg
                         + " pid=" + Process.myPid());
+            } else if (PluginConfig.TYPE_RECORDER.equals(p.type)
+                    || PluginConfig.TYPE_UI_RULE.equals(p.type)) {
+                anyEffective = true;
+                log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
+                        + " id=" + p.id + " type=" + p.type
+                        + " pkg=" + pkg + " pid=" + Process.myPid());
             } else if (PluginConfig.TYPE_TOAST.equals(p.type)) {
                 anyEffective = true;
                 log("[LSPilot] BRIDGE_OK plugin loaded name=" + p.name
@@ -301,6 +325,7 @@ public class HookEntry extends XposedModule {
             }
         }
         if (anyEffective && !hookActivityOnce(pkg)) anyFailed = true;
+        if (anyEffective) hookRecorderOnce(pkg);
         if (anyFailed) {
             // 有插件没 hook 上（如 packageReady 时目标类未就绪）：
             // 撤守卫，attach 兜底同内容可重试；已成功的靠身份
@@ -451,6 +476,8 @@ public class HookEntry extends XposedModule {
                         if (self instanceof Activity) {
                             showToasts((Activity) self, curPkg);
                             runUiProbes((Activity) self, curPkg);
+                            recorder.onActivityResume(
+                                    (Activity) self, curPkg);
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -465,6 +492,68 @@ public class HookEntry extends XposedModule {
         }
     }
 
+
+    /** 悬浮窗录制 Hook（v5.1.0）：View.performClick 记录点击、
+     *  Activity.dispatchTouchEvent 只观察触摸坐标（不拦截，
+     *  proceed 原样返回）。回调先查当前清单有 recorder 插件，
+     *  没有直接放行，关掉录制后旧 Hook 不再记录。 */
+    private synchronized void hookRecorderOnce(final String pkg) {
+        if (recorderHooked) return;
+        recorderHooked = true;
+        try {
+            Method performClick = View.class.getDeclaredMethod(
+                    "performClick");
+            hook(performClick).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    if (self instanceof View) {
+                        for (String curPkg : recorderPkgs())
+                            recorder.onViewClick((View) self, curPkg);
+                    }
+                } catch (Throwable ignored) {}
+                return result;
+            });
+            Method dispatch = Activity.class.getDeclaredMethod(
+                    "dispatchTouchEvent", android.view.MotionEvent.class);
+            hook(dispatch).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    Object arg = chain.getArg(0);
+                    if (self instanceof Activity
+                            && arg instanceof android.view.MotionEvent) {
+                        String actPkg = ((Activity) self).getPackageName();
+                        if (recorderPkgs().contains(actPkg))
+                            recorder.onTouch((Activity) self, actPkg,
+                                    (android.view.MotionEvent) arg);
+                    }
+                } catch (Throwable ignored) {}
+                return result;
+            });
+            log("[LSPilot] BRIDGE_OK recorder hooks installed pkg=" + pkg
+                    + " pid=" + Process.myPid());
+        } catch (Throwable t) {
+            recorderHooked = false;
+            log("[LSPilot] HOOK_FAIL recorder hooks pkg=" + pkg
+                    + " err=" + t);
+        }
+    }
+
+    /** 当前启用 recorder 插件的包集合（回调门控）。 */
+    private java.util.List<String> recorderPkgs() {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        synchronized (currentByPkg) {
+            for (java.util.Map.Entry<String, List<PluginConfig.Plugin>> e
+                    : currentByPkg.entrySet()) {
+                for (PluginConfig.Plugin p : e.getValue()) {
+                    if (PluginConfig.TYPE_RECORDER.equals(p.type)
+                            && p.enabled) { out.add(e.getKey()); break; }
+                }
+            }
+        }
+        return out;
+    }
 
     /** 运行时探针（v4.4.3 第4阶段）：onResume 后延迟 600ms 只读
      *  采集控件树（封顶节点/深度、文本限长）+性能快照，分片写
@@ -634,19 +723,24 @@ public class HookEntry extends XposedModule {
             for (Method m : PluginConfig.resolveHookMethods(
                     clazz, p.method, p.signature)) {
                 count++;
-                if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)
-                        && p.returnSpec != null
-                        && !p.returnSpec.trim().isEmpty()) {
+                if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)) {
                     try {
-                        PluginConfig.convertReturn(p.returnSpec,
-                                m.getReturnType());
+                        if (p.returnSpec != null
+                                && !p.returnSpec.trim().isEmpty())
+                            PluginConfig.convertReturn(p.returnSpec,
+                                    m.getReturnType());
+                        PluginConfig.checkArgSpec(p.argSpec,
+                                m.getParameterTypes());
+                        PluginConfig.checkFieldSpec(p.fieldSpec, clazz);
                     } catch (Throwable t) {
                         skipped++;
-                        log("[LSPilot] HOOK_FAIL returnSpec incompatible"
+                        log("[LSPilot] HOOK_FAIL spec incompatible"
                                 + " skipped plugin=" + p.name + " "
                                 + p.cls + "." + p.method
                                 + PluginConfig.methodSignature(m)
-                                + " spec=" + p.returnSpec
+                                + " returnSpec=" + p.returnSpec
+                                + " argSpec=" + p.argSpec
+                                + " fieldSpec=" + p.fieldSpec
                                 + " err=" + t + " pkg=" + pkg);
                         continue;
                     }
@@ -671,6 +765,37 @@ public class HookEntry extends XposedModule {
                     else log("[LSPilot] BRIDGE_OK method called plugin=" + p.name
                             + " " + p.cls + "." + p.method
                             + " pkg=" + pkg + " pid=" + Process.myPid());
+                    Object[] callArgs = argv;
+                    if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)) {
+                        try {
+                            int fn = PluginConfig.applyFieldSpec(p.fieldSpec,
+                                    chain.getThisObject(),
+                                    fm.getDeclaringClass());
+                            if (fn > 0) log("[LSPilot] BRIDGE_OK field set plugin="
+                                    + p.name + " " + p.cls + "." + p.method
+                                    + " fieldSpec=" + p.fieldSpec
+                                    + " pkg=" + pkg);
+                        } catch (Throwable t) {
+                            log("[LSPilot] HOOK_FAIL field set failed plugin="
+                                    + p.name + " fieldSpec=" + p.fieldSpec
+                                    + " err=" + t + " pkg=" + pkg);
+                        }
+                        try {
+                            Object[] rewritten = PluginConfig.applyArgSpec(
+                                    p.argSpec, argv, fm.getParameterTypes());
+                            if (rewritten != argv) {
+                                callArgs = rewritten;
+                                log("[LSPilot] BRIDGE_OK args rewritten plugin="
+                                        + p.name + " " + p.cls + "." + p.method
+                                        + " args=" + PluginConfig.formatArgs(callArgs)
+                                        + " pkg=" + pkg);
+                            }
+                        } catch (Throwable t) {
+                            log("[LSPilot] HOOK_FAIL arg rewrite failed plugin="
+                                    + p.name + " argSpec=" + p.argSpec
+                                    + " err=" + t + " pkg=" + pkg);
+                        }
+                    }
                     if (PluginConfig.TYPE_METHOD_HOOK.equals(p.type)
                             && p.returnSpec != null && !p.returnSpec.trim().isEmpty()) {
                         try {
@@ -684,7 +809,8 @@ public class HookEntry extends XposedModule {
                                 + " spec=" + p.returnSpec + " err=" + t + " pkg=" + pkg);
                         }
                     }
-                    Object result=chain.proceed();
+                    Object result=callArgs==argv?chain.proceed()
+                            :chain.proceed(callArgs);
                     if (p.logArgs) log("[LSPilot] BRIDGE_OK method result plugin=" + p.name
                         + " " + p.cls + "." + p.method + " return="
                         + PluginConfig.formatValue(result) + " pkg=" + pkg);
