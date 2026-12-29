@@ -67,6 +67,10 @@ final class RecorderRuntime {
             new java.util.HashMap<String, List<Integer>>();
     private final java.util.Set<String> stopLogged =
             new java.util.HashSet<String>();
+    // 正式执行失败步（performClick=false/异常）：停步不再重试，
+    // 键含规则规格哈希，改规则后自动解禁（P1-3）
+    private final java.util.Set<String> failedSteps =
+            new java.util.HashSet<String>();
 
     RecorderRuntime(Host host) { this.host = host; }
 
@@ -173,7 +177,9 @@ final class RecorderRuntime {
         e.y = loc[1] + v.getHeight() / 2;
         e.path = pathOf(v);
         e.container = containerOf(v);
-        e.sameNameCount = countSame(act, e);
+        boolean[] trunc = new boolean[1];
+        e.sameNameCount = countSame(act, e, trunc);
+        e.sameNameUnknown = trunc[0]; // P1-5 扫描截断明示，不当唯一
         return RecordEngine.sanitize(e);
     }
 
@@ -219,12 +225,17 @@ final class RecorderRuntime {
         return "";
     }
 
-    private int countSame(Activity act, RecordEngine.Event e) {
-        if (act == null || act.getWindow() == null) return 1;
+    private int countSame(Activity act, RecordEngine.Event e,
+                          boolean[] truncatedOut) {
+        if (act == null || act.getWindow() == null) {
+            truncatedOut[0] = true; // 没扫成，唯一性未知
+            return 1;
+        }
         if (e.idName.isEmpty() && e.text.isEmpty() && e.desc.isEmpty())
             return 1;
         List<View> all = new ArrayList<View>();
-        collect(act.getWindow().getDecorView(), 0, all, new int[1]);
+        collect(act.getWindow().getDecorView(), 0, all, new int[1],
+                truncatedOut);
         int n = 0;
         for (View v : all) {
             if (v.getVisibility() != View.VISIBLE) continue;
@@ -288,7 +299,7 @@ final class RecorderRuntime {
                     e.activity = act.getClass().getName();
                     e.t = System.currentTimeMillis() - recordStartMs;
                     addEvent(e);
-                    toast(act, "已标记：上一个点击的控件将生成隐藏规则");
+                    toast(act, "已标记：上一个点击的广告本体将生成隐藏规则（关闭/跳过按钮生成自动点击）");
                     updateBar(act);
                 }
             }));
@@ -387,7 +398,7 @@ final class RecorderRuntime {
         addEvent(e);
         host.log("[LSPilot] BRIDGE_OK RECORDER_START pkg=" + pkg
                 + " activity=" + e.activity);
-        toast(act, "开始录制：正常操作，广告/弹窗先点它再点标记，完点结束");
+        toast(act, "开始录制：关闭/跳过按钮直接点它；广告本体先点它再点标记隐藏，完点结束");
         updateBar(act);
     }
 
@@ -455,7 +466,7 @@ final class RecorderRuntime {
         }, poll == 0 ? 600L : 1500L);
     }
 
-    /** 返回是否需要继续轮询（动态 hide 未命中/点击步未完成）。 */
+    /** 返回是否需要继续轮询（动态 hide/广告关闭未命中/点击步未完成）。 */
     private boolean runRules(Activity act, String pkg) {
         List<PluginConfig.Plugin> cur = host.current(pkg);
         if (cur == null) return false;
@@ -466,46 +477,94 @@ final class RecorderRuntime {
             if (!host.isCurrent(pkg, p)) continue;
             RecordEngine.RuleSet rs = RecordEngine.decodeRules(p.ruleSpec);
             if (rs.steps.isEmpty()) continue;
-            int ptr = clickPtr.containsKey(p.id) ? clickPtr.get(p.id) : 0;
+            // P1-2：影子/正式指针分开（键含模式+规格哈希），影子
+            // 试跑推进不污染正式执行，改规则自动从头。
+            String ptrKey = RecordEngine.ptrKey(p.id, rs.shadow, p.ruleSpec);
+            // ptr=链内序号（非步 idx，动态步插队时 idx 不连续）
+            int ptr = clickPtr.containsKey(ptrKey) ? clickPtr.get(ptrKey) : 0;
+            int chainOrdinal = -1;
+            boolean stopScan = false;
             for (RecordEngine.Step st : rs.steps) {
+                if (stopScan) break;
                 boolean isClick = "click".equals(st.action);
-                if (isClick && st.idx < ptr) continue;
-                if (isClick && st.idx > ptr) break; // 点击链顺序执行
-                if (!st.triggerActivity.isEmpty()
-                        && !st.triggerActivity.equals(act.getClass().getName())) {
-                    if (isClick) needMore = true;
+                // 动态步（hide/广告关闭 click）每轮扫描不进链指针；
+                // 普通 click 链顺序执行，一轮只推进一步。
+                boolean chainClick = isClick && !st.dynamic;
+                int ordinal = chainClick ? ++chainOrdinal : -1;
+                if (chainClick && ordinal < ptr) continue;
+                if (chainClick && ordinal > ptr) break;
+                String failKey = p.id + "|"
+                        + RecordEngine.crc32Hex(p.ruleSpec) + "|" + st.idx;
+                if (failedSteps.contains(failKey)) {
+                    if (chainClick) break; // 失败步停步，链不再推进
                     continue;
                 }
-                List<View> hits = findHits(act, st.selector);
+                if (!st.triggerActivity.isEmpty()
+                        && !st.triggerActivity.equals(act.getClass().getName())) {
+                    if (chainClick) needMore = true;
+                    continue;
+                }
+                boolean[] truncated = new boolean[1];
+                List<View> hits = findHits(act, st.selector, truncated);
                 recordHealth(p.id, hits.size());
                 RecordEngine.Verdict v = RecordEngine.verdict(
                         st, hits.size(), rs.shadow,
-                        rs.versionCode, currentVc);
+                        rs.versionCode, currentVc, truncated[0]);
                 switch (v) {
-                    case EXECUTE:
-                        execute(act, pkg, p, st, hits.get(0), false);
-                        if (isClick) clickPtr.put(p.id, st.idx + 1);
+                    case EXECUTE: {
+                        boolean ok = execute(act, pkg, p, st, hits.get(0),
+                                false, truncated[0]);
+                        if (ok) {
+                            if (chainClick)
+                                clickPtr.put(ptrKey, ordinal + 1);
+                            if (isClick && st.dynamic) {
+                                // 广告关闭点击后界面将变，本轮扫描
+                                // 结果已过期，停扫等下一轮重扫，
+                                // 不拿旧控件树接着点链步。
+                                needMore = true;
+                                stopScan = true;
+                            }
+                        } else {
+                            // P1-3：performClick=false 等失败记失败停步，
+                            // 不推进指针、不报成功、不反复重试。
+                            failedSteps.add(failKey);
+                        }
                         break;
-                    case SHADOW_ONLY:
-                        execute(act, pkg, p, st, hits.get(0), true);
-                        if (isClick) clickPtr.put(p.id, st.idx + 1);
+                    }
+                    case SHADOW_ONLY: {
+                        execute(act, pkg, p, st, hits.get(0), true,
+                                truncated[0]);
+                        if (chainClick) {
+                            int next = ordinal + 1;
+                            // P1-2：影子链走完重置指针，下一轮试跑
+                            // 从头，不错位；正式指针不受影响。
+                            if (RecordEngine.clickChainDone(rs.steps, next))
+                                clickPtr.remove(ptrKey);
+                            else clickPtr.put(ptrKey, next);
+                        }
                         break;
+                    }
                     case STOP_NONE:
                         needMore = true; // 还没出现，轮询等
+                        if (truncated[0])
+                            logStopOnce(pkg, p, st, v, hits.size(), true);
                         break;
                     default:
-                        logStopOnce(pkg, p, st, v, hits.size());
-                        if (isClick) needMore = false;
+                        // STOP_MULTI/LOW/DISABLED/FINGERPRINT/TRUNCATED
+                        logStopOnce(pkg, p, st, v, hits.size(), truncated[0]);
                         break;
                 }
-                if (isClick) break; // 一轮只推进一步点击
+                if (chainClick) break; // 一轮只推进一步点击链
             }
         }
         return needMore;
     }
 
-    private void execute(Activity act, String pkg, PluginConfig.Plugin p,
-                         RecordEngine.Step st, View target, boolean shadow) {
+    /** 执行一步，返回是否真成功（P1-3：performClick 返回值不忽略，
+     *  false/异常记 RECORDER_FAIL 返回 false，调用方停步不推进）。 */
+    private boolean execute(Activity act, String pkg, PluginConfig.Plugin p,
+                         RecordEngine.Step st, View target, boolean shadow,
+                         boolean scanTruncated) {
         highlight(act, target, shadow
                 ? Color.rgb(255, 170, 0) : Color.rgb(0, 200, 120));
         String sel = st.selector.idName.isEmpty()
@@ -514,20 +573,40 @@ final class RecorderRuntime {
             host.log("[LSPilot] BRIDGE_OK RECORDER_SHADOW plugin=" + p.name
                     + " step=" + st.idx + " action=" + st.action
                     + " selector=" + sel + " score=" + st.selector.score
-                    + " pkg=" + pkg + "（影子试跑只描边未执行）");
-            return;
+                    + " pkg=" + pkg + "（影子试跑只描边未执行"
+                    + (scanTruncated
+                            ? "；扫描截断，唯一性未确认" : "") + "）");
+            return true;
         }
         executingRule = true;
         try {
-            if ("hide".equals(st.action)) target.setVisibility(View.GONE);
-            else if ("click".equals(st.action)) target.performClick();
+            boolean ok;
+            if ("hide".equals(st.action)) {
+                target.setVisibility(View.GONE);
+                ok = target.getVisibility() == View.GONE;
+            } else if ("click".equals(st.action)) {
+                ok = target.performClick();
+            } else {
+                ok = false;
+            }
+            if (!ok) {
+                host.log("[LSPilot] HOOK_FAIL RECORDER_FAIL plugin=" + p.name
+                        + " step=" + st.idx + " action=" + st.action
+                        + " selector=" + sel + " pkg=" + pkg
+                        + "（performClick 返回 false 或隐藏未生效，"
+                        + "记失败停步，未报成功）");
+                return false;
+            }
             host.log("[LSPilot] BRIDGE_OK RECORDER_EXEC plugin=" + p.name
                     + " step=" + st.idx + " action=" + st.action
                     + " selector=" + sel + " score=" + st.selector.score
                     + " health=" + healthOf(p.id) + " pkg=" + pkg);
+            return true;
         } catch (Throwable t) {
-            host.log("[LSPilot] HOOK_FAIL ui_rule exec plugin=" + p.name
-                    + " step=" + st.idx + " err=" + t + " pkg=" + pkg);
+            host.log("[LSPilot] HOOK_FAIL RECORDER_FAIL ui_rule exec plugin="
+                    + p.name + " step=" + st.idx + " err=" + t
+                    + " pkg=" + pkg + "（记失败停步）");
+            return false;
         } finally {
             executingRule = false;
         }
@@ -535,14 +614,20 @@ final class RecorderRuntime {
 
     private void logStopOnce(String pkg, PluginConfig.Plugin p,
                              RecordEngine.Step st,
-                             RecordEngine.Verdict v, int hits) {
-        String key = pkg + "|" + p.id + "|" + st.idx + "|" + v;
+                             RecordEngine.Verdict v, int hits,
+                             boolean scanTruncated) {
+        // 键含规格哈希：改规则后停步原因重新明示，不被旧日志吞掉
+        String key = pkg + "|" + p.id + "|"
+                + RecordEngine.crc32Hex(p.ruleSpec) + "|" + st.idx + "|" + v
+                + "|" + (scanTruncated ? "trunc" : "");
         if (!stopLogged.add(key)) return;
         host.log("[LSPilot] BRIDGE_OK RECORDER_STOP plugin=" + p.name
                 + " step=" + st.idx + " action=" + st.action
                 + " verdict=" + v + " hits=" + hits
                 + " score=" + st.selector.score + " pkg=" + pkg
-                + "（宁可停下不乱点）");
+                + (scanTruncated
+                        ? "（控件树扫描封顶截断，唯一性未确认，不静默当唯一）"
+                        : "（宁可停下不乱点）"));
     }
 
     private void recordHealth(String id, int hits) {
@@ -559,11 +644,16 @@ final class RecorderRuntime {
         return RecordEngine.health(healthHits.get(id));
     }
 
-    private List<View> findHits(Activity act, RecordEngine.Selector s) {
+    private List<View> findHits(Activity act, RecordEngine.Selector s,
+                                boolean[] truncatedOut) {
         List<View> hits = new ArrayList<View>();
-        if (act.getWindow() == null) return hits;
+        if (act.getWindow() == null) {
+            truncatedOut[0] = true; // 没扫成，唯一性未知
+            return hits;
+        }
         List<View> all = new ArrayList<View>();
-        collect(act.getWindow().getDecorView(), 0, all, new int[1]);
+        collect(act.getWindow().getDecorView(), 0, all, new int[1],
+                truncatedOut);
         for (View v : all) {
             if (v.getVisibility() != View.VISIBLE) continue;
             String id = "", text = "", desc = "";
@@ -584,15 +674,22 @@ final class RecorderRuntime {
         return hits;
     }
 
-    private void collect(View v, int depth, List<View> out, int[] seen) {
-        if (v == null || depth > MAX_SCAN_DEPTH) return;
-        if (seen[0]++ >= MAX_SCAN_NODES) return;
+    /** 收集控件树；节点数/深度封顶截断时 truncatedOut[0]=true
+     *  明示唯一性未确认（P1-5），不静默当扫全了。 */
+    private void collect(View v, int depth, List<View> out, int[] seen,
+                         boolean[] truncatedOut) {
+        if (v == null) return;
+        if (depth > MAX_SCAN_DEPTH) { truncatedOut[0] = true; return; }
+        if (seen[0]++ >= MAX_SCAN_NODES) {
+            truncatedOut[0] = true;
+            return;
+        }
         if (isOurView(v)) return;
         out.add(v);
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++)
-                collect(g.getChildAt(i), depth + 1, out, seen);
+                collect(g.getChildAt(i), depth + 1, out, seen, truncatedOut);
         }
     }
 

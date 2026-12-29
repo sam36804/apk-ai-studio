@@ -85,6 +85,9 @@ public final class MemoryGuard {
         return "dex_index".equals(what) || "unified_search".equals(what)
                 || "dex_xref".equals(what) || "method_detail".equals(what)
                 || "smali_export".equals(what) || "smali_patch".equals(what)
+                || "smali_patch_dexlib2".equals(what)
+                || "jadx_decompile".equals(what)
+                || "dexkit_query".equals(what)
                 || "dex_context".equals(what);
     }
     /** 守卫拒绝统一前缀：调用方据此识别"守卫拒绝"与普通索引失败，

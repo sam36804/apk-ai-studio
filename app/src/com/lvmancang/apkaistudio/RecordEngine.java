@@ -32,6 +32,7 @@ public final class RecordEngine {
         public String container = "";   // 列表容器指纹（容器类+id）
         public int x = -1, y = -1;      // 屏幕坐标（位置兜底，最后用）
         public int sameNameCount = 1;   // 同屏同 id/同文本计数（唯一性）
+        public boolean sameNameUnknown = false; // 唯一性扫描截断，计数不完整
         public boolean password = false;
         public boolean flutter = false; // Flutter/自绘面（低置信）
         public long t = 0;              // 相对录制开始 ms
@@ -43,6 +44,7 @@ public final class RecordEngine {
         public String path = "", container = "";
         public int x = -1, y = -1;
         public int score = 0;
+        public boolean uniqueUnknown = false; // 唯一性未确认（扫描截断）
         public String confidence() {
             return score >= SCORE_HIGH ? "high"
                     : score >= SCORE_MEDIUM ? "medium" : "low";
@@ -56,6 +58,7 @@ public final class RecordEngine {
         public String triggerActivity = ""; // 空=任意界面（动态扫描）
         public Selector selector = new Selector();
         public boolean enabled = true;
+        public boolean dynamic = false; // 动态扫描重复执行（广告关闭/隐藏），不进 click 链指针
         public long timeoutMs = DEFAULT_TIMEOUT_MS;
         public String success = "";     // 成功判据描述
         public String hookHint = "";    // 二级 Hook 模板建议（只建议）
@@ -122,6 +125,7 @@ public final class RecordEngine {
         s.idName = nz(e.idName); s.text = nz(e.text); s.desc = nz(e.desc);
         s.cls = nz(e.cls); s.path = nz(e.path); s.container = nz(e.container);
         s.x = e.x; s.y = e.y;
+        s.uniqueUnknown = e.sameNameUnknown;
         int score = 0;
         boolean hasId = !s.idName.isEmpty();
         boolean hasText = !s.text.isEmpty();
@@ -146,6 +150,8 @@ public final class RecordEngine {
         if (e.flutter || isFlutterSurface(e.cls, e.activity))
             score = Math.min(score, SCORE_MEDIUM - 5);  // Flutter 低置信
         if (e.password) score = Math.min(score, SCORE_MEDIUM - 5);
+        // 唯一性扫描截断：计数可能漏同名控件，不得静默当唯一给高分
+        if (s.uniqueUnknown) score = Math.min(score, SCORE_HIGH - 1);
         s.score = Math.max(0, Math.min(100, score));
         return s;
     }
@@ -172,6 +178,24 @@ public final class RecordEngine {
         return false;
     }
 
+    /**
+     * 关闭/跳过类控件（P1-1）：这类按钮的意图是点它关广告，
+     * 生成 hide 只会藏掉按钮本身、广告还在，必须生成 click。
+     * id 按分段匹配 close/skip/cancel，避免 enclosed 之类误判。
+     */
+    public static boolean isCloseSkipPattern(Event e) {
+        if (e == null) return false;
+        String s = (nz(e.text) + " " + nz(e.desc)).toLowerCase();
+        String[] kw = {"跳过", "关闭", "取消", "skip", "close", "cancel",
+                "\u00d7", "\u2715", "\u2716"};
+        for (String k : kw) if (s.contains(k)) return true;
+        for (String seg : nz(e.idName).toLowerCase().split("[^a-z]+")) {
+            if ("close".equals(seg) || "skip".equals(seg)
+                    || "cancel".equals(seg)) return true;
+        }
+        return false;
+    }
+
     /** 列表条目指纹：容器+条目文本/描述，不用裸下标。 */
     public static String listFingerprint(Event e) {
         if (e == null || nz(e.container).isEmpty()) return "";
@@ -183,8 +207,11 @@ public final class RecordEngine {
     /**
      * 事件序列 → 规则集（一级声明式）。
      * - mark 事件：标记前最后一个 click 控件意图=hide（隐藏广告/弹窗），
-     *   trigger=任意界面持续扫描（动态出现也能藏）。
-     * - 广告模式 click：生成 hide 动态规则（不回放点击广告）。
+     *   trigger=任意界面持续扫描（动态出现也能藏），且撤掉该 click 步
+     *   （标记=藏它，不是回放点击它）；但关闭/跳过类按钮标记后仍是
+     *   click（P1-1：藏关闭按钮关不掉广告）。
+     * - 广告模式 click：关闭/跳过类生成动态 click（自动点关闭/跳过），
+     *   广告本体（banner/弹窗容器等）生成 hide 动态规则。
      * - 普通 click：click 步骤链，trigger=当时 Activity，
      *   success=下一步 Activity（若有跳转）或控件消失/出现描述。
      * - touch（无控件命中，Flutter/自绘）：click 低置信步，默认禁用。
@@ -204,24 +231,36 @@ public final class RecordEngine {
             if (ev.size() >= MAX_EVENTS) break;
         }
         Event lastClick = null;
-        java.util.Set<String> hideKeys = new java.util.HashSet<String>();
+        Step lastClickStep = null;
+        java.util.Set<String> dynamicKeys = new java.util.HashSet<String>();
         for (int i = 0; i < ev.size(); i++) {
             Event e = ev.get(i);
             if ("mark".equals(e.kind)) {
                 if (lastClick != null) {
-                    Step st = hideStep(lastClick);
-                    String key = selectorKey(st.selector);
-                    if (hideKeys.add(key)) rs.steps.add(st);
+                    if (!isCloseSkipPattern(lastClick)) {
+                        Step st = hideStep(lastClick);
+                        String key = st.action + "|" + selectorKey(st.selector);
+                        if (dynamicKeys.add(key)) rs.steps.add(st);
+                        // 标记=隐藏该控件，撤掉先前生成的 click 步，
+                        // 否则正式执行会先回放点击广告再隐藏。
+                        if (lastClickStep != null) rs.steps.remove(lastClickStep);
+                    }
+                    // 关闭/跳过类：保留 click 步，不生成 hide（P1-1）
                     lastClick = null;
+                    lastClickStep = null;
                 }
                 continue;
             }
             if ("click".equals(e.kind)) {
                 if (isAdPattern(e)) {
-                    Step st = hideStep(e);
-                    String key = selectorKey(st.selector);
-                    if (hideKeys.add(key)) rs.steps.add(st);
+                    // P1-1：关闭/跳过按钮生成动态 click 点掉广告，
+                    // 广告本体才生成 hide；藏关闭按钮本身关不掉广告。
+                    Step st = isCloseSkipPattern(e)
+                            ? adCloseClickStep(e) : hideStep(e);
+                    String key = st.action + "|" + selectorKey(st.selector);
+                    if (dynamicKeys.add(key)) rs.steps.add(st);
                     lastClick = null;
+                    lastClickStep = null;
                     continue;
                 }
                 Step st = new Step();
@@ -233,9 +272,12 @@ public final class RecordEngine {
                 if (st.success.isEmpty())
                     st.success = "控件点击后界面变化或下一步出现";
                 else st.success = "跳转到 " + st.success;
+                if (st.selector.uniqueUnknown)
+                    st.success += "（唯一性未确认：录制扫描截断）";
                 st.hookHint = hookHint(e);
                 rs.steps.add(st);
                 lastClick = e;
+                lastClickStep = st;
                 continue;
             }
             if ("touch".equals(e.kind)) {
@@ -258,10 +300,29 @@ public final class RecordEngine {
     private static Step hideStep(Event e) {
         Step st = new Step();
         st.action = "hide";
+        st.dynamic = true;
         st.triggerActivity = ""; // 动态出现，任意界面持续扫描
         st.selector = selectorOf(e);
         st.enabled = st.selector.score >= SCORE_MEDIUM;
-        st.success = "目标控件不可见（GONE）";
+        st.success = "目标控件不可见（GONE）"
+                + (st.selector.uniqueUnknown
+                        ? "（唯一性未确认：录制扫描截断）" : "");
+        st.hookHint = hookHint(e);
+        return st;
+    }
+
+    /** 广告关闭/跳过动态 click 步（P1-1）：任意界面扫描、重复出现
+     *  重复点，不进 click 链指针（开屏/弹窗每次出现都要点）。 */
+    private static Step adCloseClickStep(Event e) {
+        Step st = new Step();
+        st.action = "click";
+        st.dynamic = true;
+        st.triggerActivity = ""; // 广告动态出现，任意界面持续扫描
+        st.selector = selectorOf(e);
+        st.enabled = st.selector.score >= SCORE_MEDIUM;
+        st.success = "自动点击关闭/跳过按钮后广告消失或界面变化"
+                + (st.selector.uniqueUnknown
+                        ? "（唯一性未确认：录制扫描截断）" : "");
         st.hookHint = hookHint(e);
         return st;
     }
@@ -295,14 +356,16 @@ public final class RecordEngine {
         c.kind = e.kind; c.activity = e.activity; c.idName = e.idName;
         c.text = e.text; c.desc = e.desc; c.cls = e.cls; c.path = e.path;
         c.container = e.container; c.x = e.x; c.y = e.y;
-        c.sameNameCount = e.sameNameCount; c.password = e.password;
+        c.sameNameCount = e.sameNameCount;
+        c.sameNameUnknown = e.sameNameUnknown; c.password = e.password;
         c.flutter = e.flutter; c.t = e.t;
         return c;
     }
 
     // ---------- 执行判定（防误触） ----------
     public enum Verdict { EXECUTE, SHADOW_ONLY, STOP_NONE, STOP_MULTI,
-                          STOP_LOW, STOP_DISABLED, STOP_FINGERPRINT }
+                          STOP_LOW, STOP_DISABLED, STOP_FINGERPRINT,
+                          STOP_TRUNCATED }
 
     /**
      * 一步执行判定：命中多/零停、低置信停、禁用停、指纹不一致降
@@ -310,6 +373,18 @@ public final class RecordEngine {
      */
     public static Verdict verdict(Step st, int hitCount, boolean shadow,
                                   long ruleVc, long currentVc) {
+        return verdict(st, hitCount, shadow, ruleVc, currentVc, false);
+    }
+
+    /**
+     * 带扫描截断标记的判定（P1-5）：控件树扫描封顶（节点数/深度）
+     * 时命中 1 个也不能断定唯一（封顶外可能还有同名控件），正式
+     * 执行停步 STOP_TRUNCATED 明示不确定；影子只描边安全，仍
+     * SHADOW_ONLY 但调用方须在日志明示截断。
+     */
+    public static Verdict verdict(Step st, int hitCount, boolean shadow,
+                                  long ruleVc, long currentVc,
+                                  boolean scanTruncated) {
         if (st == null || !st.enabled) return Verdict.STOP_DISABLED;
         if (hitCount <= 0) return Verdict.STOP_NONE;
         if (hitCount > 1) return Verdict.STOP_MULTI;
@@ -317,7 +392,34 @@ public final class RecordEngine {
         if (ruleVc > 0 && currentVc > 0 && ruleVc != currentVc)
             return Verdict.STOP_FINGERPRINT;
         if (shadow) return Verdict.SHADOW_ONLY;
+        if (scanTruncated) return Verdict.STOP_TRUNCATED;
         return Verdict.EXECUTE;
+    }
+
+    /**
+     * click 链指针键（P1-2）：影子与正式分开计数，影子试跑推进
+     * 不污染正式执行指针；规则规格变化（改 shadow/编辑规则）换键
+     * 自动从头，不拿旧指针套新步骤。
+     */
+    public static String ptrKey(String pluginId, boolean shadow,
+                                String ruleSpec) {
+        return nz(pluginId) + "|" + (shadow ? "shadow" : "exec")
+                + "|" + crc32Hex(nz(ruleSpec));
+    }
+
+    /** click 链是否已走完。ptr 是链内序号（第几个非动态 click 步），
+     *  不是步 idx：动态步（hide/广告关闭）插在链中间时 idx 不连续，
+     *  按 idx 比会让链永远卡在动态步之后。影子走完后调用方重置
+     *  指针，下一轮试跑从头（P1-2）；正式执行不重置，防链尾画面
+     *  仍含首步选择器时自动循环重跑。 */
+    public static boolean clickChainDone(List<Step> steps, int ptr) {
+        if (steps == null) return true;
+        int chain = 0;
+        for (Step st : steps) {
+            if (st != null && "click".equals(st.action) && !st.dynamic)
+                chain++;
+        }
+        return ptr >= chain;
     }
 
     /** 健康度：近 N 次命中恰 1 的比例 0-100（无数据=-1）。 */
@@ -369,7 +471,8 @@ public final class RecordEngine {
               .append(st.enabled ? "1" : "0").append('\t')
               .append(st.timeoutMs).append('\t')
               .append(esc(st.success)).append('\t')
-              .append(esc(st.hookHint)).append('\n');
+              .append(esc(st.hookHint)).append('\t')
+              .append(st.dynamic ? "1" : "0").append('\n');
         }
         return sb.toString();
     }
@@ -407,6 +510,8 @@ public final class RecordEngine {
             catch (Exception e) { st.timeoutMs = DEFAULT_TIMEOUT_MS; }
             st.success = f.get(8);
             if (f.size() > 9) st.hookHint = f.get(9);
+            // 旧规格无 dynamic 列：默认 false（hide 仍按动作动态扫描）
+            if (f.size() > 10) st.dynamic = "1".equals(f.get(10).trim());
             rs.steps.add(st);
         }
         return rs;
@@ -416,7 +521,8 @@ public final class RecordEngine {
         return "id=" + pct(s.idName) + ";text=" + pct(s.text)
                 + ";desc=" + pct(s.desc) + ";cls=" + pct(s.cls)
                 + ";path=" + pct(s.path) + ";list=" + pct(s.container)
-                + ";x=" + s.x + ";y=" + s.y;
+                + ";x=" + s.x + ";y=" + s.y
+                + (s.uniqueUnknown ? ";unk=1" : "");
     }
 
     static Selector decodeSelector(String enc) {
@@ -434,6 +540,7 @@ public final class RecordEngine {
             else if ("list".equals(k)) s.container = v;
             else if ("x".equals(k)) { try { s.x = Integer.parseInt(v); } catch (Exception e) {} }
             else if ("y".equals(k)) { try { s.y = Integer.parseInt(v); } catch (Exception e) {} }
+            else if ("unk".equals(k)) s.uniqueUnknown = "1".equals(v);
         }
         return s;
     }
@@ -459,7 +566,9 @@ public final class RecordEngine {
                   .append('\t').append(Math.max(1, e.sameNameCount))
                   .append('\t').append(e.password ? "1" : "0")
                   .append('\t').append(e.flutter ? "1" : "0")
-                  .append('\t').append(e.t).append('\n');
+                  .append('\t').append(e.t)
+                  .append('\t').append(e.sameNameUnknown ? "1" : "0")
+                  .append('\n');
             }
         }
         return sb.toString();
@@ -498,6 +607,9 @@ public final class RecordEngine {
             e.flutter = "1".equals(f.get(12).trim());
             try { e.t = Long.parseLong(f.get(13).trim()); }
             catch (Exception ex) { e.t = 0; }
+            // 旧导出无第 15 列：唯一性未知默认 false
+            if (f.size() > 14)
+                e.sameNameUnknown = "1".equals(f.get(14).trim());
             r.events.add(sanitize(e)); // 导入端双查脱敏
             if (r.events.size() >= MAX_EVENTS) break;
         }
