@@ -2,6 +2,7 @@
 """APK 产物结构断言（build.sh 签前/签后、run_all 夹具校验共用）。
 
 用法:
+  verify_apk.py [--strict] <apk>  --strict 另查阶段3 .so/许可证/jadx/DexKit 标记（build.sh 用）
   verify_apk.py <apk>            断言必需条目齐全、dex 魔数、index 无残留占位符
   verify_apk.py --jar <jar>      断言文件是合法 zip/jar（抓 404 HTML 冒充 jar）
 
@@ -17,6 +18,18 @@ REQUIRED = ["classes.dex", "AndroidManifest.xml", "resources.arsc",
             "assets/index.html", "META-INF/xposed/module.prop",
             "META-INF/xposed/java_init.list",
             "META-INF/xposed/scope.list"]
+# 阶段3 起新构建必需（--strict，build.sh 用）；run_all 夹具是旧版
+# v5.1.1 包无这些条目，默认模式不查，避免夹具校验假失败
+STRICT_REQUIRED = [
+            # DexKit native（只 arm64）+ 第三方许可证随包
+            "lib/arm64-v8a/libdexkit.so",
+            "assets/licenses/LICENSE-jadx.txt",
+            "assets/licenses/LICENSE-dexkit.txt",
+            "assets/licenses/LICENSE-gson.txt",
+            "assets/licenses/LICENSE-slf4j.txt",
+            "assets/licenses/LICENSE-flatbuffers.txt",
+            "assets/licenses/LICENSE-kotlin.txt",
+            "assets/licenses/LICENSE-dexlib2.txt"]
 
 
 def check_jar(path):
@@ -33,7 +46,7 @@ def check_jar(path):
     return 0
 
 
-def check_apk(path):
+def check_apk(path, strict=False):
     problems = []
     if not zipfile.is_zipfile(path):
         print(f"ERROR verify_apk: {path} 不是合法 zip/APK", file=sys.stderr)
@@ -43,7 +56,7 @@ def check_apk(path):
         name_set = set(names)
         if len(names) != len(name_set):
             problems.append("zip 内有重名条目")
-        for req in REQUIRED:
+        for req in REQUIRED + (STRICT_REQUIRED if strict else []):
             if req not in name_set:
                 problems.append(f"缺必需条目 {req}")
             elif z.getinfo(req).file_size == 0:
@@ -90,15 +103,39 @@ def check_apk(path):
             for key in ("xposedmodule", "xposedminversion", "xposedscope"):
                 if key.encode("utf-16le") in man or key.encode() in man:
                     problems.append(f"AndroidManifest 残留 legacy 声明 {key}")
-        if "classes.dex" in name_set:
-            dex = z.read("classes.dex")
+        # 阶段3 多 dex：标记在任一 classes*.dex 中即可（d8 分 dex
+        # 不保证 app 类都在主 dex），每个 dex 魔数逐个验
+        dex_names = sorted(
+            (n for n in names if re.fullmatch(r"classes\d*\.dex", n)),
+            key=lambda n: (len(n), n))
+        if dex_names:
+            all_dex = b""
+            for dn in dex_names:
+                data = z.read(dn)
+                if not data.startswith(b"dex\n"):
+                    problems.append(f"{dn} 魔数不对: {data[:8]!r}")
+                all_dex += data
             for key in (b"HookEntry", b"PluginConfigProvider", b"INJECTED",
                         b"io/github/libxposed/api/XposedModule",
-                        b"io/github/libxposed/service/XposedProvider"):
-                if key not in dex:
-                    problems.append(f"classes.dex 缺类/标记 {key.decode()}")
-            if b"de/robv/android/xposed" in dex:
-                problems.append("classes.dex 残留 legacy de.robv API 引用")
+                        b"io/github/libxposed/service/XposedProvider") + (
+                        (b"JadxBackend", b"DexKitBackend",
+                         b"jadx/api/JadxDecompiler",
+                         b"org/luckypray/dexkit/DexKitBridge")
+                        if strict else ()):
+                if key not in all_dex:
+                    problems.append(f"全部 dex 缺类/标记 {key.decode()}")
+            if b"de/robv/android/xposed" in all_dex:
+                problems.append("dex 残留 legacy de.robv API 引用")
+        # DexKit .so 必须存储不压缩（extractNativeLibs=false 直接
+        # mmap）且为 ELF；对齐由 zipalign -c -P 16 负责
+        if "lib/arm64-v8a/libdexkit.so" in name_set:
+            info = z.getinfo("lib/arm64-v8a/libdexkit.so")
+            if info.compress_type != zipfile.ZIP_STORED:
+                problems.append("libdexkit.so 未存储不压缩入包"
+                                "（extractNativeLibs=false 无法 mmap）")
+            with z.open("lib/arm64-v8a/libdexkit.so") as f:
+                if f.read(4) != b"\x7fELF":
+                    problems.append("libdexkit.so 不是 ELF 文件")
         dex_entries = [n for n in names
                        if re.fullmatch(r"classes\d*\.dex", n)]
         info = (f"{path}: {len(names)} entries, dex={dex_entries}, "
@@ -117,6 +154,8 @@ def main(argv):
         return check_jar(argv[2])
     if len(argv) == 2 and not argv[1].startswith("--"):
         return check_apk(argv[1])
+    if len(argv) == 3 and argv[1] == "--strict":
+        return check_apk(argv[2], strict=True)
     print(__doc__, file=sys.stderr)
     return 2
 
