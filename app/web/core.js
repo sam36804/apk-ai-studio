@@ -6,7 +6,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='5.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='5.3.3'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
@@ -433,71 +433,143 @@ function renderWorkMode(){
     ?'描述要注入的效果，AI 生成插件配置（不改包）…'
     :'问 Agent，或下达改包任务…';
 }
-/* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked]
+/* v4.0 工具单一规格：[name,category,readOnly,timeoutSec,confirm,injectBlocked,group]（v5.2.0 加 group 分组列）
  * 前端注册/只读/确认/注入拦截都从这里派生；Java ToolSpecs 同表，测试校验一致。
  * run_command: 写命令默认 sandbox=true 走桥 runShellSandboxed 隔离副本+commit，只读命令默认直跑不整区拷贝，
  * sandbox=false 显式直跑 runShellTimeout；规格行本身不变（仍 shell/写/确认）。 */
 var TOOL_SPECS={};
-[["todo_write", "agent", 0, 60, 0, 0],
-["project_memory_read", "agent", 1, 60, 0, 0],
-["project_memory_write", "agent", 0, 60, 0, 0],
-["list_dir", "apk", 1, 60, 0, 0],
-["read_file", "apk", 1, 60, 0, 0],
-["search_workspace", "apk", 1, 120, 0, 0],
-["dex_search", "apk", 1, 120, 0, 0],
-["unified_search", "apk", 1, 300, 0, 0],
-["write_file", "apk", 0, 60, 1, 1],
-["replace_text", "apk", 0, 60, 1, 1],
-["run_command", "shell", 0, 60, 1, 0],
-["grab_logcat", "android", 1, 60, 0, 0],
-["analyze", "apk", 1, 300, 0, 0],
-["pack_apk", "apk", 0, 600, 1, 1],
-["copy_file", "apk", 0, 120, 1, 1],
-["move_file", "apk", 0, 120, 1, 1],
-["delete_file", "apk", 0, 120, 1, 1],
-["manifest_info", "apk", 1, 60, 0, 0],
-["manifest_edit", "apk", 0, 120, 1, 1],
-["dex_replace_string", "apk", 0, 300, 1, 1],
-["arsc_strings", "apk", 1, 120, 0, 0],
-["arsc_replace_string", "apk", 0, 120, 1, 1],
-["read_hex", "apk", 1, 60, 0, 0],
-["install_apk", "android", 0, 600, 1, 1],
-["launch_app", "android", 0, 120, 0, 0],
-["force_stop", "android", 0, 60, 1, 0],
-["merge_splits", "apk", 0, 300, 1, 1],
-["task_plan", "agent", 0, 60, 0, 0],
-["task_step", "agent", 0, 60, 0, 0],
-["dex_index", "apk", 1, 300, 0, 0],
-["dex_xref", "apk", 1, 300, 0, 0],
-["method_detail", "apk", 1, 300, 0, 0],
-["compare_apk", "apk", 1, 300, 0, 0],
-["workspace_stats", "project", 1, 120, 0, 0],
-["build_history", "project", 1, 60, 0, 0],
-["screenshot", "android", 0, 60, 0, 1],
-["test_script", "android", 0, 600, 0, 1],
-["crash_analyze", "android", 1, 60, 0, 0],
-["resource_lookup", "apk", 1, 120, 0, 0],
-["validate_changes", "apk", 1, 300, 0, 0],
-["ai_memory_rebuild", "agent", 0, 300, 0, 1],
-["lsposed_plugin_list", "plugin", 1, 60, 0, 0],
-["lsposed_plugin_save", "plugin", 0, 60, 1, 0],
-["lsposed_probe_log", "plugin", 1, 60, 0, 0],
-["recorder_import", "plugin", 0, 60, 1, 0],
-["smali_export", "apk", 1, 300, 0, 0],
-["smali_validate", "apk", 1, 60, 0, 0],
-["smali_patch_method", "apk", 0, 300, 1, 1],
-["arsc_entries", "apk", 1, 120, 0, 0],
-["arsc_entry_edit", "apk", 0, 300, 1, 1],
-["arsc_replace_any_length", "apk", 0, 300, 1, 1],
-["arsc_consistency", "apk", 1, 120, 0, 0]].forEach(function(a){TOOL_SPECS[a[0]]={name:a[0],category:a[1],readOnly:!!a[2],timeoutSec:a[3],confirm:!!a[4],injectBlocked:!!a[5]}});
+[["todo_write", "agent", 0, 60, 0, 0, "agent"],
+["project_memory_read", "agent", 1, 60, 0, 0, "agent"],
+["project_memory_write", "agent", 0, 60, 0, 0, "agent"],
+["list_dir", "apk", 1, 60, 0, 0, "files"],
+["read_file", "apk", 1, 60, 0, 0, "files"],
+["search_workspace", "apk", 1, 120, 0, 0, "analysis"],
+["dex_search", "apk", 1, 120, 0, 0, "decompile"],
+["unified_search", "apk", 1, 300, 0, 0, "decompile"],
+["write_file", "apk", 0, 60, 1, 1, "files"],
+["replace_text", "apk", 0, 60, 1, 1, "files"],
+["run_command", "shell", 0, 60, 1, 0, "terminal"],
+["grab_logcat", "android", 1, 60, 0, 0, "device"],
+["analyze", "apk", 1, 300, 0, 0, "analysis"],
+["pack_apk", "apk", 0, 600, 1, 1, "patch"],
+["copy_file", "apk", 0, 120, 1, 1, "files"],
+["move_file", "apk", 0, 120, 1, 1, "files"],
+["delete_file", "apk", 0, 120, 1, 1, "files"],
+["manifest_info", "apk", 1, 60, 0, 0, "analysis"],
+["manifest_edit", "apk", 0, 120, 1, 1, "patch"],
+["dex_replace_string", "apk", 0, 300, 1, 1, "patch"],
+["arsc_strings", "apk", 1, 120, 0, 0, "analysis"],
+["arsc_replace_string", "apk", 0, 120, 1, 1, "patch"],
+["read_hex", "apk", 1, 60, 0, 0, "files"],
+["install_apk", "android", 0, 600, 1, 1, "device"],
+["launch_app", "android", 0, 120, 0, 0, "device"],
+["force_stop", "android", 0, 60, 1, 0, "device"],
+["merge_splits", "apk", 0, 300, 1, 1, "patch"],
+["task_plan", "agent", 0, 60, 0, 0, "agent"],
+["task_step", "agent", 0, 60, 0, 0, "agent"],
+["dex_index", "apk", 1, 300, 0, 0, "analysis"],
+["dex_xref", "apk", 1, 300, 0, 0, "decompile"],
+["method_detail", "apk", 1, 300, 0, 0, "decompile"],
+["compare_apk", "apk", 1, 300, 0, 0, "analysis"],
+["workspace_stats", "project", 1, 120, 0, 0, "analysis"],
+["build_history", "project", 1, 60, 0, 0, "analysis"],
+["screenshot", "android", 0, 60, 0, 1, "device"],
+["test_script", "android", 0, 600, 0, 1, "device"],
+["crash_analyze", "android", 1, 60, 0, 0, "analysis"],
+["resource_lookup", "apk", 1, 120, 0, 0, "analysis"],
+["validate_changes", "apk", 1, 300, 0, 0, "analysis"],
+["ai_memory_rebuild", "agent", 0, 300, 0, 1, "agent"],
+["lsposed_plugin_list", "plugin", 1, 60, 0, 0, "plugin"],
+["lsposed_plugin_save", "plugin", 0, 60, 1, 0, "plugin"],
+["lsposed_probe_log", "plugin", 1, 60, 0, 0, "plugin"],
+["recorder_import", "plugin", 0, 60, 1, 0, "plugin"],
+["smali_export", "apk", 1, 300, 0, 0, "decompile"],
+["smali_validate", "apk", 1, 60, 0, 0, "decompile"],
+["smali_patch_method", "apk", 0, 300, 1, 1, "patch"],
+["arsc_entries", "apk", 1, 120, 0, 0, "analysis"],
+["arsc_entry_edit", "apk", 0, 300, 1, 1, "patch"],
+["arsc_replace_any_length", "apk", 0, 300, 1, 1, "patch"],
+["arsc_consistency", "apk", 1, 120, 0, 0, "analysis"],
+["jadx_decompile", "apk", 1, 300, 0, 0, "decompile"],
+["dexkit_query", "apk", 1, 300, 0, 0, "decompile"],
+["ask_user", "agent", 0, 1800, 0, 0, "agent"],
+["capture_stats", "capture", 1, 60, 0, 0, "capture"],
+["capture_search", "capture", 1, 60, 0, 0, "capture"],
+["capture_get", "capture", 1, 60, 0, 0, "capture"]].forEach(function(a){TOOL_SPECS[a[0]]={name:a[0],category:a[1],readOnly:!!a[2],timeoutSec:a[3],confirm:!!a[4],injectBlocked:!!a[5],group:a[6]}});
 function toolSpec(name){return TOOL_SPECS[name]||null}
+/* ---- v5.2.0 AI 工具分组：组定义单一来源，组内工具从 TOOL_SPECS
+ * group 列派生（network 组只管 MCP 工具、无内置工具）。
+ * 全部组默认开（新分析工具 jadx/dexkit 所在 decompile 组同样默认
+ * 开），只有用户在设置页手动关掉才不下发模型；存档只记关掉的组，
+ * 未知组名/坏存档一律按默认开，不把常用工具静默关掉。 ---- */
+var TOOL_GROUPS=[
+ {id:'agent',label:'🧭 计划与协作',desc:'计划/todo/项目记忆/ask_user 提问卡'},
+ {id:'files',label:'📁 文件',desc:'列目录/读文件/写文件/精确补丁/复制移动删除'},
+ {id:'analysis',label:'🔍 分析',desc:'分析报告/Manifest/arsc 浏览/校验/对比/统计'},
+ {id:'decompile',label:'🧩 反编译定位',desc:'jadx 反编译/DexKit 混淆定位/dex 搜索/xref/smali 导出'},
+ {id:'patch',label:'🛠 改包',desc:'Manifest/dex/arsc/smali 修改、打包、split 合并'},
+ {id:'terminal',label:'💻 终端沙箱',desc:'run_command shell/root（写命令走沙箱副本）'},
+ {id:'device',label:'📱 设备',desc:'安装/启动/强停/截屏/测试脚本/logcat'},
+ {id:'plugin',label:'🪝 插件录制',desc:'LSPosed 插件配置/注入日志/悬浮窗录制导入'},
+ {id:'capture',label:'🕸️ 抓包查询',desc:'capture_stats/search/get 只读查当前抓包文件（摘要外按需取条目）'},
+ {id:'network',label:'🌐 联网 MCP',desc:'MCP 服务器工具（关掉后 MCP 工具不下发）'}];
+function toolGroupDef(id){for(var i=0;i<TOOL_GROUPS.length;i++)
+  if(TOOL_GROUPS[i].id===id)return TOOL_GROUPS[i];return null}
+function toolsInGroup(id){return Object.keys(TOOL_SPECS)
+  .filter(function(n){return TOOL_SPECS[n].group===id})}
+function toolGroupState(){ /* 只认显式 false=关，其余全开 */
+  var v=lsJson('apkstudio_tool_groups',null),out={};
+  TOOL_GROUPS.forEach(function(g){out[g.id]=!(isObj(v)&&v[g.id]===false)});
+  return out}
+function toolGroupOn(id){return toolGroupState()[id]!==false}
+function setToolGroup(id,on){
+  if(!toolGroupDef(id))return false;
+  var st=toolGroupState();st[id]=!!on;
+  var off={};Object.keys(st).forEach(function(k){if(!st[k])off[k]=false});
+  return lsSet('apkstudio_tool_groups',JSON.stringify(off));}
+function toolGroupOf(name){name=String(name||'');
+  if(name.indexOf('mcp__')===0)return 'network';
+  var sp=TOOL_SPECS[name];return sp?sp.group:''}
+/* 关组拦截原因（空=放行）。计划模式下 agent 组强制可用：计划工具
+ * 被关掉会让计划模式无计划可建、写操作全被拦死锁，须明示而非
+ * 静默；设置页与系统提示词同步说明。未知工具不在此拦（由执行层
+ * 报未知工具）。 */
+function toolGroupBlockReason(name,run){
+  var g=toolGroupOf(name);if(!g||toolGroupOn(g))return '';
+  if(g==='agent'&&run&&run.planMode)return '';
+  var def=toolGroupDef(g);
+  return '工具 '+name+' 所在的「'+(def?def.label:g)+'」组已被用户在设置页关闭，'+
+    '未下发/未执行。不要假装已执行；需要时请用户到「我的→AI 工具分组」打开该组，'+
+    '或改用其他已开启组的工具。';}
+function filterToolsForGroups(tools,run){
+  return (tools||[]).filter(function(t){
+    return t&&t.function&&!toolGroupBlockReason(t.function.name,run)});}
+function disabledToolGroupsText(){
+  var st=toolGroupState();
+  return TOOL_GROUPS.filter(function(g){return !st[g.id]})
+    .map(function(g){return g.label}).join('、');}
+/* ---- v5.2.0 计划模式开关（普通/计划，默认普通=原行为）。
+ * 开启后 sendAgent 把 planMode 快照进 run：先 task_plan 建结构化
+ * 计划（todo_write 兜底）才放行写操作，只读探索与 ask_user 不拦；
+ * 断点恢复已有进度不重拦。运行中切换只影响下一个任务。 ---- */
+function planModeOn(){return lsGet('apkstudio_plan_mode')==='1'}
+function planGateBlockReason(name,run){
+  if(!run||!run.planMode||run._planReady)return '';
+  if(name==='task_plan'||name==='todo_write'||name==='ask_user'||
+     name==='task_step')return '';
+  var sp=TOOL_SPECS[name];
+  if(sp&&sp.readOnly)return ''; /* 只读探索先行，计划后执行写 */
+  return '计划模式：尚未建立结构化计划，写工具 '+name+' 未执行。'+
+    '先用 task_plan 建计划（步骤含依赖/验证），计划卡会显示给用户，'+
+    '再逐步执行并用 task_step 更新状态（done 带 output 证据）；'+
+    '需要用户拍板用 ask_user。只读工具不受此拦。';}
 /* ---- 迭代8 提示词版本门 ----
  * 系统提示词带 APP_VERSION + 能力清单版本。能力版本 = 手工 CAPABILITY_VERSION
  * + TOOL_SPECS 全表（名/类别/只读/确认/注入拦截）的 FNV 哈希：工具表一变
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-12'; // cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-18'; // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -524,7 +596,7 @@ function promptVersionParts(){
   /* 不缓存：规格/schema/技能任一变化哈希必须立刻变（计算量 ~工具表 JSON，autosave 节流下可忽略） */
   var names=Object.keys(TOOL_SPECS).sort();
   var core=names.map(function(n){var t=TOOL_SPECS[n];
-    return n+':'+t.category+':'+(t.readOnly?1:0)+(t.confirm?1:0)+(t.injectBlocked?1:0)+':'+t.timeoutSec}).join('|');
+    return n+':'+t.category+':'+(t.group||'')+':'+(t.readOnly?1:0)+(t.confirm?1:0)+(t.injectBlocked?1:0)+':'+t.timeoutSec}).join('|');
   var tools=(typeof AGENT_TOOLS_V26!=='undefined')
     ?AGENT_TOOLS_V26.map(function(t){return t.function.name+'\u0002'+(t.function.description||'')+
         '\u0002'+JSON.stringify(t.function.parameters||{})}).join('|'):'unloaded';
@@ -554,6 +626,8 @@ function promptVersionParts(){
     agentCfg:fnvHex('agent='+(lsGet('apkstudio_agent_mode')||'')+
       ';mode='+(lsGet('apkstudio_agent_mode_sel')||'auto')+
       ';repair='+(lsGet('apkstudio_repair_rounds')||'5'),0x811c9dc5),
+    toolGroups:fnvHex(JSON.stringify(toolGroupState()),0x811c9dc5),
+    planMode:fnvHex(planModeOn()?'plan':'normal',0x811c9dc5),
     promptCfg:fnvHex('sys='+(lsGet('apkstudio_sys_prompt')||'')+
       ';skill='+(lsGet('apkstudio_skill')||''),0x811c9dc5)};
   _promptPartsCache={key:cacheKey,parts:parts};
@@ -583,7 +657,7 @@ function systemPromptVersionLine(){
  * MCP 工具分项在当前未加载时不判（冷启动误报防线）。 */
 var PROMPT_PART_LABELS={core:'工具规格/超时',tools:'工具 schema',skills:'技能',
   mcpCfg:'MCP 配置',mcpTools:'MCP 工具',timeouts:'超时设置',
-  multiAgent:'多 Agent/角色模型',workMode:'工作模式',agentCfg:'Agent 模式',
+  multiAgent:'多 Agent/角色模型',workMode:'工作模式',agentCfg:'Agent 模式',toolGroups:'AI 工具分组',planMode:'计划模式',
   promptCfg:'自定义提示词/技能选择'};
 function promptVersionStatus(stored,current){
   current=current||currentPromptVersion();
@@ -1264,7 +1338,7 @@ function workModeSystemPrompt(mode){
   '目标 APK 不修改、不重打包、不重装。工坊本身是 LSPosed 模块：用户在 LSPosed 启用工坊并勾选目标应用作用域后，插件配置注入目标进程工作。'+
   '流程：先用 dex_search/dex_index/dex_xref/analyze/manifest_info 只读定位目标类与方法 → 用 lsposed_plugin_save 生成/更新插件配置（探针 probe、方法日志 method_log 填 cls+method，或屏幕提示 toast 填 text 提示文字默认注入成功，或运行时探针 ui_probe（控件树+性能快照写日志）；target 填目标包名）→ 提醒用户强停并重启目标应用 → 用 lsposed_probe_log 看 BRIDGE_OK/INJECTED/HOOK_FAIL 日志确认注入；日志带时间标注，无新行或时间不明不得宣称注入成功。'+
   '改包类工具（write_file/replace_text/pack_apk/install_apk/manifest_edit/dex_replace_string 等）、MCP 工具已被系统拦截，run_command 只允许只读命令（写文件重定向、rm/mv/cp 写工作区、pm install、sed -i、解包打包等会被拦截并明示原因）；拦截在前端与 Java 桥层双重执行（任务模式随桥调用传给 Java），但 shell 判定是启发式而非沙箱，不要尝试绕过，也不要建议改包；用户要改包时请他切回改包模式发新任务。'+
-  '插件能力边界如实说明：插件类型有探针、方法日志、method_hook、toast、ui_probe（只读控件树/性能快照）、recorder 悬浮窗录制与 ui_rule 录制规则；悬浮窗录制流程：lsposed_plugin_save type=recorder target=目标包名建录制插件→用户重启目标，顶部控制条点开始、正常操作（广告/弹窗先点它再点标记生成隐藏规则）、点结束→recorder_import action=preview 预览每步置信、generate 生成 ui_rule（默认影子试跑只描边不执行，确认 RECORDER_SHADOW 命中正确后才改 shadow=0 正式执行）；选择器四维评分（唯一/稳定/语义/位置最后），低置信步默认禁用，命中多/零停步，版本指纹不一致降影子，密码不录，Flutter/自绘只有坐标低置信须确认，宁可停下不乱点，不要宣称已自动执行。'+
+  '插件能力边界如实说明：插件类型有探针、方法日志、method_hook、toast、ui_probe（只读控件树/性能快照）、recorder 悬浮窗录制与 ui_rule 录制规则；悬浮窗录制流程：lsposed_plugin_save type=recorder target=目标包名建录制插件→用户重启目标，顶部控制条点开始、正常操作（关闭/跳过按钮直接点生成自动点击，广告本体先点再点标记生成隐藏规则）、点结束→recorder_import action=preview 预览每步置信、generate 生成 ui_rule（默认影子试跑只描边不执行，确认 RECORDER_SHADOW 命中正确后才改 shadow=0 正式执行）；选择器四维评分（唯一/稳定/语义/位置最后），低置信步默认禁用，命中多/零停步，版本指纹不一致降影子，密码不录，Flutter/自绘只有坐标低置信须确认，宁可停下不乱点，不要宣称已自动执行。'+
   'method_hook 可记录参数并按规格改返回值（return_value）、改写参数（arg_rewrite 如 0=boolean:true，调用原方法前替换对应下标参数）、置 this 字段（field_set 如 couldReward=boolean:true，方法被调用时先置字段再走原逻辑，静态方法置静态字段）；值规格 boolean/int/long/float/double/byte/short/char/string/null，类型不符/字段不存在不执行并打 HOOK_FAIL。注意：字段置位与参数改写都以被 Hook 方法被调用为前提，方法从不被调用时不会触发，应选链路上必经的方法（如 onClose）挂 field_set/arg_rewrite；不能任意改逻辑、不能阻止第三方 Activity 启动，超出能力时明示做不到，不要假装已实现。'+
   '选定应用后工坊会检测作用域并在未勾选时右上角弹窗一键勾选（框架确认框需用户确认）；未弹窗时引导用户重选应用触发检测或在 LSPosed 手动勾。'+
   '双向同步：你新建/启停/删除的插件会同步显示在插件中心（按目标包分组，用户可用开关打开/关闭、整组开关、搜索）；用户在插件中心改的开关你用 lsposed_plugin_list 能读到最新状态（分组报已打开/已关闭数）。保存结果若报同步失败/partial/file_only，不得宣称已生效，先点插件中心「重试同步」并确认 LSPosed 模块总开关已启用。';
@@ -1701,8 +1775,8 @@ if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
   setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
 else{document.body.classList.add('light');
   setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
-var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',recorder:'悬浮窗录制',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
-var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',recorder:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',recorder:'悬浮窗录制',capture:'抓包定位屏蔽',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',recorder:'tools',capture:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
 function switchPage(p){
   var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
@@ -1716,6 +1790,8 @@ function switchPage(p){
   if(p==='diagnose'&&typeof renderDiagnose==='function')renderDiagnose();
   if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
   if(p==='recorder'&&typeof recorderPrefill==='function')recorderPrefill();
+  if(p==='capture'&&typeof capturePrefill==='function'){capturePrefill();capModeNote()}
+  if(p==='me'&&typeof renderToolGroups==='function')renderToolGroups();
 }
 function navTool(page,cardId){
   switchPage(page);

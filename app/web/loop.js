@@ -7,11 +7,11 @@ var Loop34 = (function () {
 
 var MAX_REPAIR_ROUNDS = 5; // 硬上限：任务书默认 5 轮，不允许调更高
 var LOOP_TOOLCHAIN_NOTE =
-'无 JADX/Apktool/smali 真集成（设备本地无此工具链，本模块不冒充）。' +
+'已集成 jadx-core 只读反编译（jadx_decompile 单类/方法分页，大包只喂目标单 dex 降级）与 DexKit 混淆定位（dexkit_query find_class/find_method/find_usage/find_caller，arm64 native，真机未验）；无 Apktool。' +
 '替代：dex_search 搜 strings/classes/methods（classes 区分 defined/referenced）、' +
 'manifest_info/manifest_edit 改版本/权限/exported、arsc_strings/arsc_replace_string 与 ' +
 'dex_replace_string 整串等长替换、search_workspace/read_file 看工作区文本。' +
-'做不到：Java 反编译浏览、Smali 方法级修改、新增类/方法、资源新增删除与 arsc 重建。';
+'做不到：整包 Java 反编译导出、资源新增删除；smali 修改走 smali_patch_method（legacy/dexlib2 后端）。';
 
 // 提示词模式：拼进 agent.js mandatory（单 Agent 按闭环协议执行时用）
 function loopSystemPrompt() {

@@ -66,6 +66,7 @@
     <select id="skillSel" style="flex:1;padding:9px;border-radius:20px;margin:6px 0"><option value="">技能：无</option><option value="ad">技能：广告定位</option><option value="crash">技能：崩溃分析</option><option value="packer">技能：加固判断</option><option value="perm">技能：权限审计</option><option value="hook">技能：Hook 方案</option></select>
     <span class="chip" id="agentChip" onclick="toggleAgent()">🤖 Agent 工具</span>
     <span class="chip" id="multiAgentChip" onclick="toggleMultiAgent()">🧑‍🤝‍🧑 多 Agent</span>
+    <span class="chip" id="planChip" onclick="togglePlanMode()">📋 计划模式</span>
     <input type="checkbox" id="agentMode" style="display:none">
   </div>
   <div id="todoList" style="padding:0 12px"></div>
@@ -130,6 +131,7 @@
     <div class="tool" onclick="navTool('test','packCard')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
     <div class="tool" onclick="openPluginCenter()"><span class="ico">🪝</span><b>插件中心</b><span>打开/关闭 · 按目标分组</span></div>
     <div class="tool" onclick="openRecorder()"><span class="ico">🎬</span><b>悬浮窗录制</b><span>录操作生成隐藏/点击插件 · 影子试跑</span></div>
+    <div class="tool" onclick="openCapture()"><span class="ico">🕸️</span><b>抓包定位屏蔽</b><span>导入抓包 · 定位广告代码 · 域名/插件屏蔽</span></div>
     <div class="tool" onclick="navTool('analysis','mfCard')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
     <div class="tool" onclick="navTool('files','snapCard')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
   </div>
@@ -333,13 +335,86 @@
 <section class="page" id="page-recorder">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🎬 悬浮窗录制</b></div>
   <div class="card"><div class="label">🎬 录操作生成插件</div>
-    <div class="small">① 填目标包名（已选应用会自动带入），点「建录制插件」；② 强停重启目标应用，顶部出现录制控制条；③ 点开始，正常操作（广告/弹窗先点它、再点标记=生成隐藏规则），点暂停可暂停记录，点结束导出；④ 回这里点「导入录制生成规则」。生成的是影子试跑规则：只描边+日志不真点，确认命中正确后到插件中心编辑规则把 shadow=1 改 shadow=0 才正式执行。低置信步默认禁用，命中多/零停步，密码不录，宁可停下不乱点。</div>
+    <div class="small">① 填目标包名（已选应用会自动带入），点「建录制插件」；② 强停重启目标应用，顶部出现录制控制条；③ 点开始，正常操作（关闭/跳过按钮直接点它=生成自动点击；广告本体先点它、再点标记=生成隐藏规则），点暂停可暂停记录，点结束导出；④ 回这里点「导入录制生成规则」。生成的是影子试跑规则：只描边+日志不真点，确认命中正确后到插件中心编辑规则把 shadow=1 改 shadow=0 才正式执行。低置信步默认禁用，命中多/零停步，密码不录，宁可停下不乱点。</div>
     <input type="text" id="recPkg" placeholder="目标包名，如 com.example.app">
     <div class="row"><button onclick="recorderCreateUi()">建录制插件</button>
     <button class="ghost" onclick="recorderImportUi()">导入录制生成规则</button></div>
-    <div class="row" style="margin-top:8px"><button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="recorderRestartUi()">强停重启目标</button>
     <button class="ghost" onclick="openPluginCenter()">去插件中心管插件</button></div>
     <pre id="recorderResult" style="white-space:pre-wrap"></pre></div>
+</section>
+
+<!-- 抓包定位屏蔽 v5.3.3（文件工具查询+令牌可选+资料包临时下载） -->
+<section class="page" id="page-capture">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🕸️ 抓包定位屏蔽</b></div>
+  <div class="card"><div class="label">🕸️ 抓广告包 → 定位代码 → 屏蔽</div>
+    <div class="small">流程：① 用 ProxyPin 抓目标软件广告请求，导出版本化 JSON（schema v1）或 HAR；② 在这里导入，看候选域名（疑似广告/统计/主业务/不确定，主业务默认不进屏蔽候选）；③ 先在工坊打开目标 APK 工作区，再对选中域名做定位（DexIndex 字符串池+const-string xref 落类/方法，再接 DexKit find_usage 与 jadx 方法上下文确认，带证据与置信度）；④ 预览方案（优先级：域名规则 &gt; 插件拦截 &gt; 改包，改包 MVP 只说明不执行）与影响面；⑤ 影子验证（抓包回放计数，不真拦）后确认执行；⑥ 记录可一键撤销。</div>
+    <div class="small" style="margin-top:6px"><b>降级明示：</b>主干已有 dexlib2/jadx/DexKit；DexKit native 只打包 arm64、真机未验，不可用时定位页明示降级只靠字符串+xref，字符串命中不等于调用点命中；搜不到（拼接/加密/服务器下发/Flutter/加固）降级域名规则。域名规则写文件本身不拦截，须导入广告拦截助手（DNS/SNI）才真拦；插件默认禁用，手动启用、重启目标生效；中置信生成插件须勾选确认、非唯一须选方法。</div>
+    <div class="small" id="capModeNote" style="margin-top:6px">数据口径由构建变体锁定（个人版完整/公开版脱敏），无切换开关。</div>
+    <div class="small" id="capCurrentFile" style="margin-top:6px;border:1px solid var(--line,#ddd);border-radius:10px;padding:8px">当前抓包文件：无（先导入或从服务器拉取；摘要与 AI 工具将指向同一文件）</div>
+  </div>
+  <div class="card"><div class="label">① 导入抓包</div>
+    <div class="small"><b>从服务器拉取（ProxyPin 上传到中转站后一键拉）：</b>抓包条目须 name=capture-*.json、title 以 [capture] 开头、note 含 tag=capture-v1 与 targetPackage；拉取按标记过滤取最新、下载后校验 sha256，先出预览摘要（条目 ID/作者/schema 包名/条数/大小/时间）确认后才导入，取消不导入；作者认条目、包名认 schema，note 不能覆盖。令牌可选：空令牌直接拉取不报错，填了走 X-Capture-Token 请求头、不进网址，只存本机，不进源码/APK/日志；401/403 会明示。服务器地址无默认，须自己填。导入后抓包存 captures/ 文件，对话只带摘要，AI 用 capture_stats/search/get 查文件。</div>
+    <input type="text" id="capServerUrl" placeholder="服务器地址（必填，无默认，如 https://example.com）">
+    <input type="password" id="capServerToken" placeholder="抓包令牌（可选，空令牌直接拉取；填了走 X-Capture-Token 请求头，留空保存=保留已存令牌）" autocomplete="off">
+    <div class="row"><button class="ghost" onclick="captureServerSaveUi()">保存服务器设置</button>
+    <button class="ghost" onclick="captureServerClearUi()">清除令牌</button></div>
+    <div class="small" id="capServerStatus" style="margin-top:6px">服务器设置未加载</div>
+    <div class="row" style="margin-top:8px"><button onclick="capturePullUi('')">从服务器拉取最新抓包</button></div>
+    <input type="text" id="capPullId" placeholder="或填条目 ID 按 ID 拉取（兜底，如 a1b2c3d4e5f6）">
+    <div class="row"><button class="ghost" onclick="capturePullByIdUi()">按条目 ID 拉取</button></div>
+    <pre id="capPullOut" style="white-space:pre-wrap"></pre>
+    <div class="row" id="capPullConfirmWrap" style="display:none"><button onclick="capturePullConfirmUi(true)">确认导入分析</button>
+    <button class="ghost" onclick="capturePullConfirmUi(false)">取消不导入</button></div>
+    <input type="text" id="capPkg" placeholder="目标包名，如 com.example.app（已选应用自动带入）">
+    <input type="text" id="capVer" placeholder="目标版本（可选，如 1.2.3；记录绑定版本，更新后需重新定位）">
+    <textarea id="capText" rows="6" placeholder="粘贴版本化 JSON（schemaVersion=1，带 source/capturedAt/targetPackage/sensitive/entries，可带 sha256 摘要）或 HAR 全文"></textarea>
+    <div class="row"><button onclick="captureImportUi()">导入并聚合候选</button>
+    <button class="ghost" onclick="captureAiReview()">AI 复核候选（只送摘要）</button></div>
+    <input type="text" id="capPath" placeholder="或填抓包文件路径，如 /sdcard/Download/capture.json">
+    <div class="row"><button class="ghost" onclick="captureImportFromPath()">按路径读取导入</button>
+    <button class="ghost" onclick="captureClearUi()">清空导入与抓包文件</button></div>
+    <pre id="capImportOut" style="white-space:pre-wrap"></pre>
+  </div>
+  <div class="card"><div class="label">② 候选域名</div>
+    <div id="capCandidates" class="small">先导入抓包</div>
+  </div>
+  <div class="card"><div class="label">③ 定位 → ④ 方案预览 → ⑤ 影子/执行</div>
+    <div class="small" id="capSelected">未选域名（在候选列表点「选它」）</div>
+    <div class="row" style="margin-top:8px"><button onclick="captureLocateUi()">在当前工作区定位</button>
+    <button class="ghost" onclick="capturePlanUi()">生成方案预览</button></div>
+    <pre id="capLocateOut" style="white-space:pre-wrap"></pre>
+    <div id="capMethodWrap" style="display:none"><label class="small">插件目标方法（非唯一时必选，不替你取第一个）</label>
+    <select id="capMethodSel" style="width:100%;margin:4px 0"></select></div>
+    <label class="small" id="capConfirmWrap" style="display:none"><input type="checkbox" id="capConfirmMedium"> 我已看定位上下文，确认中置信/非唯一仍生成插件（默认禁用）</label>
+    <pre id="capPlanOut" style="white-space:pre-wrap"></pre>
+    <div class="row"><button class="ghost" onclick="captureExecUi('shadow')">影子验证（不真拦）</button>
+    <button onclick="captureExecUi('domain')">执行域名规则</button></div>
+    <div class="row" style="margin-top:8px"><button onclick="captureExecUi('plugin')">执行插件方案（默认禁用）</button>
+    <button class="ghost" onclick="captureCopyRule()">复制域名规则</button></div>
+    <pre id="capExecOut" style="white-space:pre-wrap"></pre>
+  </div>
+  <div class="card"><div class="label">⑥ 屏蔽记录 / 撤销回滚</div>
+    <div class="row"><button class="ghost" onclick="captureRecordsUi()">刷新记录</button>
+    <button class="ghost" onclick="openPluginCenter()">去插件中心</button></div>
+    <div id="capRecords" class="small" style="margin-top:8px">点刷新加载</div>
+  </div>
+  <div class="card"><div class="label">⑦ 资料包临时下载分析（可选增强，本地优先）</div>
+    <div class="small">默认走本地：抓包存 captures/ 文件，AI 用 capture_stats/search/get 查，不必上传。跨设备/外部 Agent 分析时才用本卡：工坊把 manifest+task+capture+摘要白名单打包 zip 上传到上面设置的服务器（地址必填无默认，令牌可选走请求头不进链接），回下载核大小+sha256 一致才生成临时链接+固定提示词；对话只发链接+模板+摘要（≤2000 字），不整包拼文字。链接 24 小时过期，到期工坊标记提示手动删（服务器无删除接口，不自动删）；分析完成可提前在服务器删再标记。个人版完整不脱敏，公开版打包前脱敏（构建锁定，含私人域名/内网 IP 打码，候选广告域名保留）。包超 20MB 拒绝上传；上传/回核失败重传一次，仍失败明示降级本地分析、不发坏链接。结果回对话后按五段（结论/证据/置信度/建议动作/风险）预览确认再执行，只分析不自动执行。</div>
+    <div class="row" style="margin-top:8px"><select id="capBundleType" style="flex:1;margin:0"><option>抓包定位屏蔽</option><option>APK结构分析</option><option>广告判定</option></select></div>
+    <textarea id="capBundleTask" rows="3" placeholder="任务说明（用户原话+分析目标，留空=默认抓包广告判定+屏蔽建议）"></textarea>
+    <textarea id="capBundleNotes" rows="2" placeholder="上下文备注（可选：已试方法/已知结论/禁止事项，进 notes.md）"></textarea>
+    <div class="row"><button onclick="captureBundleCreateUi()">打包上传生成临时链接</button>
+    <button class="ghost" onclick="captureBundleSendUi()">一键发给 AI 分析</button>
+    <button class="ghost" onclick="captureBundleCopyUi()">复制对话文本（提示词+摘要）</button></div>
+    <pre id="capBundleOut" style="white-space:pre-wrap"></pre>
+    <label class="small">固定提示词模板（存本机设置，缺 {url}/{sha256} 占位拒绝保存）</label>
+    <textarea id="capBundleTemplate" rows="6"></textarea>
+    <div class="row"><button class="ghost" onclick="captureBundleTemplateSaveUi(false)">保存模板</button>
+    <button class="ghost" onclick="captureBundleTemplateSaveUi(true)">恢复默认模板</button>
+    <button class="ghost" onclick="captureBundleListUi()">刷新资料包记录/过期标记</button></div>
+    <div id="capBundleRecords" class="small" style="margin-top:8px">点刷新加载（打开本页自动标记过期）</div>
+  </div>
 </section>
 
 <!-- 插件中心 -->
@@ -445,6 +520,9 @@
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
     <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
     <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
+  <div class="card settings-group"><div class="label">🧰 AI 工具分组</div>
+    <div class="small">按组开关 AI 工具：全部默认开；关掉的组不下发给模型，执行前也会拦下明示。</div>
+    <div id="toolGroupList"></div></div>
   <div class="card settings-group"><div class="label">🔄 软件更新</div>
     <div class="small">当前版本 <span class="appVer"></span> · 从 GitHub（sam36804/apk-ai-studio）检测新版本，下载后校验签名再安装。</div>
     <div class="row" style="margin-top:10px"><button onclick="checkUpdate(true)">检查更新</button>
