@@ -26,6 +26,12 @@ function sendAgent(text,s,resumeToken){
     '自动修复重试上限 '+modeCfg.repairRounds+' 轮（HTTP 429/5xx，0=不重试），达上限停下保留现场给失败报告，不无限循环。'+
     '同批连续只读工具真并行（上限 '+modeCfg.maxParallel+'），写工具 FIFO 串行锁逐个执行；'+
     '单工具超时 '+modeCfg.toolTimeoutSec+' 秒用于 run_command/终端，长工具按规格上限。';
+  var taskPlanMode=(typeof planModeOn==='function'&&planModeOn());
+  if(taskPlanMode)modeRule+='【计划模式】先用 task_plan 建结构化计划（步骤含依赖/工具/验证，计划卡显示给用户）再执行写操作；只读探索可先行，写工具在计划建立前会被系统拦下明示。逐步用 task_step 更新状态（running/done/failed，done 必须带 output 证据）；偏离计划先更新计划并说明。需要用户拍板（路线/不可逆/范围）用 ask_user 弹选项卡，不要替用户决定。';
+  var disabledGroups=(typeof disabledToolGroupsText==='function')
+    ?disabledToolGroupsText():'';
+  if(disabledGroups)modeRule+='【工具分组】用户已关闭以下工具组，该组工具未下发、不可用，不要假装能用：'+disabledGroups+'。需要时请用户到「我的→AI 工具分组」打开，或改用已开启组工具。'+
+    (taskPlanMode?'计划模式下「计划与协作」组强制可用。':'');
   var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能：split 合并含 dex 重编号并入、resources.arsc 真合并（冲突记 PARTIAL 保留 base）、Manifest split 属性自动清除，合并包仍须实测安装并向用户明示。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[工具信封]含 status 档位（verified/unverified/partial/failed）与 success：只有 verified/success=true 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
   var resumeState=(resumeToken&&typeof pendingResume!=='undefined'&&
     pendingResume&&pendingResume.id===resumeToken&&pendingResume.text===text&&
@@ -51,13 +57,15 @@ function sendAgent(text,s,resumeToken){
     finished:false,toolLog:[],finish:null,snapId:'',snapWs:'',snapOwner:'r'+(++seq)+'_'+Date.now(),
     unconfirmedStop:false,pendingBridge:{},statusEl:null,stopTimer:null,
     text:text,pendingInject:[],resume:null,workMode:taskWorkMode,modeCfg:modeCfg,
+    planMode:taskPlanMode,_planReady:false,planEl:null,
     startedAt:Date.now(),phaseDetail:'快照中',modelStartedAt:0,gateWaitSince:0,emptyRetries:0,
     multi:(typeof multiAgentOn==='function'&&multiAgentOn())?
       {planner:{status:'pending'},reviewer:{status:'pending'},startedAt:Date.now()}:null};
   if(resumeState){
     run.pendingInject=(resumeState.injects||[]).slice(); /* 中断恢复带回插入要求 */
     if(resumeCkpt){run.step=resumeCkpt.step;run.toolLog=resumeCkpt.toolLog.slice();
-      run._resumedFromStep=resumeCkpt.step;}
+      run._resumedFromStep=resumeCkpt.step;
+      if(resumeCkpt.step>0||resumeCkpt.toolLog.length)run._planReady=true;}
     pendingResume=null; /* 一次性令牌用完即清，同文本新任务不串话 */
   }
   agentRun=run;
@@ -83,7 +91,7 @@ function sendAgent(text,s,resumeToken){
   },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
-  statusEl.textContent='🤖 Agent '+(resumeCkpt?'断点恢复（接上第 '+resumeCkpt.step+' 步，不从头）':'执行中')+'…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+'，快照中，可点停止）';
+  statusEl.textContent='🤖 Agent '+(resumeCkpt?'断点恢复（接上第 '+resumeCkpt.step+' 步，不从头）':'执行中')+'…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+(taskPlanMode?'，计划模式：先计划再执行':'')+'，快照中，可点停止）';
   $('chatLog').appendChild(statusEl);
   run.statusEl=statusEl;
   function finishAgent(finalText){
@@ -295,6 +303,8 @@ function sendAgent(text,s,resumeToken){
         if(planSaved&&typeof setProjectPlan==='function'&&
            !setProjectPlan(plan.steps.map(function(x){return x.title})))
           planSaveMsg+='（todo 清单保存失败，结构化计划已保存）';
+        if(planSaved){run._planReady=true;
+          if(typeof renderPlanCard==='function')renderPlanCard(run);}
       }
       run.multi.planner={status:!plan.ok?'failed'
           :(plan.planError?'done-invalid'
@@ -799,7 +809,8 @@ function parsePlanStepsDetailed(text){
 function parsePlanSteps(text){return parsePlanStepsDetailed(text).steps}
 function runPlanner(run,text,ctx,memoryText){
   var toolNames=(typeof AGENT_TOOLS_V26!=='undefined')
-    ?AGENT_TOOLS_V26.map(function(t){return t.function.name}).join(','):'';
+    ?filterToolsForGroups(AGENT_TOOLS_V26,run)
+      .map(function(t){return t.function.name}).join(','):'';
   var sys='你是 Planner（规划角色）：只做规划，不执行、不声称已修改任何文件。'+
     '基于任务与上下文给出可执行计划：先只读定位、再写操作串行、最后打包/安装/日志验证；'+
     '标明风险与验证方式。输出先用一小段说明，然后给出 JSON 数组步骤（代码围栏包裹），'+

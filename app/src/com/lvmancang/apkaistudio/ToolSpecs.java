@@ -4,65 +4,84 @@ import java.util.*;
  * run_command(v4.4.4)：默认 sandbox=true 走桥 runShellSandboxed（隔离副本
  * +commit），sandbox=false 显式直跑 runShellTimeout；规格行不变。 */
 final class ToolSpecs {
-    static final class Spec { final String name,category; final boolean readOnly,confirm,injectBlocked; final int timeoutSec;
-        Spec(String n,String c,boolean r,int t,boolean cf,boolean ib){name=n;category=c;readOnly=r;timeoutSec=t;confirm=cf;injectBlocked=ib;} }
+    static final class Spec { final String name,category,group; final boolean readOnly,confirm,injectBlocked; final int timeoutSec;
+        Spec(String n,String c,boolean r,int t,boolean cf,boolean ib,String g){name=n;category=c;readOnly=r;timeoutSec=t;confirm=cf;injectBlocked=ib;group=g;} }
     static final Map<String,Spec> ALL=new LinkedHashMap<String,Spec>();
-    private static void put(String n,String c,boolean r,int t,boolean cf,boolean ib){ALL.put(n,new Spec(n,c,r,t,cf,ib));}
+    private static void put(String n,String c,boolean r,int t,boolean cf,boolean ib,String g){ALL.put(n,new Spec(n,c,r,t,cf,ib,g));}
     static {
-        put("todo_write", "agent", false, 60, false, false);
-        put("project_memory_read", "agent", true, 60, false, false);
-        put("project_memory_write", "agent", false, 60, false, false);
-        put("list_dir", "apk", true, 60, false, false);
-        put("read_file", "apk", true, 60, false, false);
-        put("search_workspace", "apk", true, 120, false, false);
-        put("dex_search", "apk", true, 120, false, false);
-        put("unified_search", "apk", true, 300, false, false);
-        put("write_file", "apk", false, 60, true, true);
-        put("replace_text", "apk", false, 60, true, true);
-        put("run_command", "shell", false, 60, true, false);
-        put("grab_logcat", "android", true, 60, false, false);
-        put("analyze", "apk", true, 300, false, false);
-        put("pack_apk", "apk", false, 600, true, true);
-        put("copy_file", "apk", false, 120, true, true);
-        put("move_file", "apk", false, 120, true, true);
-        put("delete_file", "apk", false, 120, true, true);
-        put("manifest_info", "apk", true, 60, false, false);
-        put("manifest_edit", "apk", false, 120, true, true);
-        put("dex_replace_string", "apk", false, 300, true, true);
-        put("arsc_strings", "apk", true, 120, false, false);
-        put("arsc_replace_string", "apk", false, 120, true, true);
-        put("read_hex", "apk", true, 60, false, false);
-        put("install_apk", "android", false, 600, true, true);
-        put("launch_app", "android", false, 120, false, false);
-        put("force_stop", "android", false, 60, true, false);
-        put("merge_splits", "apk", false, 300, true, true);
-        put("task_plan", "agent", false, 60, false, false);
-        put("task_step", "agent", false, 60, false, false);
-        put("dex_index", "apk", true, 300, false, false);
-        put("dex_xref", "apk", true, 300, false, false);
-        put("method_detail", "apk", true, 300, false, false);
-        put("compare_apk", "apk", true, 300, false, false);
-        put("workspace_stats", "project", true, 120, false, false);
-        put("build_history", "project", true, 60, false, false);
-        put("screenshot", "android", false, 60, false, true);
-        put("test_script", "android", false, 600, false, true);
-        put("crash_analyze", "android", true, 60, false, false);
-        put("resource_lookup", "apk", true, 120, false, false);
-        put("validate_changes", "apk", true, 300, false, false);
-        put("ai_memory_rebuild", "agent", false, 300, false, true);
-        put("lsposed_plugin_list", "plugin", true, 60, false, false);
-        put("lsposed_plugin_save", "plugin", false, 60, true, false);
-        put("lsposed_probe_log", "plugin", true, 60, false, false);
-        put("recorder_import", "plugin", false, 60, true, false);
-        put("smali_export", "apk", true, 300, false, false);
-        put("smali_validate", "apk", true, 60, false, false);
-        put("smali_patch_method", "apk", false, 300, true, true);
-        put("arsc_entries", "apk", true, 120, false, false);
-        put("arsc_entry_edit", "apk", false, 300, true, true);
-        put("arsc_replace_any_length", "apk", false, 300, true, true);
-        put("arsc_consistency", "apk", true, 120, false, false);
+        put("todo_write", "agent", false, 60, false, false, "agent");
+        put("project_memory_read", "agent", true, 60, false, false, "agent");
+        put("project_memory_write", "agent", false, 60, false, false, "agent");
+        put("list_dir", "apk", true, 60, false, false, "files");
+        put("read_file", "apk", true, 60, false, false, "files");
+        put("search_workspace", "apk", true, 120, false, false, "analysis");
+        put("dex_search", "apk", true, 120, false, false, "decompile");
+        put("unified_search", "apk", true, 300, false, false, "decompile");
+        put("write_file", "apk", false, 60, true, true, "files");
+        put("replace_text", "apk", false, 60, true, true, "files");
+        put("run_command", "shell", false, 60, true, false, "terminal");
+        put("grab_logcat", "android", true, 60, false, false, "device");
+        put("analyze", "apk", true, 300, false, false, "analysis");
+        put("pack_apk", "apk", false, 600, true, true, "patch");
+        put("copy_file", "apk", false, 120, true, true, "files");
+        put("move_file", "apk", false, 120, true, true, "files");
+        put("delete_file", "apk", false, 120, true, true, "files");
+        put("manifest_info", "apk", true, 60, false, false, "analysis");
+        put("manifest_edit", "apk", false, 120, true, true, "patch");
+        put("dex_replace_string", "apk", false, 300, true, true, "patch");
+        put("arsc_strings", "apk", true, 120, false, false, "analysis");
+        put("arsc_replace_string", "apk", false, 120, true, true, "patch");
+        put("read_hex", "apk", true, 60, false, false, "files");
+        put("install_apk", "android", false, 600, true, true, "device");
+        put("launch_app", "android", false, 120, false, false, "device");
+        put("force_stop", "android", false, 60, true, false, "device");
+        put("merge_splits", "apk", false, 300, true, true, "patch");
+        put("task_plan", "agent", false, 60, false, false, "agent");
+        put("task_step", "agent", false, 60, false, false, "agent");
+        put("dex_index", "apk", true, 300, false, false, "analysis");
+        put("dex_xref", "apk", true, 300, false, false, "decompile");
+        put("method_detail", "apk", true, 300, false, false, "decompile");
+        put("compare_apk", "apk", true, 300, false, false, "analysis");
+        put("workspace_stats", "project", true, 120, false, false, "analysis");
+        put("build_history", "project", true, 60, false, false, "analysis");
+        put("screenshot", "android", false, 60, false, true, "device");
+        put("test_script", "android", false, 600, false, true, "device");
+        put("crash_analyze", "android", true, 60, false, false, "analysis");
+        put("resource_lookup", "apk", true, 120, false, false, "analysis");
+        put("validate_changes", "apk", true, 300, false, false, "analysis");
+        put("ai_memory_rebuild", "agent", false, 300, false, true, "agent");
+        put("lsposed_plugin_list", "plugin", true, 60, false, false, "plugin");
+        put("lsposed_plugin_save", "plugin", false, 60, true, false, "plugin");
+        put("lsposed_probe_log", "plugin", true, 60, false, false, "plugin");
+        put("recorder_import", "plugin", false, 60, true, false, "plugin");
+        put("smali_export", "apk", true, 300, false, false, "decompile");
+        put("smali_validate", "apk", true, 60, false, false, "decompile");
+        put("smali_patch_method", "apk", false, 300, true, true, "patch");
+        put("arsc_entries", "apk", true, 120, false, false, "analysis");
+        put("arsc_entry_edit", "apk", false, 300, true, true, "patch");
+        put("arsc_replace_any_length", "apk", false, 300, true, true, "patch");
+        put("arsc_consistency", "apk", true, 120, false, false, "analysis");
+        put("jadx_decompile", "apk", true, 300, false, false, "decompile");
+        put("dexkit_query", "apk", true, 300, false, false, "decompile");
+        put("ask_user", "agent", false, 1800, false, false, "agent");
+        put("capture_stats", "capture", true, 60, false, false, "capture");
+        put("capture_search", "capture", true, 60, false, false, "capture");
+        put("capture_get", "capture", true, 60, false, false, "capture");
     }
     static boolean injectBlocked(String n){Spec s=ALL.get(n);return s!=null&&s.injectBlocked;}
+    /** v5.2.0 工具分组（与 core.js TOOL_GROUPS 同口径，全部默认开；
+     * network 组只管 MCP 工具、无内置工具）。分组开关在前端
+     * localStorage，关组工具不下发模型且执行前拦截；Java 侧只提供
+     * 规格派生（groupOf/toolsInGroup），不另维护第二份名单。 */
+    static final String[] GROUPS={"agent","files","analysis","decompile",
+        "patch","terminal","device","plugin","capture","network"};
+    static String groupOf(String n){
+        if(n!=null&&n.startsWith("mcp__"))return "network";
+        Spec s=ALL.get(n);return s==null?"":s.group;}
+    static java.util.List<String> toolsInGroup(String g){
+        java.util.List<String> out=new java.util.ArrayList<String>();
+        for(Spec s:ALL.values())if(s.group.equals(g))out.add(s.name);
+        return out;}
 
     /**
      * 工具 -> Java 桥方法名映射（注入拦截的单一来源）：injectBlocked=true
