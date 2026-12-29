@@ -28,11 +28,11 @@ public class V511JavaTest{
    assertTrue(chat.contains("$('recPkg')"),"建插件读录制页包名");
    assertTrue(chat.contains("function recorderPrefill()"),"已选应用自动带入");
   });
-  test("版本5.1.1/code122一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.1.1'"),"APP_VERSION");
+  test("版本5.3.3/code128一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.1.1}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-122}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-5.3.3}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-128}"),"build版本码");
   });
   System.out.println("V511: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

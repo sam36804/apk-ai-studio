@@ -123,12 +123,12 @@ public class V4426JavaTest{
    assertTrue(agent.contains("等待闸门确认")
     &&agent.contains("自动续跑"),"Agent等闸门自动续跑");
   });
-  test("版本5.1.1/code122三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.1.1'"),
+  test("版本5.3.3/code128三处一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),
     "core版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.1.1}")
-    &&bs.contains("VERSION_CODE:-122}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
+    &&bs.contains("VERSION_CODE:-128}"),"build.sh版本");
   });
   System.out.println("V4426JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

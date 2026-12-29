@@ -92,14 +92,15 @@ if ! python3 tools/verify_apk.py --jar "$ROOT/libs/apksigner.jar" >/dev/null; th
   exit 1
 fi
 
+DEPS_CP="$ROOT/libs/dexlib2-2.5.2.jar:$ROOT/libs/guava-27.1-android.jar:$ROOT/libs/jsr305-3.0.2.jar:$ROOT/libs/jadx-core-1.5.6.jar:$ROOT/libs/jadx-dex-input-1.5.6.jar:$ROOT/libs/jadx-input-api-1.5.6.jar:$ROOT/libs/jadx-zip-1.5.6.jar:$ROOT/libs/slf4j-api-2.0.18.jar:$ROOT/libs/gson-2.14.0.jar:$ROOT/libs/dexkit-2.3.1-classes.jar:$ROOT/libs/flatbuffers-java-23.5.26.jar:$ROOT/libs/kotlin-stdlib-1.5.0.jar"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 JAVA_SOURCES=("$ROOT"/app/src/com/lvmancang/apkaistudio/*.java)
-for jar in libs/libxposed-api-102.jar libs/libxposed-service-102.jar libs/libxposed-interface-102.jar; do
+for jar in libs/libxposed-api-102.jar libs/libxposed-service-102.jar libs/libxposed-interface-102.jar libs/dexlib2-2.5.2.jar libs/guava-27.1-android.jar libs/jsr305-3.0.2.jar libs/jadx-core-1.5.6.jar libs/jadx-dex-input-1.5.6.jar libs/jadx-input-api-1.5.6.jar libs/jadx-zip-1.5.6.jar libs/slf4j-api-2.0.18.jar libs/gson-2.14.0.jar libs/dexkit-2.3.1-classes.jar libs/flatbuffers-java-23.5.26.jar libs/kotlin-stdlib-1.5.0.jar libs/dexkit-2.3.1.aar; do
   python3 tools/verify_apk.py --jar "$ROOT/$jar" >/dev/null \
     || { echo "FAIL $jar 不是合法 jar"; exit 1; }
 done
-if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
     -d "$OUT/classes" "${JAVA_SOURCES[@]}" \
     "$ROOT/tests_v272/Step2JavaTest.java" \
     "$ROOT/tests_v272/Step3JavaTest.java" \
@@ -144,7 +145,17 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V501JavaTest.java" \
     "$ROOT/tests_v272/V502JavaTest.java" \
     "$ROOT/tests_v272/V510JavaTest.java" \
-    "$ROOT/tests_v272/V511JavaTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V511JavaTest.java" \
+    "$ROOT/tests_v272/V520JavaTest.java" \
+    "$ROOT/tests_v272/V520GroupPlanAskTest.java" \
+    "$ROOT/tests_v272/Dexlib2BackendTest.java" \
+    "$ROOT/tests_v272/JadxDexKitTest.java" \
+    "$ROOT/tests_v272/V520CaptureTest.java" \
+    "$ROOT/tests_v272/V521CapturePullTest.java" \
+    "$ROOT/tests_v272/V530MergeCaptureTest.java" \
+    "$ROOT/tests_v272/V531CaptureChannelTest.java" \
+    "$ROOT/tests_v272/V532CaptureFileToolsTest.java" \
+    "$ROOT/tests_v272/V533BundleTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -152,183 +163,223 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
   mkdir -p "$OUT/run/gh_v271"
   ln -s "$FIXTURE_ABS" "$OUT/run/gh_v271/apk-ai-studio-v2.7.1.apk"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" com.lvmancang.apkaistudio.Step2JavaTest) \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" com.lvmancang.apkaistudio.Step2JavaTest) \
     || note_fail "[java] Step2JavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" com.lvmancang.apkaistudio.Step3JavaTest) \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" com.lvmancang.apkaistudio.Step3JavaTest) \
     || note_fail "[java] Step3JavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.Step4JavaTest) \
     || note_fail "[java] Step4JavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.LsposedJavaTest) \
     || note_fail "[java] LsposedJavaTest"
   (cd "$OUT/run" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.InjectGuardTest) \
     || note_fail "[java] InjectGuardTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.DexIndexTest) \
     || note_fail "[java] DexIndexTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.ProjectOpsTest) \
     || note_fail "[java] ProjectOpsTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.SmaliEngineTest) \
     || note_fail "[java] SmaliEngineTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.ArscV420Test) \
     || note_fail "[java] ArscV420Test"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V421InjectSmaliTest) \
     || note_fail "[java] V421InjectSmaliTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V421ArscPackTest) \
     || note_fail "[java] V421ArscPackTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V422JavaTest) \
     || note_fail "[java] V422JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V440JavaTest) \
     || note_fail "[java] V440JavaTest"
   (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V441JavaTest) \
     || note_fail "[java] V441JavaTest"
   (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V442JavaTest) \
     || note_fail "[java] V442JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V443JavaTest) \
     || note_fail "[java] V443JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V444JavaTest) \
     || note_fail "[java] V444JavaTest"
   (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V445JavaTest) \
     || note_fail "[java] V445JavaTest"
   (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V446JavaTest) \
     || note_fail "[java] V446JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V447JavaTest) \
     || note_fail "[java] V447JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V448JavaTest) \
     || note_fail "[java] V448JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V449JavaTest) \
     || note_fail "[java] V449JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4410JavaTest) \
     || note_fail "[java] V4410JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4411JavaTest) \
     || note_fail "[java] V4411JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4413JavaTest) \
     || note_fail "[java] V4413JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4414JavaTest) \
     || note_fail "[java] V4414JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4415JavaTest) \
     || note_fail "[java] V4415JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4416JavaTest) \
     || note_fail "[java] V4416JavaTest"
   (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4417JavaTest) \
     || note_fail "[java] V4417JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4418JavaTest) \
     || note_fail "[java] V4418JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4419JavaTest) \
     || note_fail "[java] V4419JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4420JavaTest) \
     || note_fail "[java] V4420JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4421JavaTest) \
     || note_fail "[java] V4421JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4422JavaTest) \
     || note_fail "[java] V4422JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4423JavaTest) \
     || note_fail "[java] V4423JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4424JavaTest) \
     || note_fail "[java] V4424JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4425JavaTest) \
     || note_fail "[java] V4425JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4426JavaTest) \
     || note_fail "[java] V4426JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4427JavaTest) \
     || note_fail "[java] V4427JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4428JavaTest) \
     || note_fail "[java] V4428JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V4430JavaTest) \
     || note_fail "[java] V4430JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V501JavaTest) \
     || note_fail "[java] V501JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V502JavaTest) \
     || note_fail "[java] V502JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V510JavaTest) \
     || note_fail "[java] V510JavaTest"
   (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
-     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar" \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V511JavaTest) \
     || note_fail "[java] V511JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V520JavaTest) \
+    || note_fail "[java] V520JavaTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V520GroupPlanAskTest) \
+    || note_fail "[java] V520GroupPlanAskTest"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.Dexlib2BackendTest) \
+    || note_fail "[java] Dexlib2BackendTest"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.JadxDexKitTest) \
+    || note_fail "[java] JadxDexKitTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V520CaptureTest) \
+    || note_fail "[java] V520CaptureTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V521CapturePullTest) \
+    || note_fail "[java] V521CapturePullTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V530MergeCaptureTest) \
+    || note_fail "[java] V530MergeCaptureTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V531CaptureChannelTest) \
+    || note_fail "[java] V531CaptureChannelTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V532CaptureFileToolsTest) \
+    || note_fail "[java] V532CaptureFileToolsTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V533BundleTest) \
+    || note_fail "[java] V533BundleTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

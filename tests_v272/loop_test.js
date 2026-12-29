@@ -23,8 +23,8 @@ ok('提示词含闭环协议与 5 轮上限', () => {
 });
 ok('提示词明示工具链边界不冒充', () => {
   const p = L.loopSystemPrompt();
-  assert.ok(/无 JADX\/Apktool\/smali 真集成/.test(p));
-  assert.ok(/做不到：Java 反编译浏览/.test(p));
+  assert.ok(/jadx_decompile/.test(p)&&/dexkit_query/.test(p));
+  assert.ok(/做不到：整包 Java 反编译导出/.test(p));
 });
 
 console.log('loop: ' + passed + ' pass / 0 fail');

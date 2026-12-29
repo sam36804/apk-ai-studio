@@ -94,15 +94,15 @@ public class V502JavaTest{
    assertTrue(src("app/web/index.tpl.html").contains("lpArgSpec")
        &&src("app/web/index.tpl.html").contains("lpFieldSpec"),"插件中心输入");
    assertTrue(src("app/web/core.js").contains("arg_rewrite")
-       &&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-12'"),"能力说明cap-12");
+       &&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-18'"),"能力说明cap-14");
    String sb=src("app/src/com/lvmancang/apkaistudio/Sandbox.java");
    assertTrue(sb.contains("scan(work, true, o.limits, true)"),"CI沙箱000修复接线");
   });
-  test("版本5.1.1/code122一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.1.1'"),"APP_VERSION");
+  test("版本5.3.3/code128一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.1.1}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-122}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-5.3.3}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-128}"),"build版本码");
   });
   System.out.println("V502: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

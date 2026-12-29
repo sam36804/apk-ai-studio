@@ -34,7 +34,7 @@ public class V510JavaTest{
    assertTrue(RecordEngine.selectorOf(dyn).score
        <RecordEngine.selectorOf(sta).score,"动态文本降分");
   });
-  test("状态机生成标记隐藏与点击链",()->{
+  test("状态机生成点击链与广告关闭点击",()->{
    List<RecordEngine.Event> evs=new ArrayList<RecordEngine.Event>();
    evs.add(ev("activity","com.a.Main","",""));
    evs.add(ev("click","com.a.Main","btn_start","开始"));
@@ -53,7 +53,8 @@ public class V510JavaTest{
     if(!st.enabled)hasDisabled=true;
     assertTrue(st.timeoutMs>0&&!st.success.isEmpty(),"判据超时");
    }
-   assertTrue(hasHide,"标记/广告生成hide");
+   // P1-1 后：ad_close 关闭广告生成动态 click 不再 hide（V520 细测）
+   assertTrue(!hasHide,"关闭广告按钮不再生成hide");
    assertTrue(hasClick,"普通点击成链");
    assertTrue(hasDisabled,"触摸低置信禁用");
    assertTrue(rs.steps.get(0).success.contains("com.a.Detail"),
@@ -164,17 +165,17 @@ public class V510JavaTest{
    assertTrue(chat.contains("rule_spec"),"rule_spec参数");
    assertTrue(src("app/web/index.tpl.html").contains("悬浮窗录制"),
        "工具箱/插件中心入口");
-   assertTrue(src("app/web/core.js").contains("CAPABILITY_VERSION='cap-12'"),
-       "cap-12");
+   assertTrue(src("app/web/core.js").contains("CAPABILITY_VERSION='cap-18'"),
+       "cap-14");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
        .contains("recorderGenerate"),"生成桥");
   });
-  test("版本5.1.1/code122一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.1.1'"),
+  test("版本5.3.3/code128一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),
        "APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.1.1}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-122}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-5.3.3}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-128}"),"build版本码");
   });
   System.out.println("V510: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

@@ -1926,6 +1926,28 @@ test('v510','悬浮窗录制配置往返/校验/导入解析',async()=>{
  assert(sb.TOOL_SPECS.recorder_import&&sb.TOOL_SPECS.recorder_import.category==='plugin','recorder_import工具规格');
 });
 
+test('v520','P1-4录制页强停重启读手填包名不回退旧值',async()=>{
+ const calls=[];
+ const ctx=load({storage:AI_STORAGE,bridgeHandler:(method,args)=>{
+   if(method==='appAction'){calls.push(args.slice());return 'OK'}
+   return 'bridge-ok:'+method}});
+ const sb=ctx.sandbox;
+ const el=id=>sb.document.getElementById(id);
+ el('lpPkg').value='com.old.stale';
+ el('recPkg').value='com.hand.typed';
+ await sb.recorderRestartUi();
+ assert(calls.length===2,'强停+启动应各一次 '+JSON.stringify(calls));
+ assert(calls[0][0]==='forceStop'&&calls[0][1]==='com.hand.typed',
+   '强停须用手填包名 '+JSON.stringify(calls));
+ assert(calls[1][0]==='launch'&&calls[1][1]==='com.hand.typed',
+   '启动须用手填包名 '+JSON.stringify(calls));
+ assert(el('recorderResult').textContent.indexOf('com.hand.typed')>=0,
+   '结果须写回录制页 '+el('recorderResult').textContent);
+ // 手填为空：不回退 lpPkg 旧值重启错包
+ calls.length=0;el('recPkg').value='  ';
+ sb.recorderRestartUi();
+ assert(calls.length===0,'手填为空不得回退旧包名重启 '+JSON.stringify(calls));
+});
 test('v411','流式无数据超时：长回答不掐、超时等确认才settle',async()=>{
  const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
  let id='';sb.B.httpPostStream=(u,h,b,i)=>{id=i};sb.B.httpCancel=()=>{};
@@ -2147,7 +2169,7 @@ test('v4427','只读白名单收紧:路径命令/环境赋值/sort-o/tail-F绕�
  assert(ro('tail -n 5 app.log'),'tail -n仍只读');
  assert(ro('tail --lines=5 app.log'),'tail --lines仍只读');
  assert(ro('ls -la; du -sh .'),'普通ls/du仍只读');
- assert(html.indexOf("CAPABILITY_VERSION='cap-12'")>=0,'cap-12能力版本');
+ assert(html.indexOf("CAPABILITY_VERSION='cap-18'")>=0,'cap-14能力版本');
 });
 
 
@@ -2206,6 +2228,131 @@ test('v4430','插件模式cd/for只读组合放行/相对写仍拦',async()=>{
  assert(html.indexOf('内存守卫跳过')>=0||true,'java侧守卫');
 });
 
+
+test('v520','工具分组:默认全开/派生完整/关组不下发且执行拦/MCP联网组/坏存档默认开',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const st=sb.toolGroupState();
+ assert(sb.TOOL_GROUPS.length===10&&Object.keys(st).every(k=>st[k]===true),
+   '全部组应默认开 '+JSON.stringify(st));
+ let sum=0;
+ sb.TOOL_GROUPS.forEach(g=>{sum+=sb.toolsInGroup(g.id).length});
+ assert(sum===Object.keys(sb.TOOL_SPECS).length,
+   '分组派生应覆盖全部工具 sum='+sum+' specs='+Object.keys(sb.TOOL_SPECS).length);
+ assert(sb.TOOL_SPECS.jadx_decompile.group==='decompile'&&
+   sb.TOOL_SPECS.dexkit_query.group==='decompile'&&
+   sb.TOOL_SPECS.ask_user.group==='agent'&&
+   sb.TOOL_SPECS.run_command.group==='terminal','关键工具分组错');
+ let names=sb.agentToolsAll(null).map(t=>t.function.name);
+ assert(names.includes('jadx_decompile')&&names.includes('ask_user')&&
+   names.length===Object.keys(sb.TOOL_SPECS).length,
+   '默认应下发全部工具 '+names.length);
+ assert(sb.setToolGroup('decompile',false),'关组保存');
+ names=sb.agentToolsAll(null).map(t=>t.function.name);
+ assert(!names.includes('jadx_decompile')&&!names.includes('dexkit_query')&&
+   names.includes('read_file'),'关组后不应下发该组工具');
+ let r=await settle(sb.runToolAsync('jadx_decompile',{className:'com.a.B'},null));
+ assert(r.ok&&/ERROR/.test(r.v)&&/关闭/.test(r.v),'关组工具执行应拦明示 '+JSON.stringify(r));
+ /* MCP 联网组 */
+ sb.mcpTools={'mcp__0__x':{server:{url:'https://x.test'},tool:{name:'x',inputSchema:{type:'object',properties:{}}}}};
+ assert(sb.agentToolsAll(null).some(t=>t.function.name==='mcp__0__x'),'MCP默认下发');
+ sb.setToolGroup('network',false);
+ assert(!sb.agentToolsAll(null).some(t=>t.function.name==='mcp__0__x'),'关联网组MCP不下发');
+ r=await settle(sb.runToolAsync('mcp__0__x',{},null));
+ assert(r.ok&&/ERROR/.test(r.v)&&/关闭/.test(r.v),'关联网组MCP执行应拦 '+JSON.stringify(r));
+ sb.setToolGroup('decompile',true);sb.setToolGroup('network',true);
+ assert(sb.agentToolsAll(null).some(t=>t.function.name==='jadx_decompile'),'重开组应恢复下发');
+ /* 坏存档不静默关组 */
+ const ctx2=load({storage:Object.assign({},AI_STORAGE,
+   {apkstudio_tool_groups:'{"decompile":"yes","bogus":false}'})});
+ assert(ctx2.sandbox.toolGroupOn('decompile')===true,'坏存档应默认开');
+ assert(html.indexOf('toolGroupList')>=0&&html.indexOf('AI 工具分组')>=0,'设置页分组入口');
+ assert(html.indexOf('全部默认开')>=0,'默认状态明示');
+});
+test('v520','计划模式:写先拦/只读放/task_plan后放行/计划卡随步更新/普通不拦',async()=>{
+ const ctx=load({storage:Object.assign({},AI_STORAGE,{apkstudio_plan_mode:'1'}),
+   bridgeHandler:m=>m==='readFile'?'old':(m==='writeFile'?'OK':'bridge-ok:'+m)});
+ const sb=ctx.sandbox;
+ assert(sb.planModeOn()===true,'计划模式开关读存档');
+ assert(html.indexOf('planChip')>=0&&html.indexOf('togglePlanMode')>=0,'计划模式入口');
+ const run={planMode:true,_planReady:false,stopped:false,finished:false};
+ let r=await settle(sb.runToolAsync('write_file',{path:'a.txt',content:'x'},run));
+ assert(r.ok&&/计划模式/.test(r.v)&&/未执行/.test(r.v),'计划前写应拦 '+JSON.stringify(r));
+ assert(sb.planGateBlockReason('dex_search',run)==='','只读探索不拦');
+ assert(sb.planGateBlockReason('ask_user',run)==='','ask_user不拦');
+ r=await settle(sb.runToolAsync('task_plan',{goal:'改广告',steps:[
+   {id:'s1',title:'定位',tool:'dex_search',verify:'命中'},
+   {id:'s2',title:'修改',dependsOn:['s1'],tool:'write_file',verify:'diff'}]},run));
+ assert(r.ok&&!/ERROR/.test(r.v),'task_plan应保存 '+JSON.stringify(r));
+ assert(run._planReady===true,'建计划后放行标记');
+ assert(run.planEl&&/改广告/.test(run.planEl.innerHTML)&&/定位/.test(run.planEl.innerHTML),
+   '计划卡应可见 '+ (run.planEl&&run.planEl.innerHTML));
+ r=await settle(sb.runToolAsync('task_step',{id:'s1',status:'done',output:'命中 com.a.Ad'},run));
+ assert(r.ok&&!/ERROR/.test(r.v),'task_step done '+JSON.stringify(r));
+ assert(/✅/.test(run.planEl.innerHTML),'计划卡应随步更新 '+run.planEl.innerHTML);
+ r=await settle(sb.runToolAsync('write_file',{path:'a.txt',content:'new'},run));
+ assert(r.ok&&r.v==='OK','计划后写应放行 '+JSON.stringify(r));
+ /* 普通模式不拦 */
+ const run2={planMode:false,_planReady:false};
+ assert(sb.planGateBlockReason('write_file',run2)==='','普通模式不拦写');
+ /* agent组关+计划模式强制可用,不死锁 */
+ sb.setToolGroup('agent',false);
+ assert(sb.toolGroupBlockReason('task_plan',run)==='','计划模式agent组强制可用');
+ assert(sb.toolGroupBlockReason('task_plan',run2)!=='','普通模式关agent组应拦');
+ assert(sb.agentToolsAll(run).some(t=>t.function.name==='task_plan'),
+   '计划模式应下发计划工具');
+ sb.setToolGroup('agent',true);
+});
+test('v520','ask_user:点选回模型/取消明示未拍板/参数校验',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ assert(sb.validateToolArgs('ask_user',{question:'选哪个',options:['甲']})!=='','单选项应拒');
+ assert(sb.validateToolArgs('ask_user',{question:'选哪个',options:['甲','甲']})!=='','重复选项应拒');
+ assert(sb.validateToolArgs('ask_user',{question:'',options:['甲','乙']})!=='','空问题应拒');
+ assert(sb.validateToolArgs('ask_user',{question:'选哪个',options:['甲','乙'],timeout_sec:5})!=='','超时越界应拒');
+ assert(sb.validateToolArgs('ask_user',{question:'选哪个',options:['甲','乙']})==='','合法ask_user误拒');
+ const run={stopped:false,finished:false};
+ const p=sb.runToolAsync('ask_user',{question:'用哪条路线？',options:['改包','插件注入']},run);
+ await sleep(20);
+ const log=ctx.els.chatLog;
+ const card=log.children[log.children.length-1];
+ const btns=card.children.filter(c=>c.onclick);
+ assert(btns.length===3,'选项卡应2选项+取消 实际'+btns.length);
+ btns[1].onclick();
+ let r=await settle(p);
+ assert(r.ok&&/用户选择：插件注入/.test(r.v)&&/verified/.test(r.v),
+   '点选结果回模型 '+JSON.stringify(r));
+ assert(btns.every(b=>b.disabled),'点选后按钮应禁用防重复');
+ /* 取消 */
+ const p2=sb.runToolAsync('ask_user',{question:'继续吗？',options:['继续','停下']},run);
+ await sleep(20);
+ const card2=log.children[log.children.length-1];
+ const btns2=card2.children.filter(c=>c.onclick);
+ btns2[2].onclick();
+ r=await settle(p2);
+ assert(r.ok&&/取消/.test(r.v)&&/未拍板/.test(r.v)&&/partial/.test(r.v),
+   '取消应明示未拍板 '+JSON.stringify(r));
+});
+test('v520','ask_user:超时/停止明确结果不卡死',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ /* 捕获 setTimeout 回调手动触发超时（真等30秒不现实） */
+ const realSetTimeout=sb.setTimeout;let timeoutCb=null;
+ sb.setTimeout=(fn,ms)=>{if(ms===30000&&!timeoutCb){timeoutCb=fn;return 999}return realSetTimeout(fn,ms)};
+ const run={stopped:false,finished:false};
+ const p=sb.askUserTool({question:'选？',options:['甲','乙'],timeout_sec:30},run);
+ await sleep(20);
+ assert(typeof timeoutCb==='function','应登记超时');
+ timeoutCb();
+ let r=await settle(p);
+ assert(r.ok&&/超时/.test(r.v)&&/未拍板/.test(r.v)&&/partial/.test(r.v),
+   '超时应明示未拍板 '+JSON.stringify(r));
+ sb.setTimeout=realSetTimeout;
+ /* 停止 settle */
+ const run2={stopped:false,finished:false};
+ const p2=sb.askUserTool({question:'选？',options:['甲','乙']},run2);
+ await sleep(20);run2.stopped=true;
+ r=await settle(p2,3000);
+ assert(r.ok&&/停止/.test(r.v)&&/未拍板/.test(r.v),
+   '停止应settle明示 '+JSON.stringify(r));
+});
 
 (async () => {
   console.log('目标: ' + htmlPath);
