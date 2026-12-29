@@ -313,7 +313,7 @@ public class MainActivity extends Activity {
             synchronized (MainActivity.class) { seq = ++activitySeq; }
             long used0 = MemoryGuard.usedHeap();
             long max0 = MemoryGuard.maxHeap();
-            flightLogSync("SESSION", "START 工坊闪退记录 v5.1.1 设备="
+            flightLogSync("SESSION", "START 工坊闪退记录 v5.3.3 设备="
                     + android.os.Build.MANUFACTURER + " "
                     + android.os.Build.MODEL + " 安卓"
                     + android.os.Build.VERSION.RELEASE + "(API"
@@ -2586,9 +2586,11 @@ public class MainActivity extends Activity {
             if ("unifiedSearch".equals(m)) return unifiedSearch(a.optString(0), a.optString(1), a.optInt(2, 300));
             if ("dexXref".equals(m)) return dexXref(a.optString(0), a.optString(1), a.optString(2));
             if ("methodDetail".equals(m)) return methodDetail(a.optString(0), a.optString(1), a.optString(2));
+            if ("jadxDecompile".equals(m)) return jadxDecompile(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4), a.optInt(5, 0), a.optInt(6, 0));
+            if ("dexkitQuery".equals(m)) return dexkitQuery(a.optString(0), a.optString(1), a.optString(2));
             if ("smaliExport".equals(m)) return smaliExport(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4));
             if ("smaliValidate".equals(m)) return smaliValidate(a.optString(0));
-            if ("smaliPatch".equals(m)) return smaliPatch(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4), a.optString(5));
+            if ("smaliPatch".equals(m)) return smaliPatch(a.optString(0), a.optString(1), a.optString(2), a.optString(3), a.optString(4), a.optString(5), a.optString(6));
             if ("arscEntries".equals(m)) return arscEntries(a.optString(0), a.optInt(1, 200), a.optInt(2, 0));
             if ("arscEntryEdit".equals(m)) return arscEntryEdit(a.optString(0), a.optString(1), a.optString(2));
             if ("arscReplaceAnyLength".equals(m)) return arscReplaceAnyLength(a.optString(0), a.optString(1), a.optString(2));
@@ -2602,6 +2604,36 @@ public class MainActivity extends Activity {
             if ("resourceLookup".equals(m)) return resourceLookup(a.optString(0), a.optString(1));
             if ("validateChanges".equals(m)) return validateChanges(a.optString(0));
             if ("aiMemoryRebuild".equals(m)) return aiMemoryRebuild(a.optString(0));
+            if ("captureImport".equals(m)) return captureImport(a.optString(0), a.optString(1), a.optString(2), a.optString(3));
+            if ("captureLocate".equals(m)) return captureLocate(a.optString(0), a.optString(1), a.optString(2), a.optString(3));
+            if ("capturePlan".equals(m)) return capturePlan(a.optString(0));
+            if ("captureExecute".equals(m)) return captureExecute(a.optString(0));
+            if ("captureRecords".equals(m)) return captureRecords();
+            if ("captureRevoke".equals(m)) return captureRevoke(a.optString(0));
+            if ("captureClearImport".equals(m)) return captureClearImport();
+            if ("captureServerGet".equals(m)) return captureServerGet();
+            if ("captureServerSave".equals(m))
+                return captureServerSave(a.optString(0), a.optString(1),
+                        a.optBoolean(2));
+            if ("capturePull".equals(m))
+                return capturePull(a.optString(0), a.optString(1),
+                        a.optString(2), a.optString(3));
+            if ("capturePullConfirm".equals(m))
+                return capturePullConfirm(a.optBoolean(0));
+            if ("captureQuery".equals(m))
+                return captureQuery(a.optString(0), a.optString(1));
+            if ("captureBundleCreate".equals(m))
+                return captureBundleCreate(a.optString(0),
+                        a.optString(1), a.optString(2));
+            if ("captureBundleList".equals(m))
+                return captureBundleList();
+            if ("captureBundleMarkDeleted".equals(m))
+                return captureBundleMarkDeleted(a.optString(0));
+            if ("captureBundleTemplateGet".equals(m))
+                return captureBundleTemplateGet();
+            if ("captureBundleTemplateSave".equals(m))
+                return captureBundleTemplateSave(a.optString(0),
+                        a.optBoolean(1));
             return "ERROR: 未知异步方法 " + m;
         }
 
@@ -2788,7 +2820,7 @@ public class MainActivity extends Activity {
             if (flight == null) return "ERROR: 闪退记录未启动";
             try {
                 flightLogSync("SESSION", "导出闪退记录 " + memLine());
-                String header = "APK AI 工坊任务检测/闪退记录 v5.1.1\n导出时间 "
+                String header = "APK AI 工坊任务检测/闪退记录 v5.3.3\n导出时间 "
                         + new java.text.SimpleDateFormat(
                                 "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
                                 .format(new java.util.Date())
@@ -5980,6 +6012,8 @@ public class MainActivity extends Activity {
                     so.put("score",st.selector.score);
                     so.put("confidence",st.selector.confidence());
                     so.put("enabled",st.enabled);
+                    so.put("dynamic",st.dynamic);
+                    so.put("uniqueUnknown",st.selector.uniqueUnknown);
                     so.put("success",st.success);
                     so.put("hookHint",st.hookHint);
                     steps.put(so);
@@ -5987,6 +6021,1686 @@ public class MainActivity extends Activity {
                 o.put("steps",steps);
                 return o.toString();
             }catch(Exception e){ return "ERROR: "+e.getMessage(); }
+        }
+
+        // ---- 抓包定位屏蔽（v5.3.1 合并版，方案 C）----
+        // 纯逻辑在 CaptureBlock；这里只做文件落盘/重型锁/插件配置接线/回读确认。
+        // P1-1 口径绑构建变体（personalBuild 盲注入标记），桥 mode 参数忽略；
+        // P1-6 执行/方案不信前端：host/target 服务端复核、domainRule 服务端
+        // 生成、置信度/定位/影子计数取服务端会话（最近导入/定位），插件
+        // 类方法须与服务端定位证据逐字对上。DexKit/jadx 确认接主干后端，
+        // 不可用明示降级。
+        private CaptureBlock.ImportResult captureLastImport = null;
+        private CaptureBlock.LocateResult captureLastLocate = null;
+        private File captureDir() {
+            File d = new File(getFilesDir(), "capture");
+            if (!d.isDirectory()) d.mkdirs();
+            return d;
+        }
+        private String captureReadText(File f) {
+            try {
+                if (!f.isFile()) return null;
+                byte[] b = java.nio.file.Files.readAllBytes(f.toPath());
+                return new String(b, "UTF-8");
+            } catch (Exception e) { return null; }
+        }
+        /** P1-4：记录损坏明示+备份后抛错，绝不静默空表覆盖历史。 */
+        private java.util.List<CaptureBlock.Record> captureLoadRecords()
+                throws Exception {
+            File f = new File(captureDir(), "records.json");
+            String t = captureReadText(f);
+            try { return CaptureBlock.recordsFromJson(t); }
+            catch (IllegalArgumentException e) {
+                String backupNote = "";
+                try {
+                    File bak = new File(captureDir(), "records.json.corrupt-"
+                            + System.currentTimeMillis());
+                    writeBytesAtomic(bak, (t == null ? "" : t)
+                            .getBytes("UTF-8"));
+                    backupNote = "；原文件已备份到 " + bak.getAbsolutePath();
+                } catch (Exception be) {
+                    backupNote = "；备份失败：" + be.getMessage()
+                            + "（原文件未动）";
+                }
+                throw new Exception(e.getMessage() + backupNote
+                        + "。本次操作未执行、未覆盖记录");
+            }
+        }
+        private void captureSaveRecords(
+                java.util.List<CaptureBlock.Record> records) throws Exception {
+            writeBytesAtomic(new File(captureDir(), "records.json"),
+                    CaptureBlock.recordsToJson(records).getBytes("UTF-8"));
+            String back = captureReadText(
+                    new File(captureDir(), "records.json"));
+            if (back == null || CaptureBlock.recordsFromJson(back).size()
+                    != records.size())
+                throw new Exception("屏蔽记录落盘回读校验失败");
+        }
+        private String captureInstalledVersion(String pkg) {
+            try {
+                if (pkg == null || pkg.trim().isEmpty()) return "";
+                PackageInfo pi = getPackageManager().getPackageInfo(
+                        pkg.trim(), 0);
+                return pi.versionName == null ? "" : pi.versionName;
+            } catch (Exception e) { return ""; }
+        }
+        private boolean captureHasLibApp(String ws) {
+            try {
+                File root = new File(ws == null ? "" : ws);
+                if (!root.isDirectory()) return false;
+                java.util.ArrayDeque<File> q =
+                        new java.util.ArrayDeque<File>();
+                q.add(root);
+                int seen = 0;
+                while (!q.isEmpty() && seen < 3000) {
+                    File f = q.poll(); seen++;
+                    File[] kids = f.listFiles();
+                    if (kids == null) continue;
+                    for (File k : kids) {
+                        if (k.isFile() && "libapp.so".equals(k.getName()))
+                            return true;
+                        if (k.isDirectory()) q.add(k);
+                    }
+                }
+            } catch (Exception ignored) {}
+            return false;
+        }
+        private CaptureBlock.Evidence captureFindEvidence(String cls,
+                String method, String signature) {
+            if (captureLastLocate == null) return null;
+            for (CaptureBlock.Evidence e : captureLastLocate.evidence) {
+                if (!"exact-host".equals(e.type)
+                        && !"url-contains-host".equals(e.type)) continue;
+                if (e.cls.equals(cls) && e.method.equals(method)
+                        && (signature == null || signature.isEmpty()
+                            || e.signature.equals(signature)))
+                    return e;
+            }
+            return null;
+        }
+        /** 删除插件并回读确认不存在；返回是否原本存在。失败抛错。 */
+        private boolean captureRemovePlugin(String pluginId)
+                throws Exception {
+            String cur = lsposedPluginList();
+            if (cur == null || cur.startsWith("ERROR"))
+                throw new Exception("读插件配置失败：" + cur);
+            java.util.List<PluginConfig.Plugin> list =
+                    PluginConfig.parse(cur);
+            boolean removed = false;
+            for (int i = list.size() - 1; i >= 0; i--)
+                if (pluginId.equals(list.get(i).id)) {
+                    list.remove(i); removed = true;
+                }
+            if (removed) {
+                String save = lsposedPluginSave(
+                        PluginConfig.serialize(list));
+                if (save == null || save.startsWith("ERROR"))
+                    throw new Exception("插件删除保存失败：" + save);
+            }
+            for (PluginConfig.Plugin q : PluginConfig.parse(
+                    lsposedPluginList()))
+                if (pluginId.equals(q.id))
+                    throw new Exception("回读仍有插件 " + pluginId);
+            return removed;
+        }
+        /**
+         * P1-4 换 plan 清旧产物：keepPlan 之外的实际产物逐项清并回读，
+         * 成功才清字段；任一失败抛错（调用方中止、不更新记录）。
+         */
+        private String captureCleanArtifacts(CaptureBlock.Record rec,
+                String keepPlan) throws Exception {
+            StringBuilder note = new StringBuilder();
+            if (!"domain".equals(keepPlan) && rec.ruleFile != null
+                    && !rec.ruleFile.trim().isEmpty()) {
+                File f = new File(rec.ruleFile.trim());
+                boolean existed = f.isFile();
+                if (existed && !f.delete())
+                    throw new Exception("旧域名规则文件删除失败，未换方案："
+                            + rec.ruleFile);
+                if (f.exists())
+                    throw new Exception("旧域名规则文件仍在，未换方案："
+                            + rec.ruleFile);
+                note.append(existed ? "已删旧域名规则文件；"
+                        : "旧域名规则文件本已不存在；");
+                rec.ruleFile = "";
+            }
+            if (!"plugin".equals(keepPlan) && rec.pluginId != null
+                    && !rec.pluginId.trim().isEmpty()) {
+                boolean existed = captureRemovePlugin(rec.pluginId.trim());
+                note.append(existed ? "已删旧插件并回读确认；"
+                        : "旧插件本已不存在；");
+                rec.pluginId = "";
+            }
+            return note.toString();
+        }
+
+        private File capturesDir() {
+            File d = new File(captureDir(), "captures");
+            if (!d.isDirectory()) d.mkdirs();
+            return d;
+        }
+        private CaptureBlock.CaptureFileRef captureLoadCurrentRef() {
+            String t = captureReadText(new File(captureDir(),
+                    "current.json"));
+            if (t == null || t.trim().isEmpty()) return null;
+            Object o = CaptureBlock.Json.parse(t);
+            if (!(o instanceof java.util.Map)) return null;
+            @SuppressWarnings("unchecked")
+            java.util.Map<String, Object> m =
+                    (java.util.Map<String, Object>) o;
+            CaptureBlock.CaptureFileRef f =
+                    new CaptureBlock.CaptureFileRef();
+            f.name = CaptureBlock.str(m.get("name"));
+            f.relPath = CaptureBlock.str(m.get("path"));
+            f.sha256 = CaptureBlock.str(m.get("sha256"));
+            f.importedAt = CaptureBlock.str(m.get("importedAt"));
+            f.source = CaptureBlock.str(m.get("source"));
+            f.entryCount = CaptureBlock.intOf(m.get("entryCount"), 0);
+            f.targetPackage = CaptureBlock.str(m.get("targetPackage"));
+            f.mode = CaptureBlock.str(m.get("mode"));
+            return f.name.isEmpty() ? null : f;
+        }
+
+        @JavascriptInterface
+        public String captureImport(String text, String modeIgnored,
+                String pkg, String ver) {
+            return captureImportInternal(text, pkg, ver,
+                    "本地导入（粘贴/路径）");
+        }
+
+        /**
+         * v5.3.2 导入落文件：抓包 JSON 存 captures/capture-<时间>.json
+         * （个人版原文原样；公开版脱敏 schema v1，原文不落盘），对话
+         * 只带 ≤约2000字摘要+文件引用。写文件/摘要/当前指针任一失败
+         * 明示 ERROR 且不切换当前引用，绝不回退整包拼文字进对话。
+         * 多次导入文件并存，current.json 指针与摘要/工具同指一份。
+         */
+        private String captureImportInternal(String text, String pkg,
+                String ver, String sourceLabel) {
+            File newFile = null;
+            try {
+                // P1-1：mode 参数忽略，口径只看构建变体盲注入标记
+                CaptureBlock.ImportResult r =
+                        CaptureBlock.importCaptureForBuild(text,
+                                personalBuild(), pkg, ver);
+                boolean personal = personalBuild();
+                String stored = personal ? text
+                        : CaptureBlock.desensitizedSchemaJson(r);
+                byte[] bytes = stored.getBytes("UTF-8");
+                String sha = CaptureBlock.sha256HexBytes(bytes);
+                java.util.Date now = new java.util.Date();
+                String importedAt = new java.text.SimpleDateFormat(
+                        "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                        .format(now);
+                String fileName = "capture-" + new java.text
+                        .SimpleDateFormat("yyyyMMdd-HHmmss-SSS",
+                                java.util.Locale.US).format(now) + ".json";
+                newFile = new File(capturesDir(), fileName);
+                writeBytesAtomic(newFile, bytes);
+                byte[] back = java.nio.file.Files.readAllBytes(
+                        newFile.toPath());
+                if (!sha.equals(CaptureBlock.sha256HexBytes(back)))
+                    throw new Exception("抓包文件落盘回读 sha256 不一致");
+                CaptureBlock.CaptureFileRef ref =
+                        new CaptureBlock.CaptureFileRef();
+                ref.name = fileName;
+                ref.relPath = "captures/" + fileName;
+                ref.sha256 = sha;
+                ref.importedAt = importedAt;
+                ref.source = sourceLabel;
+                ref.entryCount = r.entries.size();
+                ref.targetPackage = r.targetPackage;
+                ref.mode = r.mode;
+                String summary = CaptureBlock.buildAiSummary(r, ref);
+                writeBytesAtomic(new File(captureDir(), "current.json"),
+                        CaptureBlock.Json.write(
+                                CaptureBlock.fileRefToMap(ref))
+                                .getBytes("UTF-8"));
+                if (captureLoadCurrentRef() == null
+                        || !fileName.equals(captureLoadCurrentRef().name))
+                    throw new Exception("当前抓包文件指针回读不一致");
+                captureLastImport = r;
+                captureLastLocate = null;
+                java.util.Map<String, Object> out =
+                        CaptureBlock.importToMap(r);
+                out.put("file", CaptureBlock.fileRefToMap(ref));
+                out.put("aiSummary", summary);
+                out.put("summaryChars", summary.length());
+                // P1-3：落盘摘要剥离 sample/正文/头值
+                java.util.Map<String, Object> persist =
+                        CaptureBlock.importPersistMap(r);
+                persist.put("importedAt", importedAt);
+                persist.put("file", CaptureBlock.fileRefToMap(ref));
+                persist.put("aiSummary", summary);
+                try {
+                    writeBytesAtomic(new File(captureDir(), "import.json"),
+                            CaptureBlock.Json.write(persist)
+                                    .getBytes("UTF-8"));
+                } catch (Exception e) {
+                    r.warnings.add("导入记录落盘失败（抓包文件与当前引用"
+                            + "已保存，本次会话仍可用）：" + e.getMessage());
+                    out.put("warnings", r.warnings);
+                }
+                return CaptureBlock.Json.write(out);
+            } catch (IllegalArgumentException e) {
+                if (newFile != null && newFile.isFile()) newFile.delete();
+                return "ERROR: " + e.getMessage()
+                        + "（未导入，未把抓包拼进对话）";
+            } catch (Throwable e) {
+                if (newFile != null && newFile.isFile()) newFile.delete();
+                return "ERROR: 抓包导入失败: " + e.getClass().getSimpleName()
+                        + ": " + e.getMessage()
+                        + "（当前引用未切换，未把抓包拼进对话）";
+            }
+        }
+
+        /**
+         * v5.3.2 AI 抓包工具桥（capture_stats/search/get，只读）：
+         * 每次重读当前文件并校验 sha256，摘要与工具同指一份；文件
+         * 缺失/损坏/被改动明示 ERROR，不回退拼文字。args.file 可指定
+         * captures/ 内其它抓包文件（只认文件名，防路径穿越）。
+         */
+        @JavascriptInterface
+        public String captureQuery(String tool, String argsJson) {
+            try {
+                java.util.Map<String, Object> args =
+                        new java.util.LinkedHashMap<String, Object>();
+                if (argsJson != null && !argsJson.trim().isEmpty()) {
+                    Object o = CaptureBlock.Json.parse(argsJson);
+                    if (!(o instanceof java.util.Map))
+                        return "ERROR: capture 工具参数须为对象，未查询";
+                    @SuppressWarnings("unchecked")
+                    java.util.Map<String, Object> m =
+                            (java.util.Map<String, Object>) o;
+                    args = m;
+                }
+                CaptureBlock.CaptureFileRef ref;
+                File file;
+                String fileArg = CaptureBlock.trim(
+                        CaptureBlock.str(args.get("file")));
+                if (!fileArg.isEmpty()) {
+                    String base = fileArg;
+                    int slash = Math.max(base.lastIndexOf('/'),
+                            base.lastIndexOf('\\'));
+                    if (slash >= 0) base = base.substring(slash + 1);
+                    if (!base.matches("capture-[A-Za-z0-9_.-]+\\.json")
+                            || base.contains(".."))
+                        return "ERROR: file 只认 captures/ 内的 "
+                                + "capture-<时间>.json 文件名，未查询";
+                    file = new File(capturesDir(), base);
+                    if (!file.isFile())
+                        return "ERROR: 抓包文件不存在: captures/" + base
+                                + "，未查询（不回退其它文件）";
+                    ref = new CaptureBlock.CaptureFileRef();
+                    ref.name = base;
+                    ref.relPath = "captures/" + base;
+                    ref.source = "指定文件（非当前引用）";
+                    ref.importedAt = new java.text.SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                            .format(new java.util.Date(
+                                    file.lastModified()));
+                } else {
+                    ref = captureLoadCurrentRef();
+                    if (ref == null)
+                        return "ERROR: 还没有当前抓包文件，先在抓包页导入"
+                                + "或从服务器拉取，未查询";
+                    if (!ref.name.matches(
+                            "capture-[A-Za-z0-9_.-]+\\.json")
+                            || ref.name.contains(".."))
+                        return "ERROR: 当前抓包文件指针不合法（" + ref.name
+                                + "），请重新导入，未查询";
+                    file = new File(capturesDir(), ref.name);
+                    if (!file.isFile())
+                        return "ERROR: 当前抓包文件丢失: " + ref.relPath
+                                + "，请重新导入，未查询（不回退拼文字）";
+                }
+                byte[] bytes = java.nio.file.Files.readAllBytes(
+                        file.toPath());
+                String sha = CaptureBlock.sha256HexBytes(bytes);
+                if (ref.sha256.isEmpty()) ref.sha256 = sha;
+                else if (!ref.sha256.equalsIgnoreCase(sha))
+                    return "ERROR: 当前抓包文件 sha256 与导入记录不一致"
+                            + "（文件可能被改动），已拒绝查询，请重新导入";
+                String text;
+                try {
+                    text = java.nio.charset.Charset.forName("UTF-8")
+                            .newDecoder()
+                            .onMalformedInput(java.nio.charset
+                                    .CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(java.nio.charset
+                                    .CodingErrorAction.REPORT)
+                            .decode(java.nio.ByteBuffer.wrap(bytes))
+                            .toString();
+                } catch (Exception e) {
+                    return "ERROR: 当前抓包文件不是合法 UTF-8，"
+                            + "已拒绝查询，请重新导入";
+                }
+                CaptureBlock.ImportResult r =
+                        CaptureBlock.importCaptureForQuery(text,
+                                personalBuild(), ref.targetPackage, "");
+                ref.entryCount = r.entries.size();
+                if (ref.targetPackage.isEmpty())
+                    ref.targetPackage = r.targetPackage;
+                ref.mode = r.mode;
+                if ("capture_stats".equals(tool))
+                    return CaptureBlock.captureStatsText(r, ref);
+                if ("capture_search".equals(tool)) {
+                    Integer status = null;
+                    Object st = args.get("status");
+                    if (st instanceof Number)
+                        status = ((Number) st).intValue();
+                    else if (st != null
+                            && !CaptureBlock.str(st).trim().isEmpty()) {
+                        try {
+                            status = Integer.parseInt(
+                                    CaptureBlock.str(st).trim());
+                        } catch (Exception e) {
+                            return "ERROR: capture_search status 须为"
+                                    + "整数状态码，未查询";
+                        }
+                    }
+                    int page = CaptureBlock.intOf(args.get("page"), 1);
+                    Object ps = args.containsKey("page_size")
+                            ? args.get("page_size") : args.get("pageSize");
+                    int pageSize = CaptureBlock.intOf(ps,
+                            CaptureBlock.SEARCH_PAGE_SIZE_MAX);
+                    return CaptureBlock.captureSearchText(r, ref,
+                            CaptureBlock.str(args.get("domain")),
+                            CaptureBlock.str(args.get("keyword")),
+                            CaptureBlock.str(args.get("method")),
+                            status, page, pageSize);
+                }
+                if ("capture_get".equals(tool)) {
+                    java.util.List<Integer> ids =
+                            new ArrayList<Integer>();
+                    Object one = args.get("id");
+                    if (one instanceof Number)
+                        ids.add(((Number) one).intValue());
+                    else if (one != null
+                            && !CaptureBlock.str(one).trim().isEmpty()) {
+                        try {
+                            ids.add(Integer.parseInt(
+                                    CaptureBlock.str(one).trim()));
+                        } catch (Exception e) {
+                            return "ERROR: capture_get id 须为整数，未查询";
+                        }
+                    }
+                    Object many = args.get("ids");
+                    if (many instanceof java.util.List) {
+                        for (Object v : (java.util.List<?>) many) {
+                            if (v instanceof Number)
+                                ids.add(((Number) v).intValue());
+                            else if (v != null && !CaptureBlock.str(v)
+                                    .trim().isEmpty()) {
+                                try {
+                                    ids.add(Integer.parseInt(
+                                            CaptureBlock.str(v).trim()));
+                                } catch (Exception e) {
+                                    return "ERROR: capture_get ids 须为"
+                                            + "整数数组，未查询";
+                                }
+                            }
+                        }
+                    } else if (many != null) {
+                        return "ERROR: capture_get ids 须为整数数组，未查询";
+                    }
+                    return CaptureBlock.captureGetText(r, ref, ids);
+                }
+                return "ERROR: 未知抓包工具 " + tool + "，未查询";
+            } catch (IllegalArgumentException e) {
+                return "ERROR: 抓包文件查询失败: " + e.getMessage()
+                        + "（未查询，不回退拼文字）";
+            } catch (Throwable e) {
+                return "ERROR: 抓包文件查询失败: "
+                        + e.getClass().getSimpleName() + ": "
+                        + e.getMessage() + "（未查询）";
+            }
+        }
+
+        @JavascriptInterface
+        public String captureLocate(final String ws, final String host,
+                final String pathsJson, final String pkg) {
+            return withHeavyLock("capture_locate",
+                    new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    try {
+                        String h = CaptureBlock.lower(
+                                CaptureBlock.trim(host));
+                        if (!CaptureBlock.isValidHost(h))
+                            return "ERROR: 域名不合法（服务端复核）："
+                                    + host + "，未定位";
+                        java.util.List<String> paths =
+                                new ArrayList<String>();
+                        Object po = CaptureBlock.Json.parse(
+                                pathsJson == null || pathsJson.isEmpty()
+                                        ? "[]" : pathsJson);
+                        if (po instanceof java.util.List)
+                            for (Object o : (java.util.List<?>) po)
+                                paths.add(String.valueOf(o));
+                        CaptureBlock.LocateResult r = null;
+                        boolean hasWs = ws != null && !ws.trim().isEmpty();
+                        if (hasWs) {
+                            DexIndexCache<DexIndex>.Lease lease =
+                                    dexIndexFor(ws.trim());
+                            if (lease == null) {
+                                r = CaptureBlock.locate(null, h, paths, pkg);
+                                r.notes.add("工作区无 classes*.dex，未搜代码");
+                            } else {
+                                try {
+                                    r = CaptureBlock.locate(lease.get(), h,
+                                            paths, pkg);
+                                } finally { lease.close(); }
+                            }
+                            if (captureHasLibApp(ws.trim()))
+                                r.notes.add("检测到 libapp.so（Flutter）："
+                                        + "Dart 广告逻辑不在 dex 里，"
+                                        + "Java 层定位不到的部分只能走"
+                                        + "域名规则");
+                            // DexKit find_usage 确认（主干后端，降级明示）
+                            try {
+                                JSONObject dp = new JSONObject();
+                                dp.put("usingString", h);
+                                dp.put("limit", "20");
+                                String dk = dexkitQueryLocked(ws.trim(),
+                                        "find_usage", dp.toString());
+                                r.dexkitSummary =
+                                        CaptureBlock.dexkitUsageSummary(dk, h);
+                            } catch (Throwable e) {
+                                r.dexkitSummary = "DexKit find_usage "
+                                        + "不可用（降级明示）："
+                                        + e.getClass().getSimpleName()
+                                        + ": " + e.getMessage();
+                            }
+                            // jadx 方法上下文确认（best 落方法才接）
+                            if (r.best != null) {
+                                try {
+                                    String jx = jadxDecompileLocked(
+                                            ws.trim(), r.best.cls,
+                                            r.best.method, r.best.signature,
+                                            "", 0, 4000);
+                                    r.jadxSummary = CaptureBlock
+                                            .jadxContextSnippet(jx, h, 2000);
+                                } catch (Throwable e) {
+                                    r.jadxSummary = "jadx 上下文不可用"
+                                            + "（降级明示）："
+                                            + e.getClass().getSimpleName()
+                                            + ": " + e.getMessage();
+                                }
+                            } else {
+                                r.jadxSummary = "jadx 上下文未接：定位未落"
+                                        + "具体方法，无可反编译目标"
+                                        + "（降级域名规则）";
+                            }
+                        } else {
+                            r = CaptureBlock.locate(null, h, paths, pkg);
+                            r.notes.add("未打开目标 APK 工作区，未搜代码");
+                            r.dexkitSummary = "DexKit find_usage 未接："
+                                    + "无工作区（降级明示）";
+                            r.jadxSummary = "jadx 上下文未接：无工作区"
+                                    + "（降级明示）";
+                        }
+                        captureLastLocate = r;
+                        return CaptureBlock.Json.write(
+                                CaptureBlock.locateToMap(r));
+                    } catch (Throwable e) {
+                        return dexError("抓包定位", e);
+                    }
+                }
+            });
+        }
+
+        /** 方案预览：服务端会话证据+中置信门（P1-5/6），不信前端 best。 */
+        @JavascriptInterface
+        public String capturePlan(String payloadJson) {
+            try {
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, Object> in =
+                        (java.util.Map<String, Object>)
+                                CaptureBlock.Json.parse(payloadJson);
+                String host = CaptureBlock.lower(
+                        CaptureBlock.trim(CaptureBlock.str(in.get("host"))));
+                if (!CaptureBlock.isValidHost(host))
+                    return "ERROR: 域名不合法（服务端复核）：" + host
+                            + "，未生成方案";
+                String pkg = CaptureBlock.trim(
+                        CaptureBlock.str(in.get("targetPackage")));
+                if (!pkg.isEmpty() && !CaptureBlock.isValidPackage(pkg))
+                    return "ERROR: 目标包名不合法（服务端复核）：" + pkg;
+                String ver = CaptureBlock.str(in.get("targetVersion"));
+                String cat = "";
+                if (captureLastImport != null)
+                    for (CaptureBlock.Candidate c
+                            : captureLastImport.candidates)
+                        if (c.host.equals(host)) cat = c.categoryLabel;
+                if (cat.isEmpty())
+                    cat = CaptureBlock.str(in.get("categoryLabel"));
+                // 证据只取服务端最近定位；前端 best 一律忽略
+                CaptureBlock.Evidence best = null;
+                boolean userSelected = false;
+                String selCls = CaptureBlock.trim(
+                        CaptureBlock.str(in.get("selectedCls")));
+                String selMethod = CaptureBlock.trim(
+                        CaptureBlock.str(in.get("selectedMethod")));
+                String selSig = CaptureBlock.trim(
+                        CaptureBlock.str(in.get("selectedSignature")));
+                if (captureLastLocate != null
+                        && host.equals(captureLastLocate.host)) {
+                    if (!selCls.isEmpty() && !selMethod.isEmpty()) {
+                        best = captureFindEvidence(selCls, selMethod, selSig);
+                        userSelected = best != null;
+                        if (best == null)
+                            return "ERROR: 所选方法不在服务端定位证据里"
+                                    + "（服务端复核）：" + selCls + "->"
+                                    + selMethod + "，请重新定位后选";
+                    } else {
+                        best = captureLastLocate.best;
+                    }
+                }
+                boolean confirmed = CaptureBlock.bool(in.get("confirmed"));
+                int distinct = captureLastLocate != null
+                        && host.equals(captureLastLocate.host)
+                        ? captureLastLocate.distinctMethods : 0;
+                CaptureBlock.PluginGate gate = CaptureBlock.pluginGate(
+                        best, distinct, confirmed, userSelected);
+                PluginConfig.Plugin plugin = gate.allowed
+                        ? CaptureBlock.pluginPlan(host, pkg, best) : null;
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("host", host);
+                // P1-6 domainRule 服务端按 host 生成
+                out.put("domainRule", CaptureBlock.domainRuleText(
+                        host, pkg, ver, cat));
+                out.put("pluginPreview", CaptureBlock.pluginPreview(plugin));
+                out.put("pluginGateWarning", gate.warning);
+                out.put("needsConfirm", gate.needsConfirm);
+                out.put("needsSelection", gate.needsSelection);
+                if (captureLastLocate != null
+                        && host.equals(captureLastLocate.host))
+                    out.put("methodOptions", CaptureBlock.locateToMap(
+                            captureLastLocate).get("methodOptions"));
+                if (plugin != null) {
+                    java.util.Map<String, Object> pm =
+                            new java.util.LinkedHashMap<String, Object>();
+                    pm.put("id", plugin.id); pm.put("enabled", false);
+                    pm.put("target", plugin.target); pm.put("type", plugin.type);
+                    pm.put("name", plugin.name); pm.put("cls", plugin.cls);
+                    pm.put("method", plugin.method);
+                    pm.put("signature", plugin.signature);
+                    pm.put("returnSpec", plugin.returnSpec);
+                    pm.put("text", plugin.text);
+                    out.put("plugin", pm);
+                    out.put("pluginNote", gate.warning);
+                } else {
+                    out.put("plugin", null);
+                    out.put("pluginNote", gate.warning
+                            + "；优先域名规则");
+                }
+                // 影子计数取服务端导入会话，不信前端 entriesLite
+                if (captureLastImport != null) {
+                    out.put("shadow", CaptureBlock.shadowCount(
+                            captureLastImport.entries, host));
+                } else {
+                    java.util.Map<String, Object> sh =
+                            CaptureBlock.shadowCount(
+                                    new ArrayList<CaptureBlock.Entry>(), host);
+                    sh.put("note", "服务端无本次导入会话（重启后需重新导入），"
+                            + "影子计数为 0，不拿前端自报数冒充");
+                    out.put("shadow", sh);
+                }
+                out.put("repackNote", CaptureBlock.repackNote());
+                out.put("priorityNote", "方案优先级：域名规则 > 插件拦截 > "
+                        + "改包（抓包流程改包只说明不自动执行）");
+                return CaptureBlock.Json.write(out);
+            } catch (Throwable e) {
+                return "ERROR: 生成屏蔽方案失败: " + e.getMessage();
+            }
+        }
+
+        /**
+         * 影子/执行（P1-4/5/6 服务端复核版）。payload.plan=shadow/domain/
+         * plugin；host/target 复核、domainRule 服务端生成、插件须对上
+         * 服务端定位证据且过中置信门、记录字段取服务端会话。换 plan 先
+         * 清旧产物。失败明示不假报。
+         */
+        @JavascriptInterface
+        public String captureExecute(String payloadJson) {
+            java.util.List<CaptureBlock.Record> records = null;
+            CaptureBlock.Record rec = null;
+            boolean isNew = false, cleanedOld = false;
+            try {
+                @SuppressWarnings("unchecked")
+                java.util.Map<String, Object> in =
+                        (java.util.Map<String, Object>)
+                                CaptureBlock.Json.parse(payloadJson);
+                String plan = CaptureBlock.str(in.get("plan"));
+                if (!"shadow".equals(plan) && !"domain".equals(plan)
+                        && !"plugin".equals(plan))
+                    return "ERROR: plan 须为 shadow/domain/plugin，未执行";
+                String host = CaptureBlock.lower(CaptureBlock.trim(
+                        CaptureBlock.str(in.get("host"))));
+                if (!CaptureBlock.isValidHost(host))
+                    return "ERROR: 域名不合法（服务端复核）：" + host
+                            + "，未执行";
+                String pkg = CaptureBlock.trim(
+                        CaptureBlock.str(in.get("targetPackage")));
+                if ("plugin".equals(plan) && pkg.isEmpty())
+                    return "ERROR: 插件方案目标包名为空（服务端复核），"
+                            + "未执行；先填目标包名";
+                if (!pkg.isEmpty() && !CaptureBlock.isValidPackage(pkg))
+                    return "ERROR: 目标包名不合法（服务端复核）：" + pkg
+                            + "，未执行";
+                String ver = CaptureBlock.str(in.get("targetVersion"));
+                // 插件证据/门在动任何产物前先复核完
+                CaptureBlock.Evidence evidence = null;
+                PluginConfig.Plugin plugin = null;
+                if ("plugin".equals(plan)) {
+                    if (captureLastLocate == null
+                            || !host.equals(captureLastLocate.host))
+                        return "ERROR: 服务端无该域名定位会话（重启/未定位），"
+                                + "插件执行已拒绝，请先定位再执行；"
+                                + "域名规则不受影响";
+                    Object po = in.get("plugin");
+                    String pCls = "", pMethod = "", pSig = "";
+                    if (po instanceof java.util.Map) {
+                        @SuppressWarnings("unchecked")
+                        java.util.Map<String, Object> pm =
+                                (java.util.Map<String, Object>) po;
+                        pCls = CaptureBlock.trim(CaptureBlock.str(pm.get("cls")));
+                        pMethod = CaptureBlock.trim(
+                                CaptureBlock.str(pm.get("method")));
+                        pSig = CaptureBlock.trim(
+                                CaptureBlock.str(pm.get("signature")));
+                    }
+                    String selCls = CaptureBlock.trim(
+                            CaptureBlock.str(in.get("selectedCls")));
+                    String selMethod = CaptureBlock.trim(
+                            CaptureBlock.str(in.get("selectedMethod")));
+                    if (!selCls.isEmpty()) { pCls = selCls; pMethod = selMethod; }
+                    evidence = captureFindEvidence(pCls, pMethod, pSig);
+                    if (evidence == null)
+                        return "ERROR: 插件类方法不在服务端定位证据里"
+                                + "（服务端复核）：" + pCls + "->" + pMethod
+                                + "，已拒绝写入任意插件";
+                    boolean userSelected = !selCls.isEmpty()
+                            || captureLastLocate.distinctMethods <= 1;
+                    CaptureBlock.PluginGate gate = CaptureBlock.pluginGate(
+                            evidence, captureLastLocate.distinctMethods,
+                            CaptureBlock.bool(in.get("confirmed")),
+                            userSelected);
+                    if (!gate.allowed)
+                        return "ERROR: " + gate.warning + "，未执行插件方案";
+                    // 插件字段服务端重生成，前端 id/name/returnSpec 不采信
+                    plugin = CaptureBlock.pluginPlan(host, pkg, evidence);
+                    if (plugin == null || plugin.target.isEmpty())
+                        return "ERROR: 插件方案生成失败（target 为空），未执行";
+                }
+                records = captureLoadRecords();
+                String recordId = CaptureBlock.str(in.get("recordId"));
+                for (CaptureBlock.Record r : records)
+                    if (!recordId.isEmpty() && recordId.equals(r.id)) rec = r;
+                if (rec == null) {
+                    rec = new CaptureBlock.Record();
+                    rec.id = "cap" + System.currentTimeMillis();
+                    rec.createdAt = new java.text.SimpleDateFormat(
+                            "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                            .format(new java.util.Date());
+                    isNew = true;
+                } else if (!host.equals(rec.host)) {
+                    return "ERROR: 记录 " + rec.id + " 域名是 " + rec.host
+                            + "，与本次 " + host + " 不一致（服务端复核），"
+                            + "未执行";
+                }
+                // 换 plan 清旧产物（同 plan 重执行覆盖同产物不先清）
+                String cleanNote = "";
+                if (!isNew && !plan.equals(rec.plan)
+                        && !"revoked".equals(rec.status)) {
+                    cleanNote = captureCleanArtifacts(rec, plan);
+                    cleanedOld = true;
+                }
+                if ("revoked".equals(rec.status)) {
+                    rec.ruleFile = ""; rec.pluginId = "";
+                }
+                // 记录字段取服务端会话，不信前端自报
+                String cat = "";
+                boolean sensitive = false;
+                int shadowHits = 0;
+                if (captureLastImport != null) {
+                    sensitive = captureLastImport.sensitive;
+                    for (CaptureBlock.Candidate c
+                            : captureLastImport.candidates)
+                        if (c.host.equals(host)) cat = c.categoryLabel;
+                    Object sh = CaptureBlock.shadowCount(
+                            captureLastImport.entries, host)
+                            .get("shadowHits");
+                    if (sh instanceof Number)
+                        shadowHits = ((Number) sh).intValue();
+                }
+                String confidence = "未定位（域名规则/影子）";
+                String location = "域名规则/未落方法";
+                if (captureLastLocate != null
+                        && host.equals(captureLastLocate.host)) {
+                    confidence = captureLastLocate.confidenceLabel + "（"
+                            + captureLastLocate.confidence + "）";
+                    if (evidence != null)
+                        location = evidence.cls + "->" + evidence.method
+                                + evidence.signature;
+                    else if (captureLastLocate.best != null)
+                        location = captureLastLocate.best.cls + "->"
+                                + captureLastLocate.best.method
+                                + captureLastLocate.best.signature;
+                }
+                rec.targetPackage = pkg;
+                rec.targetVersion = ver;
+                rec.host = host;
+                rec.category = cat;
+                rec.confidence = confidence;
+                rec.location = location;
+                rec.shadowHits = shadowHits;
+                rec.sensitive = sensitive;
+                rec.mode = CaptureBlock.modeForBuild(personalBuild());
+                String resultNote;
+                if ("shadow".equals(plan)) {
+                    rec.plan = "shadow";
+                    rec.status = "shadow";
+                    resultNote = cleanNote + "影子验证已记录：将拦 " + host
+                            + "（服务端导入回放命中 " + rec.shadowHits
+                            + " 次），不真拦、非真机实时";
+                } else if ("domain".equals(plan)) {
+                    String ruleText = CaptureBlock.domainRuleText(host, pkg,
+                            ver, cat);
+                    File rulesDir = new File(captureDir(), "rules");
+                    if (!rulesDir.isDirectory()) rulesDir.mkdirs();
+                    File ruleFile = new File(rulesDir, rec.id + ".txt");
+                    writeBytesAtomic(ruleFile, ruleText.getBytes("UTF-8"));
+                    String back = captureReadText(ruleFile);
+                    if (!ruleText.equals(back))
+                        throw new Exception("域名规则写后回读不一致，"
+                                + "未宣称成功");
+                    rec.plan = "domain";
+                    rec.status = "written";
+                    rec.ruleFile = ruleFile.getAbsolutePath();
+                    resultNote = cleanNote + "域名规则已由服务端按 host 生成"
+                            + "并回读确认：" + rec.ruleFile
+                            + "。注意：须导入广告拦截助手（DNS/SNI）后才真拦，"
+                            + "工坊内写文件本身不拦截";
+                } else {
+                    String cur = lsposedPluginList();
+                    if (cur == null || cur.startsWith("ERROR"))
+                        throw new Exception("读现有插件配置失败，未写入："
+                                + cur);
+                    java.util.List<PluginConfig.Plugin> list =
+                            PluginConfig.parse(cur);
+                    for (int i = list.size() - 1; i >= 0; i--)
+                        if (plugin.id.equals(list.get(i).id)) list.remove(i);
+                    list.add(plugin);
+                    String save = lsposedPluginSave(
+                            PluginConfig.serialize(list));
+                    if (save == null || save.startsWith("ERROR"))
+                        throw new Exception("插件配置写入失败，未宣称成功："
+                                + save);
+                    boolean found = false;
+                    for (PluginConfig.Plugin q : PluginConfig.parse(
+                            lsposedPluginList()))
+                        if (plugin.id.equals(q.id) && !q.enabled) found = true;
+                    if (!found)
+                        throw new Exception("插件写后回读未确认（id="
+                                + plugin.id + " 未以禁用状态出现），"
+                                + "未宣称成功：" + save);
+                    rec.plan = "plugin";
+                    rec.status = "written";
+                    rec.pluginId = plugin.id;
+                    rec.location = plugin.cls + "->" + plugin.method
+                            + plugin.signature;
+                    resultNote = cleanNote + "插件已写入并回读确认（默认禁用 id="
+                            + plugin.id + "，服务端按定位证据生成）："
+                            + "到插件中心手动打开开关、重启目标后生效。"
+                            + "保存结果：" + save;
+                }
+                if (isNew) records.add(rec);
+                captureSaveRecords(records);
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("ok", true);
+                out.put("note", resultNote);
+                out.put("record", CaptureBlock.recordToMap(rec));
+                return CaptureBlock.Json.write(out);
+            } catch (Throwable e) {
+                // 已清旧产物又执行失败：把记录落成影子态与实况对齐再报错
+                if (cleanedOld && records != null && rec != null) {
+                    try {
+                        rec.plan = "shadow"; rec.status = "shadow";
+                        captureSaveRecords(records);
+                    } catch (Throwable ignored) {}
+                    return "ERROR: 抓包屏蔽执行失败（旧产物已清理、记录已"
+                            + "改影子态）: " + e.getMessage();
+                }
+                return "ERROR: 抓包屏蔽执行失败: "
+                        + e.getClass().getSimpleName() + ": " + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String captureRecords() {
+            try {
+                java.util.List<Object> arr = new ArrayList<Object>();
+                for (CaptureBlock.Record r : captureLoadRecords()) {
+                    java.util.Map<String, Object> m =
+                            CaptureBlock.recordToMap(r);
+                    String installed =
+                            captureInstalledVersion(r.targetPackage);
+                    m.put("installedVersion", installed);
+                    m.put("staleNote", CaptureBlock.staleNote(r, installed));
+                    arr.add(m);
+                }
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("records", arr);
+                String imp = captureReadText(
+                        new File(captureDir(), "import.json"));
+                Object lastImport = null;
+                if (imp != null) {
+                    try { lastImport = CaptureBlock.Json.parse(imp); }
+                    catch (RuntimeException e) {
+                        out.put("lastImportError", "导入摘要损坏："
+                                + e.getMessage());
+                    }
+                }
+                out.put("lastImport", lastImport);
+                CaptureBlock.CaptureFileRef curRef = null;
+                try { curRef = captureLoadCurrentRef(); }
+                catch (RuntimeException e) {
+                    out.put("currentFileError", "当前抓包文件指针损坏："
+                            + e.getMessage());
+                }
+                out.put("currentFile", curRef == null ? null
+                        : CaptureBlock.fileRefToMap(curRef));
+                return CaptureBlock.Json.write(out);
+            } catch (Throwable e) {
+                return "ERROR: 读屏蔽记录失败: " + e.getMessage();
+            }
+        }
+
+        /** 一键撤销：按实际产物逐项清（P1-4），无产物标识不假撤销。 */
+        @JavascriptInterface
+        public String captureRevoke(String recordId) {
+            try {
+                java.util.List<CaptureBlock.Record> records =
+                        captureLoadRecords();
+                CaptureBlock.Record rec = null;
+                for (CaptureBlock.Record r : records)
+                    if (r.id.equals(recordId)) rec = r;
+                if (rec == null) return "ERROR: 找不到屏蔽记录 " + recordId;
+                if ("revoked".equals(rec.status))
+                    return "OK 该记录已撤销，无需重复";
+                String block = CaptureBlock.revokeBlockReason(rec);
+                if (!block.isEmpty()) return "ERROR: " + block;
+                String note = captureCleanArtifacts(rec, "");
+                if (note.isEmpty())
+                    note = "影子记录已撤销（本就未真拦）；";
+                rec.status = "revoked";
+                captureSaveRecords(records);
+                return "OK 已撤销 " + rec.host + "：" + note
+                        + "若域名已导入广告拦截助手，还须在助手里删除该域名"
+                        + "才完全恢复；插件删除重启目标后恢复";
+            } catch (Throwable e) {
+                return "ERROR: 撤销失败: " + e.getMessage();
+            }
+        }
+
+        /** 一键清空导入摘要、当前指针与 captures/ 抓包文件（屏蔽记录保留）。 */
+        @JavascriptInterface
+        public String captureClearImport() {
+            try {
+                int deleted = 0;
+                java.util.List<String> failed =
+                        new ArrayList<String>();
+                File[] files = capturesDir().listFiles();
+                if (files != null) for (File f : files) {
+                    if (f.isFile() && f.getName().endsWith(".json")) {
+                        if (f.delete()) deleted++;
+                        else failed.add(f.getName());
+                    }
+                }
+                for (String name : new String[]{"import.json",
+                        "current.json", "bundles.json"}) {
+                    File f = new File(captureDir(), name);
+                    if (f.isFile() && !f.delete()) failed.add(name);
+                }
+                File[] bundleFiles = new File(captureDir(), "bundles")
+                        .listFiles();
+                if (bundleFiles != null) for (File f : bundleFiles) {
+                    if (f.isFile() && f.getName().endsWith(".zip")) {
+                        if (f.delete()) deleted++;
+                        else failed.add("bundles/" + f.getName());
+                    }
+                }
+                captureLastImport = null;
+                captureLastLocate = null;
+                captureClearPending();
+                if (!failed.isEmpty())
+                    return "ERROR: 清空未完全成功，已删抓包文件 " + deleted
+                            + " 个，删除失败: " + failed
+                            + "（屏蔽记录保留）";
+                return "OK 导入摘要、抓包文件与本地资料包已清空（删文件 "
+                        + deleted + " 个，屏蔽记录保留）";
+            } catch (Throwable e) {
+                return "ERROR: 清空失败: " + e.getMessage();
+            }
+        }
+
+        // ---- 从服务器拉取抓包（v5.3.2 令牌可选，中转站通道）----
+        // 地址/令牌用户在抓包页填，存本地 SharedPreferences（MODE_PRIVATE），
+        // 令牌绝不硬编码进源码/APK、不回传给 JS 明文（只报是否已保存）。
+        // 拉取在 callAsync 线程池跑，不阻塞 UI；失败分口径明示不假报。
+        private android.content.SharedPreferences captureServerPrefs() {
+            return getSharedPreferences("capture_server", MODE_PRIVATE);
+        }
+
+        @JavascriptInterface
+        public String captureServerGet() {
+            try {
+                android.content.SharedPreferences sp = captureServerPrefs();
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("baseUrl", sp.getString("base_url",
+                        CaptureBlock.DEFAULT_SERVER_BASE)); // 默认空，未设置
+                out.put("hasToken",
+                        !sp.getString("token", "").trim().isEmpty());
+                out.put("defaultBaseUrl", CaptureBlock.DEFAULT_SERVER_BASE);
+                return CaptureBlock.Json.write(out);
+            } catch (Throwable e) {
+                return "ERROR: 读服务器设置失败: " + e.getMessage();
+            }
+        }
+
+        /** token 留空=保留已存令牌；clearToken=true 清除令牌。 */
+        @JavascriptInterface
+        public String captureServerSave(String baseUrl, String token,
+                boolean clearToken) {
+            try {
+                String base = CaptureBlock.normalizeServerBase(baseUrl);
+                android.content.SharedPreferences sp = captureServerPrefs();
+                android.content.SharedPreferences.Editor ed = sp.edit();
+                ed.putString("base_url", base);
+                if (clearToken) ed.remove("token");
+                else if (token != null && !token.trim().isEmpty())
+                    ed.putString("token", token.trim());
+                if (!ed.commit())
+                    return "ERROR: 服务器设置保存失败（本地存储写入未确认）";
+                // 回读确认，不假报已保存
+                String backBase = sp.getString("base_url", "");
+                boolean hasToken =
+                        !sp.getString("token", "").trim().isEmpty();
+                if (!base.equals(backBase))
+                    return "ERROR: 服务器设置回读不一致，未确认保存";
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("baseUrl", backBase);
+                out.put("hasToken", hasToken);
+                out.put("note", "已保存到本机（地址 "
+                        + (backBase.isEmpty() ? "未设置（拉取前必填）"
+                                : backBase)
+                        + "，令牌"
+                        + (hasToken ? "已保存（拉取带 X-Capture-Token）"
+                                : "未设置（可选，空令牌直接拉取）")
+                        + "）");
+                return CaptureBlock.Json.write(out);
+            } catch (IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage();
+            } catch (Throwable e) {
+                return "ERROR: 保存服务器设置失败: " + e.getMessage();
+            }
+        }
+
+        private class HubHttpResult {
+            int status = 0;
+            byte[] body = new byte[0];
+        }
+
+        /**
+         * GET 限量读：超限抛错拒绝（不截断冒充完整）。
+         * P0：令牌只走 X-Capture-Token header（列表/下载都带），
+         * 不进 URL、不写日志；url 本身不含令牌。
+         */
+        private HubHttpResult hubGet(String url, int maxBytes,
+                String token) throws Exception {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setRequestMethod("GET");
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(60000);
+                c.setRequestProperty("Accept", "application/json");
+                for (java.util.Map.Entry<String, String> h
+                        : CaptureBlock.captureTokenHeaders(token)
+                                .entrySet())
+                    c.setRequestProperty(h.getKey(), h.getValue());
+                HubHttpResult r = new HubHttpResult();
+                r.status = c.getResponseCode();
+                InputStream in = r.status >= 200 && r.status < 300
+                        ? c.getInputStream() : c.getErrorStream();
+                if (in != null) {
+                    java.io.ByteArrayOutputStream bos =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (bos.size() + n > maxBytes)
+                            throw new java.io.IOException("响应过大（>"
+                                    + (maxBytes / 1024 / 1024)
+                                    + "MB），已中止不截断");
+                        bos.write(buf, 0, n);
+                    }
+                    in.close();
+                    r.body = bos.toByteArray();
+                }
+                return r;
+            } finally { if (c != null) c.disconnect(); }
+        }
+
+        // 待确认拉取（预览阶段暂存，会话内内存，不落盘；确认/取消即清）
+        private String capturePendingText = null;
+        private CaptureBlock.HubItem capturePendingItem = null;
+        private CaptureBlock.PullPreview capturePendingPreview = null;
+        private boolean capturePendingById = false;
+        private String capturePendingVer = "";
+
+        private void captureClearPending() {
+            capturePendingText = null;
+            capturePendingItem = null;
+            capturePendingPreview = null;
+            capturePendingById = false;
+            capturePendingVer = "";
+        }
+
+        /**
+         * 从服务器拉取抓包——第一阶段只预览，不导入（P0）。
+         * itemId 空=按标记过滤取最新；非空=按 ID 兜底。列表/下载
+         * 都带 X-Capture-Token header，URL 不含令牌。下载校验
+         * sha256 后构建预览摘要（ID/作者/schema 包名/条数/大小/
+         * 时间+警告）暂存待确认，用户在页面确认后走
+         * capturePullConfirm(true) 才导入分析，取消不导入。
+         * note 包名与 schema 不一致直接拒绝（不进待确认）。
+         */
+        @JavascriptInterface
+        public String capturePull(String itemId, String mode, String pkg,
+                String ver) {
+            try {
+                captureClearPending();
+                android.content.SharedPreferences sp = captureServerPrefs();
+                String base = CaptureBlock.normalizeServerBase(
+                        sp.getString("base_url",
+                                CaptureBlock.DEFAULT_SERVER_BASE));
+                if (base.isEmpty())
+                    return "ERROR: 还没设置服务器地址（无默认地址）："
+                            + "在抓包页填服务器地址并保存后再拉取，未导入";
+                // v5.3.2 令牌可选：空令牌不拒绝直接拉取；填了才带
+                // X-Capture-Token header，401/403 由 hubHttpError 明示
+                String token = sp.getString("token", "").trim();
+                // ① 列条目（填了令牌带 header，没填不带）
+                HubHttpResult listRes;
+                try {
+                    listRes = hubGet(CaptureBlock.hubItemsUrl(base),
+                            CaptureBlock.MAX_ITEMS_BYTES, token);
+                } catch (java.io.IOException e) {
+                    return "ERROR: 连不上服务器列条目（" + base + "）："
+                            + e.getMessage() + "，检查网络与服务器地址，未导入";
+                }
+                if (listRes.status < 200 || listRes.status >= 300)
+                    return CaptureBlock.hubHttpError("列条目",
+                            listRes.status, "");
+                java.util.List<CaptureBlock.HubItem> items;
+                try {
+                    items = CaptureBlock.parseHubItems(
+                            new String(listRes.body, "UTF-8"));
+                } catch (IllegalArgumentException e) {
+                    return "ERROR: " + e.getMessage() + "，未导入";
+                }
+                // ② 选条目：最新标记抓包 / 指定 ID
+                boolean byId = itemId != null && !itemId.trim().isEmpty();
+                CaptureBlock.HubItem it = byId
+                        ? CaptureBlock.findHubItemById(items, itemId)
+                        : CaptureBlock.pickLatestCapture(items);
+                if (it == null)
+                    return byId
+                            ? CaptureBlock.hubNoSuchIdError(itemId,
+                                    items.size())
+                            : CaptureBlock.hubNoCaptureError(items.size());
+                // ③ 下载（令牌走 header，URL 只带 ID）
+                HubHttpResult dl;
+                try {
+                    dl = hubGet(CaptureBlock.hubDownloadUrl(base, it.id),
+                            CaptureBlock.MAX_DOWNLOAD_BYTES, token);
+                } catch (java.io.IOException e) {
+                    return "ERROR: 下载抓包条目 " + it.id + " 失败（网络）："
+                            + e.getMessage() + "，未导入";
+                }
+                if (dl.status < 200 || dl.status >= 300)
+                    return CaptureBlock.hubHttpError("下载条目 " + it.id,
+                            dl.status, it.id);
+                // ④ 校验大小+sha256 与条目一致，不一致拒绝
+                String bad = CaptureBlock.verifyHubDownload(it, dl.body);
+                if (bad != null) return "ERROR: " + bad;
+                String text;
+                try {
+                    text = java.nio.charset.Charset.forName("UTF-8")
+                            .newDecoder()
+                            .onMalformedInput(
+                                java.nio.charset.CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(
+                                java.nio.charset.CodingErrorAction.REPORT)
+                            .decode(java.nio.ByteBuffer.wrap(dl.body))
+                            .toString();
+                } catch (Exception e) {
+                    return "ERROR: 条目 " + it.id
+                            + " 内容不是合法 UTF-8 文本，已拒绝导入";
+                }
+                // ⑤ 预览+身份校验（作者认条目、包名认 schema，
+                // note 不覆盖；不一致拒绝/警告），不导入
+                CaptureBlock.PullPreview pv;
+                try {
+                    pv = CaptureBlock.buildPullPreview(it, text, pkg, byId);
+                } catch (IllegalArgumentException e) {
+                    return "ERROR: 已拉取条目 " + it.id
+                            + "（sha256 已校验一致）但预览失败："
+                            + e.getMessage() + "，未导入";
+                }
+                if (!pv.rejectReason.isEmpty())
+                    return "ERROR: " + pv.rejectReason + "（条目 "
+                            + it.id + "，作者 " + pv.author + "）";
+                capturePendingText = text;
+                capturePendingItem = it;
+                capturePendingPreview = pv;
+                capturePendingById = byId;
+                capturePendingVer = ver == null ? "" : ver;
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("preview", CaptureBlock.pullPreviewToMap(pv));
+                out.put("needsConfirm", true);
+                return CaptureBlock.Json.write(out);
+            } catch (IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage() + "，未导入";
+            } catch (Throwable e) {
+                return "ERROR: 服务器拉取失败: "
+                        + e.getClass().getSimpleName() + ": "
+                        + e.getMessage() + "，未导入";
+            }
+        }
+
+        /**
+         * 拉取第二阶段：confirm=true 才把预览暂存的抓包走现有
+         * captureImport 进分析（包名以 schema 为准：schema 有包名
+         * 时不传页面覆盖值；schema 无包名才用预览时页面填写）；
+         * confirm=false 取消并清暂存，不导入。无待确认返回 ERROR。
+         */
+        @JavascriptInterface
+        public String capturePullConfirm(boolean confirm) {
+            try {
+                if (capturePendingText == null
+                        || capturePendingItem == null
+                        || capturePendingPreview == null)
+                    return "ERROR: 没有待确认的拉取预览（先拉取看摘要"
+                            + "再确认），未导入";
+                CaptureBlock.HubItem it = capturePendingItem;
+                CaptureBlock.PullPreview pv = capturePendingPreview;
+                String text = capturePendingText;
+                boolean byId = capturePendingById;
+                String ver = capturePendingVer;
+                captureClearPending();
+                if (!confirm)
+                    return "{\"cancelled\":true,\"itemId\":\""
+                            + it.id + "\"}";
+                String effPkg = pv.schemaPackage.isEmpty()
+                        ? pv.effectivePackage : "";
+                String imported = captureImportInternal(text, effPkg, ver,
+                        "服务器条目 " + it.id + " 作者 "
+                                + (pv.author.isEmpty() ? "(空)" : pv.author));
+                if (imported == null || imported.startsWith("ERROR"))
+                    return "ERROR: 已确认条目 " + it.id + "（" + it.name
+                            + "，sha256 已校验一致）但导入失败："
+                            + (imported == null ? "无返回"
+                                    : imported.substring(
+                                            Math.min(7, imported.length())));
+                return CaptureBlock.wrapPullResult(imported, it, byId);
+            } catch (Throwable e) {
+                captureClearPending();
+                return "ERROR: 拉取确认导入失败: "
+                        + e.getClass().getSimpleName() + ": "
+                        + e.getMessage() + "，未导入";
+            }
+        }
+
+
+        // ---- 资料包临时下载分析（v5.3.3，设计 b43245efc7d3 MVP）----
+        // 本地优先：v5.3.2 本地文件工具是默认路径，本卡是可选增强，
+        // 不替代本地分析。打包白名单 manifest+task+capture+摘要
+        // (+notes)，上传现有 hub，回下载核大小+sha256 一致才生成
+        // 链接+固定提示词；不一致重传一次，仍失败明示降级本地、
+        // 不发坏链接。过期 24 小时：本地注册表记 ID+过期，下次打开
+        // 抓包页标记过期提示手动删（hub 无删除接口不假报已删）。
+        // 口径绑构建变体（个人完整/公开脱敏）；地址/令牌只存本地
+        // 设置默认空，令牌可选走 X-Capture-Token header 不进链接。
+        private File bundlesDir() {
+            File d = new File(captureDir(), "bundles");
+            if (!d.isDirectory()) d.mkdirs();
+            return d;
+        }
+        private java.util.List<BundleBlock.BundleRecord>
+                bundleLoadRecords() throws Exception {
+            File f = new File(captureDir(), "bundles.json");
+            String t = captureReadText(f);
+            try { return BundleBlock.recordsFromJson(t); }
+            catch (IllegalArgumentException e) {
+                String backupNote = "";
+                try {
+                    File bak = new File(captureDir(),
+                            "bundles.json.corrupt-"
+                            + System.currentTimeMillis());
+                    writeBytesAtomic(bak, (t == null ? "" : t)
+                            .getBytes("UTF-8"));
+                    backupNote = "；原文件已备份到 "
+                            + bak.getAbsolutePath();
+                } catch (Exception be) {
+                    backupNote = "；备份失败：" + be.getMessage()
+                            + "（原文件未动）";
+                }
+                throw new Exception(e.getMessage() + backupNote
+                        + "。本次操作未执行、未覆盖注册表");
+            }
+        }
+        private void bundleSaveRecords(
+                java.util.List<BundleBlock.BundleRecord> records)
+                throws Exception {
+            writeBytesAtomic(new File(captureDir(), "bundles.json"),
+                    BundleBlock.recordsToJson(records)
+                            .getBytes("UTF-8"));
+            String back = captureReadText(
+                    new File(captureDir(), "bundles.json"));
+            if (back == null || BundleBlock.recordsFromJson(back).size()
+                    != records.size())
+                throw new Exception("资料包注册表落盘回读校验失败");
+        }
+
+        /** POST 原始文件体（上传资料包）：令牌可选走 header 不进 URL。 */
+        private HubHttpResult hubPostBytes(String url, byte[] body,
+                String token) throws Exception {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setRequestMethod("POST");
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(120000);
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/zip");
+                c.setRequestProperty("Accept", "application/json");
+                for (java.util.Map.Entry<String, String> h
+                        : CaptureBlock.captureTokenHeaders(token)
+                                .entrySet())
+                    c.setRequestProperty(h.getKey(), h.getValue());
+                java.io.OutputStream os = c.getOutputStream();
+                os.write(body);
+                os.flush();
+                os.close();
+                HubHttpResult r = new HubHttpResult();
+                r.status = c.getResponseCode();
+                InputStream in = r.status >= 200 && r.status < 300
+                        ? c.getInputStream() : c.getErrorStream();
+                if (in != null) {
+                    java.io.ByteArrayOutputStream bos =
+                            new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (bos.size() + n
+                                > CaptureBlock.MAX_ITEMS_BYTES)
+                            throw new java.io.IOException(
+                                    "上传响应过大，已中止");
+                        bos.write(buf, 0, n);
+                    }
+                    in.close();
+                    r.body = bos.toByteArray();
+                }
+                return r;
+            } finally { if (c != null) c.disconnect(); }
+        }
+
+        @JavascriptInterface
+        public String captureBundleTemplateGet() {
+            try {
+                String t = captureServerPrefs().getString(
+                        "bundle_prompt_template", "");
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("template", t.trim().isEmpty()
+                        ? BundleBlock.DEFAULT_PROMPT_TEMPLATE : t);
+                out.put("isDefault", t.trim().isEmpty());
+                out.put("defaultTemplate",
+                        BundleBlock.DEFAULT_PROMPT_TEMPLATE);
+                return CaptureBlock.Json.write(out);
+            } catch (Throwable e) {
+                return "ERROR: 读提示词模板失败: " + e.getMessage();
+            }
+        }
+
+        /** reset=true 恢复默认；保存时校验占位，改坏拒绝不落盘。 */
+        @JavascriptInterface
+        public String captureBundleTemplateSave(String template,
+                boolean reset) {
+            try {
+                android.content.SharedPreferences sp =
+                        captureServerPrefs();
+                android.content.SharedPreferences.Editor ed = sp.edit();
+                if (reset) ed.remove("bundle_prompt_template");
+                else {
+                    BundleBlock.validatePromptTemplate(template);
+                    ed.putString("bundle_prompt_template", template);
+                }
+                if (!ed.commit())
+                    return "ERROR: 提示词模板保存失败（本地存储写入未确认）";
+                return captureBundleTemplateGet();
+            } catch (IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage();
+            } catch (Throwable e) {
+                return "ERROR: 保存提示词模板失败: " + e.getMessage();
+            }
+        }
+
+        /**
+         * 生成资料包并上传：当前抓包文件（sha 回核）→ 白名单打包
+         * → 本地 bundles/ 落盘 → 上传 hub → 回下载核大小+sha256
+         * → 一致才登记注册表并生成链接+提示词。不一致重传一次；
+         * 仍失败 ERROR 明示降级本地文件工具分析，不生成链接。
+         */
+        @JavascriptInterface
+        public String captureBundleCreate(String taskType,
+                String taskText, String notes) {
+            String localPath = "";
+            String successItemId = "";
+            java.util.List<String> badItemIds =
+                    new java.util.ArrayList<String>();
+            try {
+                CaptureBlock.CaptureFileRef ref =
+                        captureLoadCurrentRef();
+                if (ref == null)
+                    return "ERROR: 还没有当前抓包文件，先导入抓包"
+                            + "（本地优先），再生成资料包";
+                if (!ref.name.matches(
+                        "capture-[A-Za-z0-9_.-]+\\.json")
+                        || ref.name.contains(".."))
+                    return "ERROR: 当前抓包文件指针不合法（" + ref.name
+                            + "），请重新导入，未打包";
+                File file = new File(capturesDir(), ref.name);
+                if (!file.isFile())
+                    return "ERROR: 当前抓包文件丢失: " + ref.relPath
+                            + "，请重新导入，未打包";
+                byte[] capBytes = java.nio.file.Files.readAllBytes(
+                        file.toPath());
+                if (!ref.sha256.isEmpty() && !ref.sha256
+                        .equalsIgnoreCase(CaptureBlock
+                                .sha256HexBytes(capBytes)))
+                    return "ERROR: 当前抓包文件 sha256 与导入记录不一致"
+                            + "（文件被改动或损坏），请重新导入，未打包";
+                String capText = new String(capBytes, "UTF-8");
+                CaptureBlock.ImportResult r =
+                        CaptureBlock.importCaptureForQuery(capText,
+                                personalBuild(), ref.targetPackage, "");
+                android.content.SharedPreferences sp0 =
+                        captureServerPrefs();
+                String base0 = CaptureBlock.normalizeServerBase(
+                        sp0.getString("base_url",
+                                CaptureBlock.DEFAULT_SERVER_BASE));
+                java.util.List<String> privateHosts =
+                        new java.util.ArrayList<String>();
+                try {
+                    String h = new java.net.URI(base0).getHost();
+                    if (h != null && !h.isEmpty()) privateHosts.add(h);
+                } catch (Exception ignore) {}
+                BundleBlock.BundleResult b = BundleBlock.buildBundle(
+                        r, ref, capText, taskType, taskText, notes,
+                        personalBuild(), System.currentTimeMillis(),
+                        privateHosts);
+                // 本地先落盘回核：上传失败也能降级本地分析/手动传
+                File local = new File(bundlesDir(), b.fileName);
+                writeBytesAtomic(local, b.zipBytes);
+                byte[] back = java.nio.file.Files.readAllBytes(
+                        local.toPath());
+                if (!b.sha256.equals(
+                        CaptureBlock.sha256HexBytes(back)))
+                    return "ERROR: 资料包本地落盘回读 sha256 不一致，"
+                            + "未上传";
+                localPath = local.getAbsolutePath();
+                android.content.SharedPreferences sp =
+                        captureServerPrefs();
+                String base = CaptureBlock.normalizeServerBase(
+                        sp.getString("base_url",
+                                CaptureBlock.DEFAULT_SERVER_BASE));
+                if (base.isEmpty())
+                    return "ERROR: 还没设置服务器地址（无默认地址）："
+                            + "资料包已本地打包到 " + localPath
+                            + "（sha256 " + b.sha256.substring(0, 16)
+                            + "…），在抓包页填服务器地址保存后重试上传；"
+                            + "本地分析可用 capture_stats/search/get，"
+                            + "不受影响";
+                String token = sp.getString("token", "").trim();
+                String template = sp.getString(
+                        "bundle_prompt_template", "");
+                String lastFail = "";
+                for (int attempt = 1; attempt <= 2; attempt++) {
+                    HubHttpResult up;
+                    try {
+                        up = hubPostBytes(BundleBlock.hubUploadUrl(
+                                base, b.hubName, b.title,
+                                BundleBlock.BUNDLE_AUTHOR, "", b.note),
+                                b.zipBytes, token);
+                    } catch (java.io.IOException e) {
+                        lastFail = "上传网络失败：" + e.getMessage();
+                        continue;
+                    }
+                    if (up.status < 200 || up.status >= 300) {
+                        lastFail = CaptureBlock.hubHttpError(
+                                "上传资料包", up.status, "");
+                        if (up.status == 401 || up.status == 403)
+                            break; // 令牌问题重传无意义
+                        continue;
+                    }
+                    CaptureBlock.HubItem it;
+                    try {
+                        it = BundleBlock.parseUploadResponse(
+                                new String(up.body, "UTF-8"));
+                    } catch (IllegalArgumentException e) {
+                        lastFail = e.getMessage();
+                        continue;
+                    }
+                    if ((it.size > 0 && it.size != b.zipBytes.length)
+                            || (!it.sha256.isEmpty()
+                                && !it.sha256.equals(b.sha256))) {
+                        badItemIds.add(it.id);
+                        lastFail = "上传响应大小/sha256 与本地包不一致"
+                                + "（条目 " + it.id + "，可能截断）";
+                        continue;
+                    }
+                    // 回下载核：一致才生成链接（设计 §4）
+                    HubHttpResult dl;
+                    try {
+                        dl = hubGet(CaptureBlock.hubDownloadUrl(
+                                base, it.id),
+                                BundleBlock.MAX_BUNDLE_BYTES
+                                        + 1024 * 1024, token);
+                    } catch (java.io.IOException e) {
+                        badItemIds.add(it.id);
+                        lastFail = "回下载校验网络失败（条目 " + it.id
+                                + "）：" + e.getMessage();
+                        continue;
+                    }
+                    if (dl.status < 200 || dl.status >= 300) {
+                        badItemIds.add(it.id);
+                        lastFail = CaptureBlock.hubHttpError(
+                                "回下载校验条目 " + it.id,
+                                dl.status, it.id);
+                        continue;
+                    }
+                    CaptureBlock.HubItem expect =
+                            new CaptureBlock.HubItem();
+                    expect.id = it.id;
+                    expect.size = b.zipBytes.length;
+                    expect.sha256 = b.sha256;
+                    String bad = CaptureBlock.verifyHubDownload(
+                            expect, dl.body);
+                    if (bad != null) {
+                        badItemIds.add(it.id);
+                        lastFail = "回下载校验不一致：" + bad;
+                        continue;
+                    }
+                    try {
+                        BundleBlock.verifyBundle(dl.body, b.sha256);
+                    } catch (Exception e) {
+                        badItemIds.add(it.id);
+                        lastFail = "回下载验包失败：" + e.getMessage();
+                        continue;
+                    }
+                    // 成功：登记注册表（24h 过期）后才生成链接
+                    successItemId = it.id;
+                    BundleBlock.BundleRecord rec =
+                            new BundleBlock.BundleRecord();
+                    rec.itemId = it.id;
+                    rec.url = CaptureBlock.hubDownloadUrl(base, it.id);
+                    rec.hubName = b.hubName;
+                    rec.title = b.title;
+                    rec.taskType = b.taskType;
+                    rec.targetPackage = b.targetPackage;
+                    rec.mode = b.mode;
+                    rec.sha256 = b.sha256;
+                    rec.size = b.zipBytes.length;
+                    rec.createdAtMillis = b.createdAtMillis;
+                    rec.expiresAtMillis = b.expiresAtMillis;
+                    rec.status = "active";
+                    java.util.List<BundleBlock.BundleRecord> records =
+                            bundleLoadRecords();
+                    records.add(rec);
+                    bundleSaveRecords(records);
+                    String url = CaptureBlock.hubDownloadUrl(
+                            base, it.id);
+                    String prompt = BundleBlock.renderPrompt(
+                            template, url, b.sha256, b.taskType,
+                            b.targetPackage);
+                    String conversation =
+                            BundleBlock.buildConversationText(
+                                    prompt, b.summaryMd);
+                    java.util.Map<String, Object> out =
+                            new java.util.LinkedHashMap<String, Object>();
+                    out.put("itemId", it.id);
+                    out.put("downloadUrl", url);
+                    out.put("sha256", b.sha256);
+                    out.put("size", b.zipBytes.length);
+                    out.put("fileName", b.fileName);
+                    out.put("hubName", b.hubName);
+                    out.put("localPath", localPath);
+                    out.put("mode", b.mode);
+                    out.put("taskType", b.taskType);
+                    out.put("targetPackage", b.targetPackage);
+                    out.put("createdAt", b.createdAt);
+                    out.put("expiresAt", b.expiresAt);
+                    out.put("attempts", attempt);
+                    out.put("prompt", prompt);
+                    out.put("conversationText", conversation);
+                    out.put("conversationChars", conversation.length());
+                    out.put("summaryMd", b.summaryMd);
+                    out.put("warnings", b.warnings);
+                    out.put("note", "上传后已回下载核大小+sha256 一致"
+                            + "才生成链接；链接 24 小时过期（"
+                            + b.expiresAt + "），到期工坊标记提示手动删"
+                            + "（hub 无删除接口不自动删）；链接只发本次"
+                            + " Agent 对话，不进公开渠道");
+                    return CaptureBlock.Json.write(out);
+                }
+                return "ERROR: 资料包上传/回核失败（已重传一次）："
+                        + lastFail + "。未生成链接（不发坏链接）；"
+                        + "降级：本地资料包在 " + localPath
+                        + "，或用本地文件工具 capture_stats/search/get"
+                        + " 分析"
+                        + (badItemIds.isEmpty() ? ""
+                            : "；服务器上可能留有坏条目 " + badItemIds
+                                + "，请手动删除");
+            } catch (IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage()
+                        + (localPath.isEmpty() ? ""
+                            : "（本地包 " + localPath + "）")
+                        + (successItemId.isEmpty() ? ""
+                            : "（已上传条目 " + successItemId
+                                + "，请手动核对/删除）");
+            } catch (Throwable e) {
+                return "ERROR: 生成资料包失败: "
+                        + e.getClass().getSimpleName() + ": "
+                        + e.getMessage() + "，未生成链接；降级本地"
+                        + "文件工具分析"
+                        + (successItemId.isEmpty() ? ""
+                            : "（已上传条目 " + successItemId
+                                + "，请手动核对/删除）");
+            }
+        }
+
+        /**
+         * 资料包记录+过期标记：打开抓包页即调（设计 §5 MVP 下次
+         * 打开工坊清理）；到期标记 expired-pending-manual-delete
+         * 并明示手动删，不假报已删。
+         */
+        @JavascriptInterface
+        public String captureBundleList() {
+            try {
+                java.util.List<BundleBlock.BundleRecord> records =
+                        bundleLoadRecords();
+                long now = System.currentTimeMillis();
+                java.util.List<BundleBlock.BundleRecord> newly =
+                        BundleBlock.markExpired(records, now);
+                if (!newly.isEmpty()) bundleSaveRecords(records);
+                java.util.List<Object> arr =
+                        new java.util.ArrayList<Object>();
+                int pending = 0;
+                for (BundleBlock.BundleRecord rec : records) {
+                    arr.add(BundleBlock.recordToMap(rec, now));
+                    if ("expired-pending-manual-delete"
+                            .equals(rec.status)) pending++;
+                }
+                java.util.Map<String, Object> out =
+                        new java.util.LinkedHashMap<String, Object>();
+                out.put("records", arr);
+                out.put("newlyExpired", newly.size());
+                out.put("pendingManualDelete", pending);
+                out.put("note", pending > 0
+                        ? "有 " + pending + " 个资料包已过期（24 小时），"
+                            + "工坊已标记；hub 无删除接口，请在服务器"
+                            + "手动删除对应条目后点「标记已手动删除」，"
+                            + "旧链接在删除前仍可下载"
+                        : "无过期未删资料包（24 小时过期，工坊标记、"
+                            + "手动删）");
+                return CaptureBlock.Json.write(out);
+            } catch (Throwable e) {
+                return "ERROR: 读资料包记录失败: " + e.getMessage();
+            }
+        }
+
+        /** 用户已在服务器手动删条目后标记（提前删/过期删共用）。 */
+        @JavascriptInterface
+        public String captureBundleMarkDeleted(String itemId) {
+            try {
+                String id = itemId == null ? "" : itemId.trim();
+                if (id.isEmpty()) return "ERROR: 缺条目 ID，未标记";
+                java.util.List<BundleBlock.BundleRecord> records =
+                        bundleLoadRecords();
+                boolean found = false;
+                for (BundleBlock.BundleRecord rec : records)
+                    if (id.equals(rec.itemId)) {
+                        rec.status = "deleted-manual";
+                        found = true;
+                    }
+                if (!found)
+                    return "ERROR: 注册表里没有条目 " + id + "，未标记";
+                bundleSaveRecords(records);
+                return "OK 条目 " + id + " 已标记为手动删除"
+                        + "（工坊未调用删除接口，删除以服务器实际为准）";
+            } catch (Throwable e) {
+                return "ERROR: 标记失败: " + e.getMessage();
+            }
         }
 
         // ---- v2.6 新增桥方法 ----
@@ -8584,6 +10298,150 @@ public class MainActivity extends Activity {
             } catch (Throwable e) { return dexError("方法详情", e); }
         }
 
+        // ---- 阶段3：jadx 只读反编译 + DexKit 混淆定位（只读）----
+        // 两者均同进程运行、未做独立进程隔离：重型锁串行 +
+        // MemoryGuard 入口守卫（heavyMustRefuse 临界拒绝）+
+        // 后端输入封顶/堆估算。桥方法不带 @JavascriptInterface，
+        // 只经 callAsync dispatch（过 InjectGuard/取消登记）。
+        public String jadxDecompile(final String ws, final String cls,
+                                    final String method,
+                                    final String signature,
+                                    final String dexName,
+                                    final int offset,
+                                    final int maxChars) {
+            return withHeavyLock("jadx_decompile",
+                    new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    return jadxDecompileLocked(ws, cls, method, signature,
+                            dexName, offset, maxChars);
+                }
+            });
+        }
+        private String jadxDecompileLocked(String ws, String cls,
+                                           String method, String signature,
+                                           String dexName, int offset,
+                                           int maxChars) {
+            try {
+                checkInterrupted();
+                java.util.List<File> dexes = wsDexFiles(ws);
+                if (dexes.isEmpty()) return "ERROR: 工作区无 classes*.dex";
+                long workspaceBytes = 0;
+                for (File f : dexes) workspaceBytes += f.length();
+                java.util.List<File> inputs =
+                        new java.util.ArrayList<File>();
+                if (dexName != null && !dexName.isEmpty()) {
+                    for (File f : dexes)
+                        if (f.getName().equals(dexName)) inputs.add(f);
+                    if (inputs.isEmpty())
+                        return "ERROR: 指定 dexName=" + dexName
+                                + " 不在工作区，未反编译";
+                } else if (dexes.size() == 1) {
+                    inputs.addAll(dexes);
+                } else {
+                    // 多 dex 大包降级：索引定位目标类所在单 dex，
+                    // 只喂该 dex，不整包 load。守卫拒绝不回退全量。
+                    StringBuilder reason = new StringBuilder();
+                    int[] dup = new int[]{1};
+                    File target = null;
+                    try {
+                        target = locateDexFor(ws, cls, "", "", "",
+                                reason, dup);
+                    } catch (InterruptedException e) {
+                        throw e;
+                    } catch (OutOfMemoryError e) {
+                        throw e;
+                    } catch (Throwable e) {
+                        if (MemoryGuard.isGuardRefusal(e.getMessage()))
+                            return "ERROR: " + e.getMessage();
+                        // 索引定位失败：回退全量输入，后端总量/堆
+                        // 封顶仍把关，超限明示拒绝不硬扛
+                        inputs.addAll(dexes);
+                    }
+                    if (target != null) {
+                        inputs.add(target);
+                    } else if (inputs.isEmpty()) {
+                        return "ERROR: 未找到可反编译的类 " + cls
+                                + "（" + reason + "；先用 dex_search "
+                                + "classes 确认 defined 全名）";
+                    }
+                }
+                checkInterrupted();
+                return JadxBackend.decompile(inputs, workspaceBytes,
+                        dexes.size(), cls, method, signature, offset,
+                        maxChars, MemoryGuard.usedHeap(),
+                        MemoryGuard.maxHeap());
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（jadx 反编译未完成，只读无写回）";
+            } catch (OutOfMemoryError e) {
+                dexIndexCache.clear();
+                return "ERROR: jadx 反编译内存不足（OOM），已释放 dex "
+                        + "索引缓存；请指定 dexName 只喂单 dex、缩小"
+                        + "目标类或重开 App 后重试（同进程运行无隔离，"
+                        + "守卫为估算不保证不 OOM）";
+            } catch (IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage();
+            } catch (IllegalStateException e) {
+                return "ERROR: " + e.getMessage();
+            } catch (Throwable e) {
+                return dexError("jadx 反编译", e);
+            }
+        }
+        public String dexkitQuery(final String ws, final String mode,
+                                  final String paramsJson) {
+            return withHeavyLock("dexkit_query",
+                    new java.util.concurrent.Callable<String>() {
+                public String call() {
+                    return dexkitQueryLocked(ws, mode, paramsJson);
+                }
+            });
+        }
+        private String dexkitQueryLocked(String ws, String mode,
+                                         String paramsJson) {
+            try {
+                checkInterrupted();
+                java.util.List<File> dexes = wsDexFiles(ws);
+                if (dexes.isEmpty()) return "ERROR: 工作区无 classes*.dex";
+                java.util.Map<String, String> params =
+                        new java.util.HashMap<String, String>();
+                if (paramsJson != null && !paramsJson.trim().isEmpty()) {
+                    JSONObject o = new JSONObject(paramsJson);
+                    java.util.Iterator<String> keys = o.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        Object v = o.opt(k);
+                        if (v instanceof JSONArray) {
+                            JSONArray arr = (JSONArray) v;
+                            StringBuilder sb = new StringBuilder();
+                            for (int i = 0; i < arr.length(); i++) {
+                                if (i > 0) sb.append(",");
+                                sb.append(arr.optString(i));
+                            }
+                            params.put(k, sb.toString());
+                        } else if (v != null
+                                && v != JSONObject.NULL) {
+                            params.put(k, String.valueOf(v));
+                        }
+                    }
+                }
+                checkInterrupted();
+                return DexKitBackend.query(dexes, mode, params,
+                        MemoryGuard.usedHeap(), MemoryGuard.maxHeap());
+            } catch (InterruptedException e) {
+                return "ERROR: 已取消（DexKit 查询未完成，只读无写回）";
+            } catch (OutOfMemoryError e) {
+                dexIndexCache.clear();
+                return "ERROR: DexKit 查询内存不足（OOM），已释放 dex "
+                        + "索引缓存；请收窄条件/缩小 dex 范围或重开 "
+                        + "App 后重试（native 同进程无隔离）";
+            } catch (IllegalArgumentException e) {
+                return "ERROR: " + e.getMessage();
+            } catch (IllegalStateException e) {
+                return "ERROR: " + e.getMessage();
+            } catch (Throwable e) {
+                return dexError("DexKit 查询", e);
+            }
+        }
+
         // ---- v4.2 迭代2-5：smali 导出/校验/方法补丁 + arsc 条目级编辑 ----
         // 注意：这些方法不带 @JavascriptInterface——只能经 callAsync
         // dispatch 进入（过 InjectGuard/取消/超时闸门），JS 直达会
@@ -8851,6 +10709,27 @@ public class MainActivity extends Activity {
         public String smaliPatch(String ws, String cls, String method,
                                  String signature, String smali,
                                  String dexName) {
+            return smaliPatch(ws, cls, method, signature, smali, dexName, "");
+        }
+        /** backend 分发：空/legacy=自研引擎快速路径（等长/加长，引用须已在
+         *  id 池）；dexlib2=结构级整 dex 重写（新增引用/类/方法/payload，
+         *  见 Dexlib2Backend.NOTE）。未知 backend 明确拒绝不猜。 */
+        public String smaliPatch(String ws, String cls, String method,
+                                 String signature, String smali,
+                                 String dexName, String backend) {
+            if (backend == null || backend.isEmpty()
+                    || "legacy".equals(backend))
+                return smaliPatchLegacy(ws, cls, method, signature, smali,
+                        dexName);
+            if ("dexlib2".equals(backend))
+                return smaliPatchDexlib2(ws, cls, method, signature, smali,
+                        dexName);
+            return Verify.failed("未知 backend=" + backend
+                    + "（只支持 legacy/dexlib2），未修改");
+        }
+        private String smaliPatchLegacy(String ws, String cls, String method,
+                                 String signature, String smali,
+                                 String dexName) {
             if (smali != null && smali.length() > SMALI_INPUT_MAX_CHARS)
                 return Verify.failed("smali 文本过大（" + smali.length()
                         + " 字符，上限 " + SMALI_INPUT_MAX_CHARS
@@ -8988,6 +10867,135 @@ public class MainActivity extends Activity {
                         + (written ? "（补丁可能已落盘，请用快照核对/回滚）"
                                    : "（未落盘）"));
             } finally { lock.unlock(); }
+        }
+        /** dexlib2 结构级补丁：重型锁串行 + 入口内存守卫（heavyGate 临界
+         *  拒绝不回退）+ 单 dex 上限/堆估算守卫（Dexlib2Backend 内）；
+         *  落盘前内存整写+结构校验+回读，落盘后复读逐字节+校验。 */
+        private String smaliPatchDexlib2(final String ws, final String cls,
+                                         final String method,
+                                         final String signature,
+                                         final String smali,
+                                         final String dexName) {
+            if (smali != null && smali.length() > SMALI_INPUT_MAX_CHARS)
+                return Verify.failed("smali 文本过大（" + smali.length()
+                        + " 字符，上限 " + SMALI_INPUT_MAX_CHARS
+                        + "），未修改");
+            java.util.concurrent.locks.ReentrantLock lock;
+            try { lock = lockWs(ws); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Verify.failed("已取消（等待同工作区锁时取消，未修改）");
+            }
+            try {
+                return withHeavyLock("smali_patch_dexlib2",
+                        new java.util.concurrent.Callable<String>() {
+                    public String call() {
+                        return smaliPatchDexlib2Locked(ws, cls, method,
+                                signature, smali, dexName);
+                    }
+                });
+            } finally { lock.unlock(); }
+        }
+        private String smaliPatchDexlib2Locked(String ws, String cls,
+                                               String method,
+                                               String signature,
+                                               String smali,
+                                               String dexName) {
+            boolean written = false;
+            try {
+                checkInterrupted();
+                java.util.List<File> dexes = wsDexFiles(ws);
+                if (dexes.isEmpty())
+                    return Verify.failed("工作区无 classes*.dex，未修改");
+                File target = null;
+                if (dexName != null && !dexName.isEmpty()) {
+                    for (File f : dexes)
+                        if (f.getName().equals(dexName)) target = f;
+                    if (target == null)
+                        return Verify.failed("指定 dexName=" + dexName
+                                + " 不在工作区，未修改");
+                } else if (dexes.size() == 1) {
+                    target = dexes.get(0);
+                } else {
+                    // 多 dex：按目标类定义定位；新类/重复定义须指定 dexName，
+                    // 不猜落点。守卫拒绝不回退逐 dex 整份读。
+                    String effCls = Dexlib2Backend.declaredClass(smali);
+                    if (effCls == null) effCls = cls;
+                    StringBuilder reason = new StringBuilder();
+                    int[] dup = new int[]{1};
+                    try {
+                        target = locateDexFor(ws, effCls, "", "", "",
+                                reason, dup);
+                    } catch (Throwable e) {
+                        if (e instanceof InterruptedException)
+                            throw (InterruptedException) e;
+                        return Verify.failed("dex 定位失败，未修改: "
+                                + e.getMessage());
+                    }
+                    if (target == null)
+                        return Verify.failed("多 dex 工作区无法定位目标类 "
+                                + effCls + "（" + reason
+                                + "），请指定 dexName，未修改");
+                    if (dup[0] > 1)
+                        return Verify.failed("目标类在 " + dup[0]
+                                + " 个 dex 重复定义，请指定 dexName，未修改");
+                }
+                if (target.length() > Dexlib2Backend.MAX_DEX_BYTES)
+                    return Verify.failed("目标 dex " + target.getName()
+                            + " 过大（" + target.length() + " 字节，上限 "
+                            + Dexlib2Backend.MAX_DEX_BYTES
+                            + "）：dexlib2 整写内存峰值过高，未修改\n"
+                            + Dexlib2Backend.NOTE);
+                byte[] data = readGuardedFile(target, "dexlib2 补丁 dex");
+                checkInterrupted();
+                Dexlib2Backend.Result r = Dexlib2Backend.patch(data, cls,
+                        method, signature, smali == null ? "" : smali);
+                if (!r.ok)
+                    return Verify.failed("dexlib2 补丁失败，未修改: "
+                            + r.error + "\n" + Dexlib2Backend.NOTE);
+                if (java.util.Arrays.equals(r.newDex, data))
+                    return Verify.unverified(
+                            "补丁后 dex 与原文件字节相同，无实际变更，未写入",
+                            Verify.list(r.summary()));
+                checkInterrupted();
+                captureChecked(target.getAbsolutePath());
+                written = true;
+                writeBytesAtomic(target, r.newDex);
+                dexIndexCache.clear();
+                byte[] reread = java.nio.file.Files.readAllBytes(
+                        target.toPath());
+                if (!java.util.Arrays.equals(reread, r.newDex))
+                    return Verify.failed("补丁已落盘但复读字节与产物不一致，"
+                            + "请用快照回滚", Verify.list(r.summary()));
+                String verr = DexTools.validateError(reread);
+                if (verr != null)
+                    return Verify.failed("补丁已落盘但复读 dex 校验失败: "
+                            + verr + "，请用快照回滚",
+                            Verify.list(r.summary()));
+                java.util.List<String> checks = Verify.list(
+                        "dexlib2 整 dex 重写+结构校验+回读通过后才落盘",
+                        "落盘复读 " + target.getName()
+                                + " 与产物逐字节一致且 dex 校验通过",
+                        r.summary());
+                return Verify.result(
+                        r.warnings.isEmpty() ? Verify.VERIFIED : Verify.PARTIAL,
+                        "dexlib2 补丁完成: " + target.getName() + " "
+                        + r.mode + " " + r.target + "\n"
+                        + Dexlib2Backend.NOTE,
+                        checks, new ArrayList<String>(r.warnings));
+            } catch (InterruptedException e) {
+                return Verify.failed(written
+                        ? "已取消，但补丁可能已落盘，请用快照核对/回滚"
+                        : "已取消（未落盘）");
+            } catch (OutOfMemoryError e) {
+                return Verify.failed("dexlib2 补丁内存不足（OOM）"
+                        + (written ? "，补丁可能已落盘，请用快照核对/回滚"
+                                   : "，未落盘") + oomDiagnostic());
+            } catch (Exception e) {
+                return Verify.failed("dexlib2 补丁失败: " + e.getMessage()
+                        + (written ? "（补丁可能已落盘，请用快照核对/回滚）"
+                                   : "（未落盘）"));
+            }
         }
         public String arscEntries(String ws, int limit) {
             return arscEntries(ws, limit, 0);
