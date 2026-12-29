@@ -4,10 +4,11 @@ cd "$(dirname "$0")"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 die(){ echo "ERROR: $*" >&2; exit 1; }
 warn(){ echo "WARNING: $*" >&2; }
+python3 "$PWD/tools/fetch_libs.py" || die "依赖下载/校验失败"
 
 # ---- 版本（单一来源；界面 APP_VERSION 在 app/web/core.js，必须同步）----
-VERSION_NAME="${VERSION_NAME:-5.1.1}"
-VERSION_CODE="${VERSION_CODE:-122}"
+VERSION_NAME="${VERSION_NAME:-5.3.3}"
+VERSION_CODE="${VERSION_CODE:-128}"
 # 环境变量覆盖必须校验：防路径穿越（../、/）与畸形版本写进产物名/Manifest
 if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)*$'; then
   die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y、x.y.z 或带后缀，不许 / 与 ..）"
@@ -174,7 +175,32 @@ for jar in libs/libxposed-api-102.jar libs/libxposed-service-102.jar libs/libxpo
   python3 tools/verify_apk.py --jar "$PWD/$jar" >/dev/null \
     || die "$jar 不是合法 jar，拒绝构建"
 done
-javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar:$PWD/libs/libxposed-api-102.jar:$PWD/libs/libxposed-service-102.jar:$PWD/libs/libxposed-interface-102.jar" \
+# dexlib2 结构级后端（org.smali:dexlib2:2.5.2 BSD-3 + guava 27.1-android
+# Apache-2.0 + jsr305 3.0.2 Apache-2.0，均 Maven Central 官方源）：
+# 三 jar 编译+d8 进 dex；许可证随包 app/assets/licenses/ + 源码 libs/。
+# 阶段3 jadx 只读反编译（io.github.skylot:jadx-core/jadx-dex-input/
+# jadx-input-api/jadx-zip 1.5.6 Apache-2.0 + slf4j-api 2.0.18 MIT +
+# gson 2.14.0 Apache-2.0）与 DexKit 混淆定位（org.luckypray:dexkit
+# 2.3.1，非 Core Apache-2.0/Core LGPL-3.0 + flatbuffers-java 23.5.26
+# + kotlin-stdlib 1.5.0，均 Maven Central 官方源）：jar 编译+d8 进
+# dex（方法数超 64K 走多 dex，见下）；DexKit 只打包 arm64-v8a 的
+# libdexkit.so（app/lib/，存储不压缩入包 + zipalign -P 16 对齐，
+# Manifest extractNativeLibs=false 直接 mmap，4K/16K 页均可）。
+# dexkit-2.3.1.aar 原件留 libs/ 溯源，classes.jar 抽为
+# dexkit-2.3.1-classes.jar 进 dex。许可证缺一拒绝构建。
+for jar in libs/dexlib2-2.5.2.jar libs/guava-27.1-android.jar libs/jsr305-3.0.2.jar libs/jadx-core-1.5.6.jar libs/jadx-dex-input-1.5.6.jar libs/jadx-input-api-1.5.6.jar libs/jadx-zip-1.5.6.jar libs/slf4j-api-2.0.18.jar libs/gson-2.14.0.jar libs/dexkit-2.3.1-classes.jar libs/flatbuffers-java-23.5.26.jar libs/kotlin-stdlib-1.5.0.jar; do
+  python3 tools/verify_apk.py --jar "$PWD/$jar" >/dev/null \
+    || die "$jar 不是合法 jar，拒绝构建"
+done
+python3 tools/verify_apk.py --jar "$PWD/libs/dexkit-2.3.1.aar" >/dev/null \
+  || die "libs/dexkit-2.3.1.aar 不是合法 AAR(zip)，拒绝构建"
+[ -s "$PWD/app/lib/arm64-v8a/libdexkit.so" ] \
+  || die "缺 app/lib/arm64-v8a/libdexkit.so，拒绝构建（DexKit native 须随包）"
+for lic in app/assets/licenses/LICENSE-dexlib2.txt app/assets/licenses/LICENSE-guava.txt app/assets/licenses/LICENSE-jsr305.txt app/assets/licenses/LICENSE-jadx.txt app/assets/licenses/LICENSE-gson.txt app/assets/licenses/LICENSE-slf4j.txt app/assets/licenses/LICENSE-dexkit.txt app/assets/licenses/LICENSE-flatbuffers.txt app/assets/licenses/LICENSE-kotlin.txt; do
+  [ -s "$PWD/$lic" ] || die "缺许可证文件 $lic，拒绝构建（第三方署名须随包）"
+  [ -s "$PWD/libs/$(basename "$lic")" ] || die "缺源码侧许可证 libs/$(basename "$lic")，拒绝构建"
+done
+javac -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$PWD/libs/apksigner.jar:$PWD/libs/libxposed-api-102.jar:$PWD/libs/libxposed-service-102.jar:$PWD/libs/libxposed-interface-102.jar:$PWD/libs/dexlib2-2.5.2.jar:$PWD/libs/guava-27.1-android.jar:$PWD/libs/jsr305-3.0.2.jar:$PWD/libs/jadx-core-1.5.6.jar:$PWD/libs/jadx-dex-input-1.5.6.jar:$PWD/libs/jadx-input-api-1.5.6.jar:$PWD/libs/jadx-zip-1.5.6.jar:$PWD/libs/slf4j-api-2.0.18.jar:$PWD/libs/gson-2.14.0.jar:$PWD/libs/dexkit-2.3.1-classes.jar:$PWD/libs/flatbuffers-java-23.5.26.jar:$PWD/libs/kotlin-stdlib-1.5.0.jar" \
   -d "$BUILD/classes" @"$BUILD/sources.txt"
 if find "$BUILD/classes" -path '*io/github/libxposed/api*' -o -path '*de/robv*' | grep -q .; then
   die "libxposed API/legacy 类混进了 app classes，拒绝构建（API 只能 compileOnly）"
@@ -182,14 +208,22 @@ fi
 find "$BUILD/classes" -name '*.class' > "$BUILD/classes.txt"
 [ -s "$BUILD/classes.txt" ] || die "javac 未产出任何 .class"
 "$BT/d8" --lib "$ANDROID_JAR" --min-api 26 --output "$BUILD/dex" \
-  @"$BUILD/classes.txt" "$PWD/libs/apksigner.jar" "$PWD/libs/libxposed-service-102.jar" "$PWD/libs/libxposed-interface-102.jar"
-# dex 入包逐项判错：d8 产物必须恰好一个 classes.dex，zip 失败直接退出，
-# 入包后断言 unsigned.apk 结构（dex/index/manifest/arsc），杜绝无 dex 空壳假绿
+  @"$BUILD/classes.txt" "$PWD/libs/apksigner.jar" "$PWD/libs/libxposed-service-102.jar" "$PWD/libs/libxposed-interface-102.jar" "$PWD/libs/dexlib2-2.5.2.jar" "$PWD/libs/guava-27.1-android.jar" "$PWD/libs/jsr305-3.0.2.jar" "$PWD/libs/jadx-core-1.5.6.jar" "$PWD/libs/jadx-dex-input-1.5.6.jar" "$PWD/libs/jadx-input-api-1.5.6.jar" "$PWD/libs/jadx-zip-1.5.6.jar" "$PWD/libs/slf4j-api-2.0.18.jar" "$PWD/libs/gson-2.14.0.jar" "$PWD/libs/dexkit-2.3.1-classes.jar" "$PWD/libs/flatbuffers-java-23.5.26.jar" "$PWD/libs/kotlin-stdlib-1.5.0.jar"
+# dex 入包逐项判错：阶段3 起 jadx+DexKit+kotlin 方法数超单 dex
+# 64K 上限，d8 产物为多 dex（classes.dex+classes2.dex+...，min-api
+# 26 原生多 dex 加载）；必须至少一个且 classes.dex 非空，全部入包，
+# zip 失败直接退出，入包后断言 unsigned.apk 结构杜绝无 dex 空壳假绿
 DEX_COUNT="$(find "$BUILD/dex" -maxdepth 1 -name 'classes*.dex' | wc -l | tr -d ' ')"
-[ "$DEX_COUNT" = "1" ] && [ -s "$BUILD/dex/classes.dex" ] \
-  || die "d8 产物异常: classes*.dex 共 $DEX_COUNT 个（期望恰好 classes.dex 一个），拒绝入包"
-if ! (cd "$BUILD/dex" && zip -q "$BUILD/unsigned.apk" classes.dex); then
-  die "classes.dex 入包 zip 失败，拒绝继续签名"
+[ "$DEX_COUNT" -ge 1 ] && [ -s "$BUILD/dex/classes.dex" ] \
+  || die "d8 产物异常: classes*.dex 共 $DEX_COUNT 个（期望至少 classes.dex），拒绝入包"
+echo "DEX_COUNT=$DEX_COUNT（多 dex 原生加载，min-api 26）"
+if ! (cd "$BUILD/dex" && zip -q "$BUILD/unsigned.apk" classes*.dex); then
+  die "classes*.dex 入包 zip 失败，拒绝继续签名"
+fi
+# DexKit native 入包：只 arm64-v8a，存储不压缩（extractNativeLibs=
+# false 直接 mmap，zipalign -P 16 做 16KB 页对齐，4K 页设备同样可载）
+if ! (cd "$APP" && zip -0 -q "$BUILD/unsigned.apk" lib/arm64-v8a/libdexkit.so); then
+  die "libdexkit.so 入包 zip 失败，拒绝继续签名"
 fi
 # 现代 LSPosed 元数据入包 META-INF/xposed/
 for f in module.prop java_init.list scope.list; do
@@ -198,7 +232,7 @@ done
 if ! (cd "$APP/resources" && zip -q "$BUILD/unsigned.apk" META-INF/xposed/module.prop META-INF/xposed/java_init.list META-INF/xposed/scope.list); then
   die "META-INF/xposed 入包失败，拒绝继续签名"
 fi
-python3 tools/verify_apk.py "$BUILD/unsigned.apk" \
+python3 tools/verify_apk.py --strict "$BUILD/unsigned.apk" \
   || die "unsigned.apk 结构断言失败（见上），拒绝继续签名"
 
 if [ "$SIGN_MODE" = "local-new" ]; then
@@ -213,7 +247,7 @@ elif [ "$SIGN_MODE" = "ci-temp" ]; then
     -storepass android -keypass android \
     -dname "CN=CI-Temp-Signing, O=APK-AI-Studio-CI, C=CN" >/dev/null 2>&1
 fi
-"$BT/zipalign" -p -f 4 "$BUILD/unsigned.apk" "$BUILD/aligned.apk"
+"$BT/zipalign" -P 16 -f 4 "$BUILD/unsigned.apk" "$BUILD/aligned.apk"
 # 先签到临时产物，全部断言通过才落到 OUT；失败不留坏包、不毁已有好包
 TMP_OUT="$BUILD/signed-tmp.apk"
 if [ "$SIGN_MODE" = "secret" ]; then
@@ -267,10 +301,10 @@ case "$SIGN_MODE" in
     ;;
 esac
 # 2) 结构断言：classes.dex/魔数、AndroidManifest、resources.arsc、index 无占位符
-python3 tools/verify_apk.py "$TMP_OUT" \
+python3 tools/verify_apk.py --strict "$TMP_OUT" \
   || die "签后 APK 结构断言失败，产物不落盘"
 # 3) 对齐断言
-if ! "$BT/zipalign" -c -p 4 "$TMP_OUT" > "$BUILD/zipalign.log" 2>&1; then
+if ! "$BT/zipalign" -c -P 16 4 "$TMP_OUT" > "$BUILD/zipalign.log" 2>&1; then
   cat "$BUILD/zipalign.log" >&2
   die "zipalign -c 对齐校验失败，产物不落盘"
 fi

@@ -1,0 +1,4 @@
+JSR-305 (com.google.code.findbugs:jsr305:3.0.2) is distributed under the
+Apache License, Version 2.0 (per its Maven Central POM). The full Apache
+License 2.0 text is in LICENSE-guava.txt in this directory (Guava is
+under the same license).
