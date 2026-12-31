@@ -88,7 +88,10 @@ public final class MemoryGuard {
                 || "smali_patch_dexlib2".equals(what)
                 || "jadx_decompile".equals(what)
                 || "dexkit_query".equals(what)
-                || "dex_context".equals(what);
+                || "dex_context".equals(what)
+                || "capture_locate".equals(what)
+                || "apk_deep_analysis".equals(what)
+                || "compare_apk".equals(what);
     }
     /** 守卫拒绝统一前缀：调用方据此识别"守卫拒绝"与普通索引失败，
      *  守卫拒绝绝不回退逐 dex 整份试探（那正是要防的 OOM 路径）。 */

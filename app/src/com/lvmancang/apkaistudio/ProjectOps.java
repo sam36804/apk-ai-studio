@@ -677,6 +677,14 @@ public final class ProjectOps {
             zip.close();
         }
 
+        // v5.6.0 StabilityGuard 接入：空归档不报正常对比
+        java.util.List<long[]> sizes = new java.util.ArrayList<long[]>();
+        for (EntryInfo e : entries.values())
+            sizes.add(new long[]{e.size, e.compressedSize});
+        StabilityGuard.ArchiveVerdict verdict =
+                StabilityGuard.checkArchive(sizes);
+        if (!verdict.ok)
+            throw new IOException("归档预检拒绝：" + verdict.reason);
         ArrayList<EntryInfo> dex = new ArrayList<EntryInfo>();
         ArrayList<EntryInfo> so = new ArrayList<EntryInfo>();
         ArrayList<EntryInfo> sig = new ArrayList<EntryInfo>();
