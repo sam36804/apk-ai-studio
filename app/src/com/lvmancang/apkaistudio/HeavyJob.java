@@ -159,6 +159,13 @@ final class HeavyJob{
  }
  static String writeOutcome(File dir,String taskId,String output,String error,
                             long elapsedMs,String gen,String failStatus)throws Exception{
+  // 取消和超时就是靠中断实现的；Android 上带着中断标志写文件会抛 ClosedByInterruptException
+  boolean interrupted=Thread.interrupted();
+  try{return write(dir,taskId,output,error,elapsedMs,gen,failStatus);}
+  finally{if(interrupted)Thread.currentThread().interrupt();}
+ }
+ private static String write(File dir,String taskId,String output,String error,
+                            long elapsedMs,String gen,String failStatus)throws Exception{
   if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("重型结果目录不可建："+dir);
   String pend=pendingGen(dir,taskId);
   if(pend!=null&&!pend.equals(gen))
@@ -193,6 +200,25 @@ final class HeavyJob{
   File tmp=new File(dir,taskId+".pending.tmp."+System.nanoTime());
   Files.write(tmp.toPath(),("gen="+gen+"\ntype="+taskType+"\n").getBytes(StandardCharsets.UTF_8));
   move(tmp,new File(dir,taskId+".pending"));
+ }
+ static File runningFile(File dir,String taskId){return new File(dir,taskId+".running");}
+ static void cleanOld(File dir,long beforeMs){
+  File[] fs=dir.listFiles();
+  if(fs!=null)for(File f:fs)if(f.lastModified()<beforeMs)f.delete();
+ }
+ /** :heavy 进程不在时调用：提交过却没有结果的任务已随进程消失，补记失败，避免一直显示等待。 */
+ static int reapLost(File dir,long olderThanMs)throws Exception{
+  File[] fs=dir.listFiles();int n=0;
+  if(fs==null)return 0;
+  for(File f:fs){
+   String name=f.getName();
+   if(!name.endsWith(".pending")||f.lastModified()>olderThanMs)continue;
+   String id=name.substring(0,name.length()-8);
+   if(new File(dir,HeavyIsolation.resultFileName(id)).isFile())continue;
+   writeOutcome(dir,id,null,"隔离进程已退出（崩溃、内存不足或应用重启），没有结果，需要重新提交",0,pendingGen(dir,id),"FAILED");
+   n++;
+  }
+  return n;
  }
  static String pendingGen(File dir,String taskId){
   try{
@@ -248,7 +274,12 @@ final class HeavyJob{
   try{
    HeavyIsolation.resultFileName(taskId);
    File rf=new File(dir,HeavyIsolation.resultFileName(taskId));
-   if(!rf.isFile())return "PENDING: 重型任务 "+taskId+" 结果文件未落盘（未完成或未执行，不得报完成）";
+   if(!rf.isFile()){
+    File run=runningFile(dir,taskId),pend=new File(dir,taskId+".pending");
+    String at=run.isFile()&&run.lastModified()>=pend.lastModified()
+      ?"执行中，已用 "+Math.max(0,System.currentTimeMillis()-run.lastModified())/1000+" 秒":"排队中或尚未启动";
+    return "PENDING: 重型任务 "+taskId+" "+at+"，结果文件未落盘（不得报完成）";
+   }
    if(rf.length()>MAX_RESULT_BYTES)return "ERROR: 结果文件超封顶，拒绝采信";
    String content=new String(Files.readAllBytes(rf.toPath()),StandardCharsets.UTF_8);
    String v=HeavyIsolation.validateResult(content,taskId);

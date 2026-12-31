@@ -14,7 +14,9 @@ import re
 import sys
 import tempfile
 
-EXPECTED = ["style.css", "core.js", "task.js", "chat.js", "agent.js", "loop.js"]
+EXPECTED = ["style.css", "core.js", "task.js", "policy.js", "request.js",
+            "chat.js", "agent.js", "closedloop.js", "delivery.js",
+            "longtask.js", "loop.js"]
 PLACEHOLDER = re.compile(r"/\*@([\w.]+)\*/")
 
 

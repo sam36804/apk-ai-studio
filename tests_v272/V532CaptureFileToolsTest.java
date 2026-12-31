@@ -254,7 +254,7 @@ public class V532CaptureFileToolsTest {
     &&main.contains("capturePullConfirm"),"两阶段预览确认保留");
   });
   test("工具分组:69工具/抓包组4只读/关组口径同表",()->{
-   assertTrue(ToolSpecs.ALL.size()==69,
+   assertTrue(ToolSpecs.ALL.size()==70,
     "工具总数69 实得 "+ToolSpecs.ALL.size());
    assertTrue(ToolSpecs.GROUPS.length==10,"10组");
    assertTrue(ToolSpecs.toolsInGroup("capture").size()==4,"抓包组4工具");
@@ -314,12 +314,12 @@ public class V532CaptureFileToolsTest {
   });
   test("版本6.6.0/code142/cap-17一致",()->{
    String core=src("app/web/core.js"),bs=src("build.sh");
-   assertTrue(core.contains("APP_VERSION='7.6.0'")
-    &&core.contains("CAPABILITY_VERSION='cap-37'"),"core版本/能力");
-   assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
-    &&bs.contains("VERSION_CODE:-152}"),"build版本");
+   assertTrue(core.contains("APP_VERSION='8.0.0'")
+    &&core.contains("CAPABILITY_VERSION='cap-38'"),"core版本/能力");
+   assertTrue(bs.contains("VERSION_NAME:-8.0.0}")
+    &&bs.contains("VERSION_CODE:-156}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v7.6.0"),"飞行记录版本");
+    .contains("闪退记录 v8.0.0"),"飞行记录版本");
   });
   System.out.println("V532: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

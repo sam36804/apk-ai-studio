@@ -19,6 +19,7 @@ final class ToolSpecs {
         put("unified_search", "apk", true, 300, false, false, "decompile");
         put("write_file", "apk", false, 60, true, true, "files");
         put("replace_text", "apk", false, 60, true, true, "files");
+        put("apply_edits", "apk", false, 120, true, true, "files");
         put("run_command", "shell", false, 60, true, false, "terminal");
         put("grab_logcat", "android", true, 60, false, false, "device");
         put("analyze", "apk", true, 300, false, false, "analysis");
@@ -111,6 +112,7 @@ final class ToolSpecs {
     static {
         bridge("write_file","writeFile");
         bridge("replace_text","replaceText");
+        bridge("apply_edits","applyEdits");
         bridge("pack_apk","packApk","packApkEx","packVersion");
         bridge("copy_file","fileOp");
         bridge("move_file","fileOp");

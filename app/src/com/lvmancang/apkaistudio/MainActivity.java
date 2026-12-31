@@ -76,8 +76,9 @@ public class MainActivity extends Activity {
     private long jsQueueChars = 0;
     /** JS 回调队列封顶（v5.0.1）：页面未就绪/UI 卡住时回调字符串
      *  无上限堆积也是 retained 堆来源。超限先丢最旧的非终结回调
-     *  （toast/日志/流式 chunk 可丢），桥终结回调绝不丢（丢了任务
-     *  永远等不到结果）；全是终结回调时宁可超限也不丢。 */
+     *  （toast/日志可丢）。桥回调、模型请求回调与流式数据绝不丢：
+     *  丢终结回调任务永远等不到结果，丢数据块会静默损坏回答；
+     *  流式总量另由 AiHttpEngine 封顶。 */
     private static final int JS_QUEUE_MAX = 1000;
     private static final long JS_QUEUE_MAX_CHARS = 8L * 1024 * 1024;
     private void trimJsQueueLocked() {
@@ -85,8 +86,8 @@ public class MainActivity extends Activity {
                 || jsQueueChars > JS_QUEUE_MAX_CHARS) {
             String drop = null;
             for (String q : jsQueue) {
-                if (!q.contains("__bridgeCallback")
-                        && !q.contains("'done'") && !q.contains("'error'")) {
+                if (!q.startsWith("window.__bridgeCallback")
+                        && !q.startsWith("window.__ai")) {
                     drop = q; break;
                 }
             }
@@ -313,7 +314,7 @@ public class MainActivity extends Activity {
             synchronized (MainActivity.class) { seq = ++activitySeq; }
             long used0 = MemoryGuard.usedHeap();
             long max0 = MemoryGuard.maxHeap();
-            flightLogSync("SESSION", "START 工坊闪退记录 v7.6.0 设备="
+            flightLogSync("SESSION", "START 工坊闪退记录 v8.0.0 设备="
                     + android.os.Build.MANUFACTURER + " "
                     + android.os.Build.MODEL + " 安卓"
                     + android.os.Build.VERSION.RELEASE + "(API"
@@ -518,6 +519,7 @@ public class MainActivity extends Activity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient());
+        recoverTransactions();
         bridge = new Bridge();
         webView.addJavascriptInterface(bridge, "AndroidBridge");
         setContentView(webView);
@@ -942,6 +944,19 @@ public class MainActivity extends Activity {
     /** 本次调用出现过进程树终止未确认（回调结果须带未确认停止标记）。 */
     private final ConcurrentHashMap<String, Boolean> unconfirmedCallIds =
             new ConcurrentHashMap<String, Boolean>();
+    /** 必须早于页面加载：任务恢复会读这些文件的指纹。 */
+    private void recoverTransactions() {
+        try {
+            for (String s : FileTransaction.recover(new File(getFilesDir(), "tx"))) {
+                flightLog("TX", "上次中断的多文件修改：" + s);
+                android.widget.Toast.makeText(this, "上次中断的多文件修改：" + s, android.widget.Toast.LENGTH_LONG).show();
+            }
+        } catch (Exception e) {
+            flightLog("TX", "事务恢复失败 " + e);
+            android.widget.Toast.makeText(this, "上次中断的修改恢复失败：" + e.getMessage(), android.widget.Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void checkInterrupted() throws InterruptedException {
         String cid = currentCallId.get();
         if (Thread.currentThread().isInterrupted()
@@ -1664,8 +1679,10 @@ public class MainActivity extends Activity {
 
 
     public class Bridge {
-        private final ConcurrentHashMap<String, HttpURLConnection> httpConns =
-                new ConcurrentHashMap<String, HttpURLConnection>();
+        private final ConcurrentHashMap<String, AiHttpEngine.Call> httpCalls =
+                new ConcurrentHashMap<String, AiHttpEngine.Call>();
+        private final ConcurrentHashMap<String, String> httpOpts =
+                new ConcurrentHashMap<String, String>();
         private final HttpGate httpGate = new HttpGate();
         /**
          * 重复 id 排队：同一 id 已有在途调用/请求时，后来的同 id
@@ -1769,7 +1786,7 @@ public class MainActivity extends Activity {
             long max = MemoryGuard.maxHeap();
             if (!MemoryGuard.heapPressure(used, max)) return null;
             dexIndexCache.clear();
-            System.gc();
+            Runtime.getRuntime().gc();
             long used2 = MemoryGuard.usedHeap();
             flightLog("MEM", "重型工具 " + what + " 高压降载: 清 dex "
                     + "索引缓存+GC 堆 " + used + "->" + used2 + "/" + max);
@@ -1803,7 +1820,7 @@ public class MainActivity extends Activity {
          *  任务记录已落盘可重开恢复，不硬扛二次 OOM。 */
         private String oomDiagnostic() {
             trimMemory();
-            System.gc();
+            Runtime.getRuntime().gc();
             return "（OOM 兜底：已释放 dex 索引缓存，堆已用 "
                     + MemoryGuard.usedHeap() + "/" + MemoryGuard.maxHeap()
                     + "；请缩小分析范围/清理快照后重试，"
@@ -2111,7 +2128,7 @@ public class MainActivity extends Activity {
             if (MemoryGuard.heapPressure(MemoryGuard.usedHeap(),
                     MemoryGuard.maxHeap())) {
                 dexIndexCache.clear();
-                System.gc();
+                Runtime.getRuntime().gc();
                 if (MemoryGuard.heapCritical(MemoryGuard.usedHeap(),
                         MemoryGuard.maxHeap()))
                     throw new java.io.IOException(
@@ -2553,10 +2570,8 @@ public class MainActivity extends Activity {
             synchronized (dupHttpLock) { dupHttp.clear(); }
             try { stopLogTail(); } catch (Exception ignored) {}
             for (String id : callGate.allIds()) cancelCall(id);
-            for (HttpURLConnection c : httpConns.values()) {
-                try { c.disconnect(); } catch (Exception ignored) {}
-            }
-            httpConns.clear();
+            for (AiHttpEngine.Call c : httpCalls.values()) c.cancel();
+            httpCalls.clear();
             httpGate.clear();
             // 关闭：先礼貌停收新任务，短超时等收尾；未终止再强制中断
             // 并短等确认，不无限阻塞销毁流程、也不假装已释放。
@@ -2708,6 +2723,8 @@ public class MainActivity extends Activity {
             if ("workbenchReport".equals(m)) return workbenchReport(a.optString(0));
             if ("finalAcceptance".equals(m)) return finalAcceptance(a.optString(0));
             if ("heavyIsolation".equals(m)) return heavyIsolation(a.optString(0), a.optString(1));
+            if ("previewEdits".equals(m)) return previewEdits(a.optString(0));
+            if ("applyEdits".equals(m)) return applyEdits(a.optString(0), a.optString(1), a.optString(2));
             if ("workspaceStats".equals(m)) return workspaceStats(a.optString(0));
             if ("buildHistory".equals(m)) return buildHistory(a.optString(0));
             if ("screenshot".equals(m)) return screenshot(a.optString(0));
@@ -2752,22 +2769,103 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void httpCancel(String id) {
             if (id == null || !httpGate.cancel(id)) return;
-            HttpURLConnection c = httpConns.get(id);
-            if (c != null) c.disconnect();
+            AiHttpEngine.Call c = httpCalls.get(id);
+            if (c != null) c.cancel();
+        }
+
+        /** 登记 id 对应下一次请求的分层超时；不调用则用各桥的默认值。 */
+        @JavascriptInterface
+        public void httpOptions(String id, String optionsJson) {
+            httpOpts.put(id, optionsJson);
+        }
+
+        @JavascriptInterface
+        public void httpGet(String url, String headersJson, String id) {
+            startHttp(url, headersJson, null, id, false);
+        }
+
+        @JavascriptInterface
+        public String secretPut(String name, String value) {
+            try {
+                if (value == null || value.isEmpty()) secrets().remove(name);
+                else secrets().put(name, value);
+                return "OK";
+            } catch (Exception e) {
+                return "ERROR: 凭证保存失败：" + e.getMessage();
+            }
+        }
+
+        @JavascriptInterface
+        public String secretGet(String name) {
+            try {
+                return "OK:" + secrets().get(name);
+            } catch (Exception e) {
+                return "ERROR: 凭证读取失败：" + e.getMessage();
+            }
+        }
+
+        private TaskStore taskStore;
+
+        @JavascriptInterface
+        public String taskExport(String id) {
+            try {
+                JSONObject r = new JSONObject(taskOp("export",
+                        new JSONObject().put("id", id).toString()));
+                if (!r.getBoolean("ok"))
+                    return "ERROR: " + r.getString("error");
+                String text = FlightRecorder.redact(
+                        new JSONObject(r.getString("data")).toString(2));
+                String name = "任务报告_" + id + ".txt";
+                File dir = new File(storageRoot(), "tasks");
+                dir.mkdirs();
+                File out = new File(dir, name);
+                writeBytesAtomic(out, text.getBytes("UTF-8"));
+                shareFlightFile(out, name, text);
+                return "OK 已导出 " + out.getAbsolutePath();
+            } catch (Exception e) {
+                return "ERROR: 导出失败：" + e.getMessage();
+            }
+        }
+
+        /** 长任务数据库入口，返回 {ok,data} 或 {ok:false,error}。 */
+        @JavascriptInterface
+        public String taskOp(String op, String argsJson) throws Exception {
+            JSONObject r = new JSONObject();
+            try {
+                synchronized (this) {
+                    if (taskStore == null)
+                        taskStore = new TaskStore(
+                                getApplicationContext(), "tasks.db");
+                }
+                return r.put("ok", true).put("data", taskStore.call(
+                        op, new JSONObject(argsJson))).toString();
+            } catch (Exception e) {
+                return r.put("ok", false).put("error",
+                        String.valueOf(e.getMessage())).toString();
+            }
+        }
+
+        private SecretStore secrets() {
+            return new SecretStore(MainActivity.this);
         }
 
         // 流式 POST：逐行回调 window.__aiStream(id, type, status, data)
         // type=chunk（原始行）/ done（完整响应体，非流式时）/ error / cancelled
         // 终结只发一次；重复 id 拒绝第二个，不覆盖第一个登记。
         @JavascriptInterface
-        public void httpPostStream(final String url, final String headersJson,
-                                   final String body, final String id) {
+        public void httpPostStream(String url, String headersJson,
+                                   String body, String id) {
+            startHttp(url, headersJson, body, id, true);
+        }
+
+        /** 登记失败=同 id 已在途：排队，不立即回调（会串话成前一个的终结）。 */
+        private void startHttp(final String url, final String headersJson,
+                               final String body, final String id,
+                               final boolean stream) {
             final Object token;
             synchronized (dupHttpLock) {
                 token = httpGate.register(id);
                 if (token == null) {
-                    // 重复 id 排队：不立即回调 error（会串话成第一个
-                    // 请求的终结），前一个终结后再启动本请求。
                     java.util.ArrayDeque<Runnable> q = dupHttp.get(id);
                     if (q == null) {
                         q = new java.util.ArrayDeque<Runnable>();
@@ -2781,89 +2879,72 @@ public class MainActivity extends Activity {
                     }
                     q.add(new Runnable() {
                         public void run() {
-                            httpPostStream(url, headersJson, body, id);
+                            startHttp(url, headersJson, body, id, stream);
                         }
                     });
                     return;
                 }
             }
-            flightLog("HTTP_START", "POST "
+            flightLog("HTTP_START", (body == null ? "GET " : "POST ")
                     + String.valueOf(url).split("\\?")[0]
                     + " 请求体长" + (body == null ? 0 : body.length()));
             new Thread(new Runnable() {
                 public void run() {
-                    int status = 0;
-                    HttpURLConnection c = null;
-                    try {
-                        if (httpGate.isCancelled(token))
-                            throw new Exception("已取消");
-                        c = (HttpURLConnection) new URL(url).openConnection();
-                        httpConns.put(id, c);
-                        if (httpGate.isCancelled(token)) {
-                            c.disconnect();
-                            throw new Exception("已取消");
-                        }
-                        c.setRequestMethod("POST");
-                        c.setDoOutput(true);
-                        c.setConnectTimeout(30000);
-                        c.setReadTimeout(180000);
-                        AiConfigController.applyHeaders(c, headersJson);
-                        OutputStream os = c.getOutputStream();
-                        os.write(body.getBytes("UTF-8"));
-                        os.close();
-                        status = c.getResponseCode();
-                        boolean ok = status >= 200 && status < 300;
-                        InputStream in = ok ? c.getInputStream() : c.getErrorStream();
-                        if (in == null) in = new java.io.ByteArrayInputStream(new byte[0]);
-                        String ctype = c.getContentType();
-                        boolean sse = AiConfigController.isSse(ok, ctype);
-                        if (!sse) {
-                            String resp = readAll(in); // 截断抛错，不报 done
-                            emitHttpTerminal(id, token,
-                                    aiStreamJs(id, "done", status, resp));
-                        } else {
-                            BufferedReader br = new BufferedReader(
-                                    new InputStreamReader(in, "UTF-8"));
-                            String line;
-                            long totalChars = 0;
-                            boolean tooLong = false;
-                            while ((line = readLineLimited(br, 1000000)) != null) {
-                                if (httpGate.isCancelled(token)) break;
-                                if (line.isEmpty()) continue;
-                                totalChars += line.length();
-                                if (totalChars > 16000000L) {
-                                    tooLong = true;
-                                    break;
-                                }
-                                if (httpGate.isCurrent(id, token))
-                                    jsCallback(aiStreamJs(id, "chunk",
-                                            status, line));
-                            }
-                            if (tooLong) {
-                                emitHttpTerminal(id, token, aiStreamJs(id,
-                                        "error", status, "响应过长，已中断"));
-                            } else {
-                                boolean cancelled =
-                                        httpGate.isCancelled(token);
-                                emitHttpTerminal(id, token, aiStreamJs(id,
-                                        cancelled ? "cancelled" : "done",
-                                        status, ""));
-                            }
-                        }
-                    } catch (Exception e) {
-                        boolean cancelled = httpGate.isCancelled(token);
-                        emitHttpTerminal(id, token, aiStreamJs(id,
-                                cancelled ? "cancelled" : "error", status,
-                                String.valueOf(e.getMessage())));
-                    } finally {
-                        if (c != null) httpConns.remove(id, c);
-                        // 终结已认领时这里是 no-op；异常路径漏认领时
-                        // 兜底清理并启动排队的同 id 请求（不让它挂死）
-                        emitHttpTerminal(id, token, aiStreamJs(id,
-                                "error", status, "请求异常终止"));
-                    }
+                    runHttp(url, headersJson, body, id, token, stream);
                 }
             }).start();
+        }
+
+        private void runHttp(String url, String headersJson, String body,
+                             final String id, final Object token,
+                             final boolean stream) {
+            AiHttpEngine.Result r = new AiHttpEngine.Result();
+            try {
+                AiHttpEngine.Options opt = AiConfigController.httpOptions(
+                        httpOpts.remove(id), stream);
+                AiHttpEngine.Call call = new AiHttpEngine.Call(url,
+                        AiConfigController.headerMap(headersJson),
+                        body == null ? null : body.getBytes("UTF-8"), opt);
+                httpCalls.put(id, call);
+                if (httpGate.isCancelled(token)) call.cancel();
+                r = call.execute(new AiHttpEngine.Sink() {
+                    public void phase(AiHttpEngine.Phase p) {
+                        jsCallback(AiConfigController.aiMetaJs(
+                                id, "phase", JSONObject.quote(p.name())));
+                    }
+                    public void line(int status, String line) {
+                        if (stream && httpGate.isCurrent(id, token))
+                            jsCallback(aiStreamJs(id, "chunk", status, line));
+                    }
+                });
+            } catch (Throwable e) {
+                r.category = "UNKNOWN";
+                r.error = String.valueOf(e.getMessage());
+            } finally {
+                httpCalls.remove(id);
+            }
+            flightLog("HTTP_END", "status=" + r.status + " category="
+                    + r.category + " complete=" + r.complete + " bytes="
+                    + r.bytes + " events=" + r.events + " ttfb="
+                    + r.firstByteMs + "ms total=" + r.totalMs + "ms");
+            jsCallback(AiConfigController.aiMetaJs(id, "end",
+                    AiConfigController.resultMeta(r)));
+            boolean cancelled = "USER_CANCELLED".equals(r.category);
+            if (stream) {
+                String type = cancelled ? "cancelled"
+                        : r.complete ? "done" : "error";
+                emitHttpTerminal(id, token, aiStreamJs(id, type, r.status,
+                        r.complete ? r.body : r.error));
+            } else {
+                emitHttpTerminal(id, token,
+                        "window.__aiCallback && window.__aiCallback("
+                        + JSONObject.quote(id) + "," + r.ok() + ","
+                        + r.status + ","
+                        + JSONObject.quote(cancelled ? "已取消"
+                                : r.complete ? r.body : r.error) + ","
+                        + JSONObject.quote(new JSONObject(r.headers)
+                                .toString()) + ")");
+            }
         }
 
         @JavascriptInterface
@@ -2926,7 +3007,7 @@ public class MainActivity extends Activity {
             if (flight == null) return "ERROR: 闪退记录未启动";
             try {
                 flightLogSync("SESSION", "导出闪退记录 " + memLine());
-                String header = "APK AI 工坊任务检测/闪退记录 v7.6.0\n导出时间 "
+                String header = "APK AI 工坊任务检测/闪退记录 v8.0.0\n导出时间 "
                         + new java.text.SimpleDateFormat(
                                 "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
                                 .format(new java.util.Date())
@@ -4654,6 +4735,78 @@ public class MainActivity extends Activity {
             catch (Exception e) { return "ERROR: " + e.getMessage(); }
         }
 
+        private java.util.List<TextEdits.Edit> editsOf(String json) throws Exception {
+            JSONArray a = new JSONArray(json);
+            java.util.List<TextEdits.Edit> out = new ArrayList<TextEdits.Edit>();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                TextEdits.Edit e = new TextEdits.Edit();
+                e.action = o.getString("action");
+                e.path = o.getString("path");
+                e.old = o.optString("expected_old");
+                e.text = o.optString("text");
+                e.count = o.optInt("expected_count", 1);
+                out.add(e);
+            }
+            return out;
+        }
+
+        /** 只计算不写盘：返回每个文件的变更片段和当前指纹。 */
+        public String previewEdits(String editsJson) {
+            try {
+                JSONArray files = new JSONArray();
+                for (TextEdits.Result r : TextEdits.compute(editsOf(editsJson))) {
+                    String[] h = TextEdits.hunk(r.oldText, r.newText);
+                    files.put(new JSONObject().put("path", r.path).put("before", r.before)
+                            .put("line", h[0]).put("old", h[1]).put("new", h[2])
+                            .put("kind", r.oldText == null ? "新建" : r.newText == null ? "删除" : "修改"));
+                }
+                return files.toString();
+            } catch (Exception e) {
+                return "ERROR: 未修改任何文件：" + e.getMessage();
+            }
+        }
+
+        /** expectedJson 为 {路径: 预览时的指纹}；期间文件变过就整体拒绝。 */
+        public String applyEdits(String ws, String editsJson, String expectedJson) {
+            java.util.concurrent.locks.ReentrantLock lock = null;
+            try {
+                lock = lockWs(ws);
+                JSONObject expected = new JSONObject(expectedJson);
+                java.util.List<TextEdits.Result> rs = TextEdits.compute(editsOf(editsJson));
+                java.util.List<FileTransaction.Change> changes =
+                        new ArrayList<FileTransaction.Change>();
+                StringBuilder sum = new StringBuilder();
+                for (TextEdits.Result r : rs) {
+                    if (!r.before.equals(expected.optString(r.path)))
+                        return "ERROR: 预览之后文件被改过，未修改任何文件：" + r.path;
+                    byte[] data = r.newText == null ? null : r.newText.getBytes("UTF-8");
+                    changes.add(new FileTransaction.Change(new File(r.path), data, r.before));
+                    sum.append("\n- ").append(r.oldText == null ? "新建 " : data == null ? "删除 " : "修改 ")
+                            .append(r.path).append(data == null ? "" : " SHA-256 " + TaskRules.sha256(data));
+                }
+                String root = new File(ws).getCanonicalPath() + File.separator;
+                for (FileTransaction.Change c : changes)
+                    if (!c.target.getPath().startsWith(root))
+                        return "ERROR: 路径在工作区外，未修改任何文件：" + c.target;
+                for (FileTransaction.Change c : changes) captureChecked(c.target.getPath());
+                checkInterrupted();
+                FileTransaction.apply(new File(ws), new File(getFilesDir(), "tx"), changes,
+                        new FileTransaction.Check() {
+                    public String problem(File f, byte[] d) { return ""; }
+                });
+                return "[状态: verified] " + changes.size() + " 个文件已一起修改并逐个复读确认" + sum
+                        + rollbackScopeNote(changes.get(0).target.getPath());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "ERROR: 已取消，未修改任何文件";
+            } catch (Exception e) {
+                return "ERROR: 多文件修改未生效：" + e.getMessage();
+            } finally {
+                if (lock != null) lock.unlock();
+            }
+        }
+
         /**
          * 精确文本补丁：只有旧文本出现次数与 expectedCount 完全一致才写入。
          * 与普通 writeFile 不同，该方法在同工作区锁内完成读取、匹配、快照捕获和原子写入，
@@ -4842,11 +4995,38 @@ public class MainActivity extends Activity {
                 return Verify.failed("打包已取消（等待同工作区锁时取消，未做修改）");
             }
             try {
-                return packInternalLocked(wsPath, outputName, newName, newCode,
+                long t0 = System.currentTimeMillis();
+                String r = packInternalLocked(wsPath, outputName, newName, newCode,
                         ksPath, ksPass, alias, keyPass, toStorageOutput);
+                if (Verify.FAILED.equals(new JSONObject(r).getString("status")))
+                    r = Verify.appendNote(r, "\n" + BuildFailure.of(
+                            new JSONObject(r).getString("message")).text(), false);
+                return new File(wsPath).isDirectory() ? Verify.appendNote(r,
+                        "\n构建日志: " + writeBuildLog(wsPath, r, t0), false) : r;
+            } catch (Exception e) {
+                return Verify.failed("打包失败[日志] " + e.getMessage());
             } finally {
                 lock.unlock();
             }
+        }
+
+        /** 日志含完整结果，不含签名密码；每个工作区留最近 20 份。 */
+        private String writeBuildLog(String ws, String result, long t0) throws Exception {
+            File dir = new File(ws, ".ai/build_logs");
+            dir.mkdirs();
+            File f = new File(dir, t0 + ".log");
+            JSONObject o = new JSONObject(result);
+            // 取消打包时线程带着中断标志，不先清掉日志写不进去
+            boolean interrupted = Thread.interrupted();
+            writeText(f, FlightRecorder.redact("开始 " + new java.util.Date(t0) + "\n用时 "
+                    + (System.currentTimeMillis() - t0) + " ms\n状态 " + o.getString("status")
+                    + "\n\n" + o.getString("message") + "\n\n检查项 "
+                    + o.optString("checks") + "\n警告 " + o.optString("warnings") + "\n"));
+            if (interrupted) Thread.currentThread().interrupt();
+            File[] fs = dir.listFiles();
+            java.util.Arrays.sort(fs);
+            for (int i = 0; i < fs.length - 20; i++) fs[i].delete();
+            return f.getPath();
         }
 
         private String packInternalLocked(String wsPath, String outputName,
@@ -4873,6 +5053,13 @@ public class MainActivity extends Activity {
                         "[0-9A-Za-z][0-9A-Za-z._+-]*"))
                     return Verify.failed("打包失败[版本号] versionName 格式不合法: " + vn
                             + "（只能字母数字开头，含 . _ + -，不能有空格/斜杠）");
+                // 未签名包和签名包同时存在，按解包体积的两倍预留
+                long need = 2 * (WorkspaceController.dirSize(ws)
+                        - WorkspaceController.dirSize(new File(ws, ".snapshots"))
+                        - WorkspaceController.dirSize(new File(ws, "out")));
+                if (ws.getUsableSpace() < need)
+                    return Verify.failed("打包失败[预检] 空间不足：约需 " + (need >> 20)
+                            + " MB，剩余 " + (ws.getUsableSpace() >> 20) + " MB");
                 Packer.PrecheckResult preR = Packer.precheckReport(ws);
                 if (!"OK".equals(preR.error))
                     return Verify.failed("打包失败[" + stage + "] " + preR.error);
@@ -5083,6 +5270,7 @@ public class MainActivity extends Activity {
                             + al.checkedArsc + " 个 4 字节对齐）");
                 String packMsg = "打包完成\n产物路径: " + signed.getAbsolutePath()
                         + "\n大小: " + size + " 字节"
+                        + "\nSHA-256: " + TaskRules.fingerprint(signed)
                         + "\n签名别名: " + signResult.alias
                         + "\n证书 SHA-256 指纹: " + signResult.certSha256
                         + (signResult.certSubject == null ? ""
@@ -5311,7 +5499,7 @@ public class MainActivity extends Activity {
                  * 条目精确大小读入不翻倍;逐 dex catch Throwable。 */
                 if(MemoryGuard.heapPressure(MemoryGuard.usedHeap(),
                         MemoryGuard.maxHeap())){
-                    dexIndexCache.clear(); System.gc();
+                    dexIndexCache.clear(); Runtime.getRuntime().gc();
                 }
                 try{
                     for(String dexName:dexNames){
@@ -5331,7 +5519,7 @@ public class MainActivity extends Activity {
                             if(dexSize>=0&&!MemoryGuard.canHoldWhole(
                                     MemoryGuard.usedHeap(),
                                     MemoryGuard.maxHeap(),dexSize)){
-                                dexIndexCache.clear(); System.gc();
+                                dexIndexCache.clear(); Runtime.getRuntime().gc();
                                 if(!MemoryGuard.canHoldWhole(
                                         MemoryGuard.usedHeap(),
                                         MemoryGuard.maxHeap(),dexSize)){
@@ -8747,6 +8935,7 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                 for (File f : dexes) {
                     checkInterrupted();
                     byte[] data = java.nio.file.Files.readAllBytes(f.toPath());
+                    String before = TaskRules.sha256(data);
                     String verrBefore = DexTools.validateError(data);
                     DexTools.ReplaceCheck rc =
                             DexTools.replaceCheck(data, oldS, newS, force);
@@ -8774,7 +8963,7 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                                 + (verrBefore != null
                                     ? "（原 dex 无效：" + verrBefore
                                         + "，替换后已修复）" : ""));
-                        pending.add(new Object[]{f, data, Integer.valueOf(n)});
+                        pending.add(new Object[]{f, data, before});
                         total += n;
                         sb.append(f.getName()).append(" 替换 ").append(n)
                                 .append(" 处\n");
@@ -8792,11 +8981,16 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                                 : "整串与子串均未命中，该字符串不在 dex 字符串池"));
                 for (Object[] w : pending)
                     captureChecked(((File) w[0]).getAbsolutePath());
-                for (Object[] w : pending) {
-                    checkInterrupted();
-                    writeBytesAtomic((File) w[0], (byte[]) w[1]);
-                    written.add(((File) w[0]).getName());
-                }
+                java.util.List<FileTransaction.Change> changes =
+                        new ArrayList<FileTransaction.Change>();
+                for (Object[] w : pending)
+                    changes.add(new FileTransaction.Change(
+                            (File) w[0], (byte[]) w[1], (String) w[2]));
+                FileTransaction.apply(new File(ws), new File(getFilesDir(), "tx"),
+                        changes, new FileTransaction.Check() {
+                    public String problem(File f, byte[] d) { return ""; }
+                });
+                for (Object[] w : pending) written.add(((File) w[0]).getName());
                 // 落盘后复读每个已写 dex 再validate（结构/引用索引） 一遍
                 for (Object[] w : pending) {
                     File df = (File) w[0];
@@ -10045,7 +10239,7 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                     // 索引，不硬扛到 OOM 闪退中断任务（索引可稍后重试）。
                     if (MemoryGuard.heapPressure(MemoryGuard.usedHeap(),
                             MemoryGuard.maxHeap())) {
-                        System.gc();
+                        Runtime.getRuntime().gc();
                         if (MemoryGuard.heapCritical(MemoryGuard.usedHeap(),
                                 MemoryGuard.maxHeap()))
                             throw new IllegalStateException(
@@ -11214,6 +11408,33 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                 }
             });
         }
+        private void toolProgress(String text) {
+            jsCallback("window.__toolProgress(" + JSONObject.quote(text) + ")");
+        }
+
+        private String stagedAnalysis(final String ws) throws Exception {
+            File opened = new File(ws, ".opened");
+            String apk = opened.isFile() ? new String(java.nio.file.Files.readAllBytes(
+                    opened.toPath()), "UTF-8").split("\n")[0] : "";
+            final java.util.List<DexIndexCache<DexIndex>.Lease> held =
+                    new ArrayList<DexIndexCache<DexIndex>.Lease>();
+            try {
+                return StagedAnalysis.run(new File(ws), new File(apk),
+                        new File(getCacheDir(), "analysis"), new StagedAnalysis.IndexSource() {
+                    public DexIndex get() throws Throwable {
+                        if (held.isEmpty()) held.add(dexIndexFor(ws));
+                        return held.get(0) == null ? null : held.get(0).get();
+                    }
+                }, new StagedAnalysis.Progress() {
+                    public void stage(int no, int total, String name) {
+                        toolProgress("分阶段分析 " + no + "/" + total + "：" + name);
+                    }
+                });
+            } finally {
+                for (DexIndexCache<DexIndex>.Lease l : held) if (l != null) l.close();
+            }
+        }
+
         /** v5.6.0 深度分析只读工具：overview/duplicates/inheritance/
          * call_path/candidates。重型锁+索引缓存，证据带 dex/pc。 */
         public String deepAnalysis(final String ws, final String mode,
@@ -11222,6 +11443,15 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
             return withHeavyLock("apk_deep_analysis", new java.util.concurrent.Callable<String>() {
                 public String call() {
                     try {
+                        if ("staged".equals(mode)) return stagedAnalysis(ws);
+                        if ("locate".equals(mode))
+                            return DexCatalog.locate(wsDexFiles(ws),
+                                    new File(getCacheDir(), "dexcat"), query, limit,
+                                    new DexCatalog.Progress() {
+                                public void dex(int no, int total, String name) {
+                                    toolProgress("目录检索 " + no + "/" + total + "：" + name);
+                                }
+                            });
                         DexIndexCache<DexIndex>.Lease lease = dexIndexFor(ws);
                         if (lease == null) return "ERROR: 工作区无 classes*.dex";
                         try {
@@ -11232,7 +11462,7 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                             if ("inheritance".equals(m)) return DeepAnalysis.inheritance(idx, query, limit);
                             if ("call_path".equals(m)) return DeepAnalysis.callPath(idx, query, query2, limit);
                             if ("candidates".equals(m)) return DeepAnalysis.candidates(idx, query, limit);
-                            return "ERROR: mode 须为 overview/duplicates/inheritance/call_path/candidates";
+                            return "ERROR: mode 须为 staged/locate/overview/duplicates/inheritance/call_path/candidates";
                         } finally { lease.close(); }
                     } catch (Throwable e) { return dexError("深度分析", e); }
                 }
@@ -11310,6 +11540,16 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
             } catch (InterruptedException e) { return "ERROR: 已取消"; }
             catch (Exception e) { return "ERROR: 最终验收清单失败: " + e.getMessage(); }
         }
+        private boolean heavyAlive() {
+            java.util.List<android.app.ActivityManager.RunningAppProcessInfo> l =
+                    ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE))
+                            .getRunningAppProcesses();
+            if (l == null) return true;
+            for (android.app.ActivityManager.RunningAppProcessInfo p : l)
+                if (p.processName.endsWith(HeavyIsolation.HEAVY_PROCESS)) return true;
+            return false;
+        }
+
         @JavascriptInterface
         public String heavyIsolation(String ws, String argsJson) {
             try { checkInterrupted();
@@ -11325,6 +11565,20 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                 String type = args.optString("taskType", "");
                 if (type.isEmpty()) type = args.optString("tool", "");
                 String action = args.optString("action", "query");
+                if (!"query".equals(action) && !heavyAlive())
+                    HeavyJob.reapLost(new File(getFilesDir(), "heavy"),
+                            System.currentTimeMillis() - 10000L);
+                if ("cancel".equals(action)) {
+                    String taskId = args.optString("taskId", "");
+                    String now = HeavyJob.status(new File(getFilesDir(), "heavy"), taskId);
+                    if (!now.startsWith("PENDING")) return "没有取消，任务不在执行中：" + now;
+                    if (HeavyJob.pendingGen(new File(getFilesDir(), "heavy"), taskId) == null)
+                        return "没有提交过任务 " + taskId;
+                    startService(new Intent(MainActivity.this, HeavyWorkerService.class)
+                            .putExtra(HeavyWorkerService.EXTRA_CANCEL, true)
+                            .putExtra(HeavyWorkerService.EXTRA_TASK_ID, taskId));
+                    return "已请求取消 " + taskId + "，用 action=status 确认结果为 CANCELLED";
+                }
                 if ("status".equals(action)) {
                     String taskId = args.optString("taskId", "");
                     File hd = new File(getFilesDir(), "heavy");
@@ -11368,6 +11622,7 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                     i.putExtra(HeavyWorkerService.EXTRA_PARAMS, params);
                     // 清旧结果+写 pending gen，防 status 读到上一轮同 taskId 假完成
                     File hd = new File(getFilesDir(), "heavy"); hd.mkdirs();
+                    HeavyJob.cleanOld(hd, System.currentTimeMillis() - 7 * 86400000L);
                     new File(hd, taskId + ".result").delete();
                     new File(hd, taskId + ".out").delete();
                     byte[] gb = new byte[12]; new java.security.SecureRandom().nextBytes(gb); StringBuilder gsb = new StringBuilder("g"); for (byte x : gb) gsb.append(String.format(java.util.Locale.ROOT, "%02x", x & 0xff)); String gen = gsb.toString();
@@ -11382,7 +11637,7 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
                         + "）已提交 :heavy 隔离进程 gen=" + gen + "；完成以 action=status 读结果文件+产物哈希+gen 一致为准，未落盘前不得报完成";
                 }
                 if (!"query".equals(action))
-                    return "ERROR: heavy_isolation action 须为 query/submit/status，未执行";
+                    return "ERROR: heavy_isolation action 须为 query/submit/status/cancel，未执行";
                 HeavyIsolation.Plan plan = HeavyIsolation.classify(type);
                 StringBuilder sb = new StringBuilder(plan.report());
                 if (args.has("timeoutMs") || args.has("memoryMb") || args.has("process")) {
@@ -12514,71 +12769,9 @@ String main=PluginController.pluginMainText(name,targetPkg,cls,method);
         }
 
         @JavascriptInterface
-        public void httpPost(final String url, final String headersJson,
-                             final String body, final String id) {
-            final Object token;
-            synchronized (dupHttpLock) {
-                token = httpGate.register(id);
-                if (token == null) {
-                    // 重复 id 排队，不串话回调（见 dupCalls 说明）
-                    java.util.ArrayDeque<Runnable> q = dupHttp.get(id);
-                    if (q == null) {
-                        q = new java.util.ArrayDeque<Runnable>();
-                        dupHttp.put(id, q);
-                    }
-                    if (q.size() >= 8) {
-                        jsCallback("window.__toast && window.__toast("
-                                + JSONObject.quote("重复请求 id 排队已满，"
-                                        + "丢弃一个: " + id) + ")");
-                        return;
-                    }
-                    q.add(new Runnable() {
-                        public void run() {
-                            httpPost(url, headersJson, body, id);
-                        }
-                    });
-                    return;
-                }
-            }
-            new Thread(new Runnable() {
-                public void run() {
-                    boolean ok = false;
-                    int status = 0;
-                    String resp = "";
-                    String respHeaders = "{}";
-                    HttpURLConnection c = null;
-                    try {
-                        c = (HttpURLConnection) new URL(url).openConnection();
-                        httpConns.put(id, c);
-                        c.setRequestMethod("POST");
-                        c.setDoOutput(true);
-                        c.setConnectTimeout(30000);
-                        c.setReadTimeout(3600000);
-                        AiConfigController.applyHeaders(c, headersJson);
-                        OutputStream os = c.getOutputStream();
-                        os.write(body.getBytes("UTF-8"));
-                        os.close();
-                        status = c.getResponseCode();
-                        ok = status >= 200 && status < 300;
-                        respHeaders = AiConfigController
-                                .responseHeadersJson(c);
-                        InputStream in = ok ? c.getInputStream() : c.getErrorStream();
-                        if (in != null) resp = readAll(in);
-                    } catch (Exception e) {
-                        ok = false;
-                        resp = httpGate.isCancelled(token)
-                                ? "已取消" : String.valueOf(e.getMessage());
-                    } finally {
-                        if (c != null) httpConns.remove(id, c);
-                    }
-                    // 走统一终结：FIFO 排队回调 + 启动排队的同 id 请求
-                    emitHttpTerminal(id, token,
-                            "window.__aiCallback && window.__aiCallback("
-                            + JSONObject.quote(id) + "," + ok + "," + status + ","
-                            + JSONObject.quote(resp) + ","
-                            + JSONObject.quote(respHeaders) + ")");
-                }
-            }).start();
+        public void httpPost(String url, String headersJson, String body,
+                             String id) {
+            startHttp(url, headersJson, body, id, false);
         }
     }
 }

@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const WEB = path.join(__dirname, '..', 'app', 'web');
-const src = ['core.js', 'task.js', 'chat.js', 'agent.js', 'loop.js']
+const src = ['core.js', 'task.js', 'policy.js', 'request.js', 'chat.js', 'agent.js', 'closedloop.js', 'delivery.js', 'longtask.js', 'loop.js']
   .map(f => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n');
 
 function makeEl(id) {
@@ -197,7 +197,7 @@ test('流式看门狗宽限收尾不永久 busy、不 fallback 再发', async ()
   sandbox.sendChat('问题');
   const r = sandbox.activeReq;
   assert(r, '未启动');
-  r.lastChunkAt = Date.now() - 20000; /* 看门狗下一拍触发 */
+  r.lastChunkAt = Date.now() - 200000; /* 看门狗下一拍触发 */
   assert(await waitFor(() => !sandbox.activeReq, 4000), '看门狗取消后永久 busy');
   assert(rec.http.length === 1, '看门狗后 fallback 再发请求 http=' + rec.http.length);
   assert(/未确认/.test(r.doneLabel + r.answer),
@@ -359,13 +359,13 @@ test('Reviewer 半截不覆盖主答 partial', async () => {
       setTimeout(() => {
         if (sys.includes('Planner（规划角色）')) {
           sb.__aiStream(id, 'chunk', 200,
-            sse('```json\n[{"id":"s1","title":"定位","tool":"analyze"}]\n```'));
+            sse('```json\n[{"id":"s1","title":"定位","tool":"analyze"}]\n```') + 'data: [DONE]\n');
           sb.__aiStream(id, 'done', 200, '');
         } else if (sys.includes('Reviewer（审查角色）')) {
           sb.__aiStream(id, 'chunk', 200, sse('verdict: pass 审查半截'));
           /* 不 done：模拟审查中被杀 */
         } else {
-          sb.__aiStream(id, 'chunk', 200, sse('主答完成XYZ'));
+          sb.__aiStream(id, 'chunk', 200, sse('主答完成XYZ') + 'data: [DONE]\n');
           sb.__aiStream(id, 'done', 200, '');
         }
       }, 0);
@@ -469,7 +469,7 @@ test('v4.2.3 C1 看门狗宽限不误杀 fallback 非流式长回答', async () 
   sandbox.HTTP_GRACE_MS = 150;
   sandbox.sendChat('问题');
   const r = sandbox.activeReq;
-  r.lastChunkAt = Date.now() - 20000; /* 看门狗下一拍触发并起宽限计时器 */
+  r.lastChunkAt = Date.now() - 200000; /* 看门狗下一拍触发并起宽限计时器 */
   assert(await waitFor(() => r.watchdogGraceTimer, 3000), '看门狗宽限计时器未启动');
   sandbox.__aiStream(streamId, 'cancelled', 0, ''); /* Java 确认取消 -> fallback */
   assert(r.fellBack, '未进入 fallback');
