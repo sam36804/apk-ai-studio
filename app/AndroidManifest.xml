@@ -71,6 +71,7 @@
             </intent-filter>
         </activity>
         <service android:name=".KeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>
+        <service android:name=".HeavyWorkerService" android:exported="false" android:process=":heavy"/>
         <!-- 现代 LSPosed 模块：META-INF/xposed/module.prop + java_init.list + scope.list -->
         <provider android:name="io.github.libxposed.service.XposedProvider"
             android:authorities="com.lvmancang.apkaistudio.XposedService"

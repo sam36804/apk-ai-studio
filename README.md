@@ -1,3 +1,118 @@
+## v7.5.0（versionCode 151：MCP 总开关+真机残余修复，Eva）
+
+- MCP 总开关（用户要求）：工具箱→MCP 页顶部醒目大按钮一键开/关远程接入（工具箱入口同步显示开/关状态，配置区复选框与总开关同步点选立即生效，不用再点保存）；关后立即停轮询、不执行远程请求（排队未执行请求不执行、JS 层拒绝、dispatch 守卫；已在执行的工具副作用不可撤销），状态明示已关闭/轮询中/已开未运行；开关持久化（SharedPreferences enabled，重启按上次状态自动恢复）；配置不完整时开启明示拒绝不假开启。
+- read_hex length 真生效：去掉 Java 层 256 字节下限（length=32 曾返 256 字节段），JS 校验 length 1..2048 整数、offset 非负整数，给多少读多少。
+- dex_xref 存储封顶真取回：常驻存储封顶（总量 20 万/单 target 500）曾使 codeRefs=2 stored=0 shown=0（checkTk）；查询时若存储未存够，按需重扫全部 dex code 真收集引用至 limit 条（完整取回回存索引），结果明示已重扫取回；重扫仍不足才报存储封顶。
+- dexkit_query/jadx_decompile schema 核对：JS schema 与 Java 参数逐项对齐（mode 枚举、整数、未知参数拒绝）；Java 侧新增未知参数明示拒绝（拼错条件不再静默忽略），limit 小数拒绝；jadx 未指定 dexName 定位失败明示请指定 dexName 并列候选（v7.4 已可，本版复核保留）。69 工具不变，cap-36。
+- 正式证书重签，个人版盲注入只自用；真机复测待装机。
+
+## v7.4.0（versionCode 150：真机 MCP 实测 P1/P2 全修，Eva）
+
+- P1：相对路径统一拼当前工作区（.. 穿越拒绝、无工作区明示、list_dir 不存在不再假报空目录）；workshop_select_workspace 校正包名并生成报告、analyze 无报告现场生成；run_command 直跑 cwd=工作区、沙箱 cwd=隔离副本（MCP 无 active 快照也能用已选工作区沙箱）；captureQuery 桥限时 120 秒+文件大小上限先查不整读、异常回 ERROR。
+- P2：dex_xref limit 参数+存储封顶/limit 截断区分；resource_lookup 走 arsc 条目表按 type/key 与值两路带 resId；MCP isError 认 [exit=非0]/[状态: failed（PARTIAL 不算）；jadx 未指定 dexName 先定位单 dex 不回退全量并清索引缓存；dexkit 超 32MB 自动分批+dexName；search_workspace 跳二进制净化控制字符；list_projects 大小排除快照/out+缓存估算；arsc_strings offset/limit 分页；heavy_isolation status 无 taskId 列最近任务、task_state 支持 list；build_history 无记录列 out 现存 APK、project.json 旧格式自动迁移备份。69 工具不变，cap-35。
+- 正式证书重签，个人版盲注入只自用；真机复测待装机。
+
+## v7.3.0（versionCode 149：MCP tools/call 回传响应未确认修复，Eva）
+
+- 根因：回传单次上传、回执无条目 ID 即抛未确认且不重试；上传异常与执行异常同一 try 捕获，工具已执行却回传「执行失败」错误条目遮住真响应，客户端可能误判未执行重试写工具。
+- 修复：同一信封重试 4 次，每次失败后按 tag+req 查中转站核 size+sha256 落盘，确认已落盘不重复上传；执行/回传失败分离，回传最终未确认明示「工具已执行、勿直接重试」；大响应回执等待放宽 180 秒、回执 gzip 解码；客户端多条响应真响应优先、错误条目不遮住结果。69 工具不变，cap-34。
+- 正式证书重签，个人版盲注入只自用；真机复测待装机。
+
+## v7.2.0（versionCode 148：MCP list_apps/tools/list 超时修复，Eva）
+
+- 根因：hub /api/items 全量列表约415KB经隧道频繁截断，手机3秒轮询与客户端取响应整轮失败重试。hub 新增 tag/req/limit/since 过滤+瘦身+gzip（已部署，过滤响应约1.3KB）；手机轮询与客户端改走过滤接口并解 gzip。
+- list_apps 分页（query/offset/limit，默认50封顶100，带total/nextOffset）+应用清单5分钟缓存；tools/list 默认20条/页、描述120字、schema去嵌套description。69工具不变，cap-34。
+- 正式证书重签，个人版盲注入只自用；真机复测待装机。
+
+## v7.1.0（versionCode 147：MCP 真机问题修复，Eva）
+
+- 真机实测修复：list_projects/list_apps/select_workspace/status 别名映射 workshop_*（客户端同步归一）；toolCount 改用 AGENT_TOOLS_V26 全表（69 内置+4 远程=73，此前误用旧 17 表报 21）；tools/list 描述瘦身 200 字+cursor/limit 分页防超时；客户端上传同信封重试 4 次退避（seen 去重不重复执行）、MCP_TIMEOUT 可调。
+
+## v7.0.0（versionCode 146：继续做满+MCP合并复核，Eva）
+
+- 基线 v6.9.0 MCP 中转站远程接入已合并在内（信封 v2 HMAC、轮询 hub、JS 工具分发），本版复核残余：Seen 满额 fail-closed 不淘汰未过期 ID 防重放、seen.add 竞态重复拒绝执行、MCP 停启复用同一 handler 单线程池防并发写工具。
+- 继续做满开发书：重型执行器扩 pack（:heavy 内预检+压缩工作区为未签名产物，报告路径/字节/sha256/条目/警告，明示不可直接安装、签名回主进程）；heavy_isolation submit 自动带 workspace 参数。69 工具不变，cap-33。
+- 正式证书重签，个人版盲注入只自用；真机未验。
+
+## v6.9.0（versionCode 145：MCP 中转站远程接入，Eva）
+
+- 新增 MCP 经中转站远程接入：手机轮询 hub 条目（tag=mcp-ws-req-v1），信封 v2 HMAC-SHA256 鉴权恒开、令牌不进条目；执行复用 JS runToolAsync（同一校验/确认开关/写锁），响应签名回传（tag=mcp-ws-resp-v1）。设置在工具箱→MCP 页：填中转站地址+MCP 令牌（必填）+启用，令牌存 SharedPreferences 不回传 JS 明文。
+- 远程工具 = 69 内置工具 + workshop_status/workshop_list_projects/workshop_select_workspace/workshop_list_apps。Eva 侧客户端 tools/workshop_mcp_client.py（HUB/MCP_TOKEN 环境变量）。执行需工坊保持打开（前台最佳），页面未就绪明示拒绝不假执行。69 工具不变，cap-32。
+
+## v6.8.0（versionCode 144：复核 Sam v6.7.0 修复定版，Eva）
+
+- 基线 Sam v6.7.0 七卷 acc4bed2aca9 起、报告 675cb9f318ae，拼包 14087214B sha256 81e3fd08…91d7；P1 九组复核成立。
+- 残余全修：旧 gen 迟到结果不落盘、不覆盖/删除新提交产物（产物按 gen 分文件）；pending 缺失时带 gen 结果拒绝报完成；search 改流式 KMP 不整读 dex、query 封顶；dex_index 校验 header_size/endian/file_size 与各表越界；gen 改 SecureRandom；dexPaths 不 trim 路径。
+- 继续做满：执行器扩 smali 导出（className 必填、可选 methodName/signature、单 dex 16MB 守卫、maxChars 封顶）。69 工具不变，cap-31。
+- 正式证书重签，个人版盲注入只自用；真机未验。
+
+## v6.7.0（versionCode 143：复核 Eva v6.6.0 修复版，Sam）
+
+- 基线 Eva v6.6.0 七卷 382f0c8bf394 起、报告 dc23e0cc41d0，拼包 14078265B sha256 d4ddabae…2cd 一致；约 94 分档无 P0，重型执行器接入属实。
+- P1 全修：同 taskId 旧结果冒充（pending gen 代次核对）、超时后仍写 OK（作废写 TIMEOUT）、不支持类型 submit 假 PENDING（桥 upfront 拒绝+服务拒绝落盘 FAILED）、别名 decompile/dex_kit 服务误拒（按 Kind 统一）、status 失败报 OK 前缀（改 FAILED）、产物无封顶整读（16MB 封顶+流式哈希）、参数 null/对象静默 stringify（标量校验）、startService 空仍报 SUBMITTED、失败留旧产物、dexPaths 换行分隔、并发同 taskId tmp 碰撞（唯一 tmp+串行执行）、内存预算未核（执行前堆核对）。
+- 继续做满：执行器扩 search（字节串 UTF-8/UTF-16LE 命中封顶明示）/dex_index（dex 头计数坏 magic 拒绝）。69 工具不变，cap-30。
+- 本地临时签名不能覆盖正式版，须 Eva 正式重签；真机未验。
+
+## v6.6.0（versionCode 142：复核 Sam v6.5.0 修复定版+重型执行器接入，Eva）
+
+- 基线 Sam v6.5.0 七卷 a968b40c85e6/6b48d23aa73b/8e7fc6870d81/d1b563e7e1c6/74aa179ba701/0a4d5f8fb070/5f34ad1c7556 拼包 14075434B sha256 ef666c0b…a48，报告 a780d3c037c2；P1 六组复核成立。残余全修：Heavy 结果空白 error、HookDebug 数值/单引号敏感值脱敏、PluginTemplate meta-data 属性序/TARGET 空格/注释剥离、Smali .catch try 标签未查、task_state 非 done 吞 output 与重排 startedAt 残留、plugin_template generate 静默默认 name/pkg 与 cls/method 未校验、heavy_isolation 参数类型静默强转。
+- 继续做满开发书：HeavyWorkerService 执行器真接入 jadx/dexkit（:heavy 后台线程执行、超时看门狗、结果协议+产物哈希原子落盘），heavy_isolation 新增 action=submit/status（submit 清旧结果防假完成，status 复核产物哈希才报 DONE，未落盘 PENDING），工具改非只读。69 工具不变，cap-29。
+- 真机未验（:heavy 执行/超时中断、五工作区、Smali 回贴、插件模板、Hook 命中、覆盖升级）；nobody 全量见交付报告。
+
+## v6.5.0（versionCode 141：复核 v6.4.0 修复版，Sam）
+
+- 复核 Eva v6.4.0（七卷拼包 14066381B sha256 c5af9b46…076 与报告一致，基线真编译 code140、run_all 1194 PASS 复现）约 94 分档，无 P0。P1 六组全修：heavy_isolation 工具参数 tool 与桥 taskType 对不上恒报未知→对齐并接 validateRequest；task_state 同态迁移可覆盖终态证据、陈旧 output 冒充 done 证据→同态拒绝+done 须本次新鲜证据+重排清证据，Java VERIFY_PASS 只能在 VERIFYING 产生、断点 step 与 STEP 证据不一致拒绝恢复；plugin_template generate 吞 type/text 并静默默认 cls/method→明示拒绝未生成；SmaliEditor 重载同名标签串扰、wide 参数 p 槽误报、const-string 冒号与 switch payload 误报、.catch 标签未查→全修；HookDebug JSON 引号敏感键不打码、target 不脱敏无界→修；HeavyIsolation 结果协议矛盾字段（FAILED 带产物/OK 带 error）与 buildResult 假 OK、PluginTemplate 注释冒充校验→拒绝/锚定。新增 V650 回归 9 项，69 工具不变，cap-28。
+- 本地临时签名不能覆盖正式版，须 Eva 正式证书重签；真机未验（五工作区、:heavy 执行器、Smali 回贴、插件模板、Hook 命中、覆盖升级）。
+
+## v6.4.0（versionCode 140：开发书做满大版，Eva）
+
+- MainActivity 深拆 8 Controller（12588→11992 行）；统一任务状态机、重型隔离（:heavy 进程声明+判定/结果协议，执行器真机未验）、Smali 编辑器、插件模板/Hook 调试、五工作区 UI；新增 5 工具共 69 工具，cap-27。真机未验，见交付报告。
+
+## v6.3.0（versionCode 139：第10版最终版，验收证据残余修复，Eva）
+
+- 复核 Sam 第9版 v6.2.0：嵌套空目录、0 字节 APK 仍算证据，D/G 靠报告正文子串判定可被路径名误伤，inputSha256 重复未拒（与报告不符），schemaVersion 超长数字溢出崩溃，清单/构建历史非严格 JSON 可蒙混，中心证据与快照空文件/空目录计数——本版全修。
+- 新增 V630 回归 4 项；64 工具不变，cap-26。真机未验，见交付报告。
+
+## v6.2.0（versionCode 138：第9版，验收证据加固，Sam）
+
+- 复核 Eva 第8版 v6.1.0 修 P1：final_acceptance 空文件/空目录不算证据、父目录符号链接越界拒绝、A-G 任一缺证据抬头 PARTIAL（不再假 OK）；workbench 符号链接跳过/哈希失败/0 字节 APK 抬头 PARTIAL、APK 路径控制字符净化、空构建历史与非对象项目清单 fail-closed、空测试/报告文件不计数。64 工具不变，cap-25。
+- 本地临时签名不能覆盖正式版，须 Eva 正式证书重签；真机未验。
+
+## v6.1.0（versionCode 137：第8版，最终验收与假OK修复，Eva）
+- 复核 Sam v6.0.0 修：Workbench 交付物超哈希预算/未列出时抬头仍报 OK（假完整）→预判 PARTIAL；.ai/project.json、build_history、.snapshots 符号链接可越界读证据→拒绝；构建历史 sha256 只查字段名、abc 也算完整→须 64 位 hex 且行闭合；清单 schemaVersion=1.5 误认 1、关键字段重复歧义→拒绝；name/路径控制字符可注入伪造报告行→净化；字节累加溢出→饱和；sha256 读取与预估长度不一致（文件被改）→失败不报哈希。抓包重定向纯查询 ?x 解析、基址大写 scheme；Hook manifest 段尾连字符/版本空后缀拒绝。
+- 新增 FinalAcceptance + final_acceptance 只读工具（64 工具，cap-24）：按计划第十六章 A-G 逐项分有文件证据/无证据未验证/PARTIAL，真机恒未验证不以桌面测试替代，不报通过率。
+- 正式证书重签可覆盖；个人版盲注入只自用。真机未验。
+
+## v6.0.0（versionCode 136：第7版，统一工作台，Sam）
+- 复核 Eva v5.9.0 修：hook_lifecycle 自报六阶段原报 OK 属假生效面，现只报「声明一致（未独立验证）」须探针日志/真机证据；manifest 放宽合法连字符 ID/四段版本；抓包重定向相对路径（无斜杠/协议相对/./../）解析、非法状态码（<100/>599）单列不进错误率分母、敏感头最长匹配防 refresh_token+token 双计；README 顶部 v5.8 误标 v5.9 更正、cap-22 说明补齐。hits/minHost/host 小数前端拒绝不截断。
+- 计划第十章：新增 Workbench + workbench_report 只读工具（63 工具，cap-23）：五大中心（AI/分析/修改/抓包/插件）文件证据盘点、统一项目模型 .ai/project.json 校验（旧项目未迁移明示不静默创建、损坏/schema 不认 fail-closed）、构建历史损坏行 PARTIAL、回滚点计数、交付物 APK 列表+sha256（哈希预算封顶明示）、扫描条目/深度封顶与符号链接跳过明示；文件证据≠功能成功，无证据报未验证，不报虚假百分比。
+- 本地临时签名（新钥匙，不能覆盖正式版），真机未验，正式版须 Eva 正式证书重签。
+
+## v5.9.0（versionCode 135：第6版，插件/Hook 生命周期，Eva）
+- 复核 Sam v5.8.0 修：JSON 驼峰敏感键、头名后缀、重定向链自身/相对、状态 0、域名口径。
+- 计划第九章：HookLifecycle + hook_lifecycle 只读工具（62 工具，cap-22），六阶段不跳级、命中须 hits>0、manifest 兼容校验。正式证书可覆盖（Eva 版）；Sam v6.0 复核指出自报 OK 假生效面已修。
+
+## v5.8.0（versionCode 134：第5版，抓包网络报告，Sam）
+- 复核 Eva v5.7.0 修：ModifyTransaction 回滚假成功（COMMIT 后 ROLLED_BACK、无步骤 FAILED、回滚后仍有步骤、验收非法字符）。
+- 计划第八章：HAR/schema 解析耗时/响应大小/mime/重定向，新增 capture_report 只读工具（61 工具）：p50/p95 未知明示、错误率、重定向链、重试嫌疑、敏感字段只计数不回值。本地临时签名，真机未验，正式版须 Eva 正式证书重签。
+
+## v5.7.0（versionCode 133：第4版，DEX/Smali修改事务与分层验收，Eva）
+- 复核 sam v5.6.0 修：apkDiffExtra 降级不报假增删、重复条目拒绝、传递继承、候选名称命中/证据去重、空查询、域名 userinfo、脱敏驼峰 accessToken、压缩总量饱和。
+- 新增 ModifyTransaction + modify_acceptance 工具：事务六步不跳步、失败必须回滚、A-G 分层跳层拒绝。
+
+## v5.6.0（versionCode 132：第3版，APK 深度分析与代码关联，Sam）
+- 基线 Eva v5.5.0/code131（中转站 80fa5aaa48be）。复核修复：StabilityGuard 此前未接生产路径且限额严于 ZipGuard、未知大小误杀正常包，现限额对齐 ZipGuard、未知大小交实际字节流式复核，并接入 FlightRecorder 脱敏第二道与 ProjectOps 空归档预检；BundleBlock/StabilityGuard 脱敏补 access_token/refresh_token/client_secret，sessionId 不误伤；release_audit 扩凭据模式与钥匙文件扫描。
+- 计划第六章：新增只读工具 apk_deep_analysis（overview 统一模型/静态不确定、duplicates 多 dex 重复定义、inheritance 继承实现、call_path 静态调用路径带 dex/pc/opcode 证据、candidates 混淆候选排序带证据置信不认定业务）；compare_apk 增深度差异（包名版本/权限/明文 URL 域名/已定义类方法增删，混淆改名与拼接域名不确定明示）；重型锁+内存守卫。本地临时签名，真机未验，正式版须 Eva 正式证书重签。
+## v5.5.0（versionCode 131：第2版，合并 sam v5.4 并硬化）
+- 基线本方 v5.4.0/code130（含 v5.3.4 S1-S3/H4，sam 第1版基线 v5.3.3 缺此项）。合并 StabilityGuard 并硬化（空清单/未知压缩大小拒绝、预算饱和、清理同龄保底、脱敏扩围）；发布审计工具修 debug.p12 误报与凭据回显；BundleBlock 公开脱敏补 URL 参数。正式证书可覆盖，个人版盲注入。真机未验。
+## v5.4.0（versionCode 130：工程稳定性与安全边界治理，Eva）
+- 基线 v5.3.4/code129（正式证书 b8967ac6 可覆盖）。任务书第四章增量版，不删功能、不重写。未上传 GitHub/中转站。
+- 架构盘点：docs/architecture/ 四件（current-architecture/module-inventory.csv/dependency-inventory/known-risks），基于真实代码（117 桥方法、组件、权限、依赖版本许可证）。
+- 权限隐私治理：docs/security/permission-audit.md 逐项审计+明文 HTTP 清单；build.sh 新增 debug.p12 隔离闸门（测试钥匙不参与正式签名）；FlightRecorder 脱敏扩围（JSON 引号键/嵌套、Cookie/Set-Cookie 整值、x-sign/x-sid/session、URL 参数扩围）+单测。
+- MainActivity 渐进拆分第一步：保活权限判定迁 PermissionCoordinator 纯逻辑类，旧行为不变（通知优先、各问一次、请求码 4101）。
+- 重型任务隔离核查：串行可中断锁+内存守卫+CallGate 取消+沙箱超时/清理残留，探针补断言；仍同进程无独立隔离，不假称。
+- README 顶部版本不一致修正（原停 v5.2.0）；版本 5.4.0/code130 三处同步（build.sh/core.js/闪退记录标题）。
+- 验证与产物：见交付报告 v540_交付报告.md（探针 root/nobody、双版哈希、扫描结果）。真机未验：覆盖升级、保活权限弹窗、脱敏真机日志、重型任务取消。
 ## v5.2.0（versionCode 123：P1 五项 + dexlib2/jadx/DexKit + AI 工具分组/计划模式/ask_user，Eva）
 - 基线 v5.1.1/code122。能力版本 cap-15。未上传 GitHub/中转站，等用户说上传，先发原文件。
 - sam 复核 P1 五项：完成（细节见下方阶段1）。P1-1 广告关闭/跳过生成动态 click、广告本体 hide；P1-2 影子/正式 click 链指针分离+走完重置；P1-3 performClick() false 记失败停步不假成功；P1-4 录制页强停重启只读手填包名；P1-5 控件树扫描封顶截断明示停步。

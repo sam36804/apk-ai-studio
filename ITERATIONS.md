@@ -1,3 +1,11 @@
+## v7.5.0（versionCode 151：MCP 总开关+真机残余修复，Eva）
+- 基线 v7.4.0/code150。工具箱→MCP 页顶部醒目总开关一键开/关远程接入（入口状态同步、持久化、关后停轮询不执行含排队请求、配置不完整开启明示拒绝）；read_hex length 去 256 下限真生效（1..2048 校验）；dex_xref 存储封顶按需重扫 code 真取回引用（stored=0/shown=0 修复）；dexkit 未知参数 Java 侧明示拒绝、jadx/dexkit schema 核对。69 工具不变，cap-36。
+- 验证与未验见交付报告（真机未验，装后复测开关/read_hex/dex_xref）。
+
+## v7.4.0（versionCode 150：真机 MCP 实测 P1/P2 全修，Eva）
+- 基线 v7.3.0/code149。修相对路径/select 包名报告/run_command cwd/capture 限时四项 P1 与 dex_xref/resource_lookup/isError/jadx/dexkit/search/list_projects/arsc 分页/heavy+task_state/build_history+project.json 迁移十项 P2，细节见 README 顶部与 v740 交付报告。
+- 验证与未验见交付报告（真机未验，装后按复测清单逐项复测）。
+
 ## v5.1.1（versionCode 122：悬浮窗录制独立页，Eva）
 - 基线 v5.1.0/code121。用户反馈：工具箱点「悬浮窗录制」跳转到插件中心。根因入口 onclick 写成 openPluginCenter()，录制卡又埋在插件中心里、目标包名还要用下方插件表单的输入框。
 - 修复：新增独立页 page-recorder，工具箱入口改 openRecorder() 直达；录制页自带目标包名输入（已选应用自动带入）、建录制插件/导入生成规则/强停重启目标，插件中心只留入口按钮管已生成插件开关与编辑；recorderResult/recPkg 全局唯一 id，页标题与底栏归工具箱。
