@@ -1498,18 +1498,37 @@ public final class InjectGuard {
                 && Pattern.compile("\\b(install|uninstall|clear|enable|"
                         + "disable|grant|revoke|set-install|suspend|"
                         + "unsuspend|hide|unhide|set-permission-flags|"
-                        + "create-user|remove-user)\\b").matcher(rest).find())
+                        + "create-user|remove-user|compile|trim-caches|"
+                        + "set-home-activity|reconcile|install-create|"
+                        + "install-write|install-commit|install-abandon|"
+                        + "set-installer|set-staged-installer|snapshot|"
+                        + "rollback)\\b").matcher(rest).find())
             return "pm/cmd package 安装或改包状态命令（" + shown + "）";
         if ("cmd".equals(base) && Pattern.compile(
-                "^appops\\s+set\\b|^deviceidle\\s+whitelist\\s+\\+")
+                "^appops\\s+(set|reset)\\b"
+                + "|^deviceidle\\s+(whitelist\\s*[+-]|enable|disable"
+                + "|force-idle|unforce|step)\\b"
+                + "|^wifi\\s+set-|^power\\b|^statusbar\\b"
+                + "|^notification\\s+post\\b"
+                + "|^role\\s+(add|remove|clear)\\b"
+                + "|^clipboard\\b|^input\\b|^activity\\b|^window\\b"
+                + "|^display\\b|^thermalservice\\b"
+                + "|^jobscheduler\\s+(schedule|trigger|cancel)\\b"
+                + "|^alarm\\s+set\\b|^settings\\b")
                 .matcher(rest).find())
-            return "cmd 改应用权限/白名单状态（" + shown + "）";
+            return "cmd 改系统/应用状态命令（" + shown + "）";
         if ("content".equals(base) && Pattern.compile(
-                "^(insert|update|delete)\\b").matcher(rest).find())
+                "^(insert|update|delete|call)\\b").matcher(rest).find())
             return "content 写数据命令（" + shown + "）";
-        if ("am".equals(base) && Pattern.compile("^instrument\\b")
+        if ("am".equals(base) && Pattern.compile(
+                "^(broadcast|startservice|start-foreground-service"
+                + "|instrument|send-trim-memory|profile|dumpheap"
+                + "|set-debug-app|clear-debug-app|monitor"
+                + "|track-associations|to-uri|to-intent-uri"
+                + "|switch-user|start-user|stop-user)\\b")
                 .matcher(rest).find())
-            return "am instrument 执行测试包（" + shown + "）";
+            return "am 广播/服务/调试等改状态命令（注入模式只放行 "
+                    + "force-stop/kill/start）（" + shown + "）";
         if (Arrays.asList("rm", "mv", "cp", "rsync", "install", "ln",
                 "shred").contains(base)) {
             // 解析操作数与目标目录选项：cp -t <ws> src 的目标是 -t 的
@@ -1677,6 +1696,14 @@ public final class InjectGuard {
         if ("date".equals(base)
                 && optionWrite(tokens, j + 1, "dru", "s", "set"))
             return "date -s/--set 改系统时间";
+        if ("date".equals(base)) {
+            // date MMDDhhmm[.ss] 位置参数直接改系统时间（无 -s 也写）
+            for (int i = j + 1; i < tokens.length; i++) {
+                String t = unquote(tokens[i]);
+                if (t.matches("[0-9]{8,12}(\\.[0-9]{1,2})?"))
+                    return "date 位置参数改系统时间（" + t + "）";
+            }
+        }
         if ("unzip".equals(base)
                 && !Pattern.compile("(^|\\s)-[a-zA-Z]*[lp]").matcher(rest).find())
             return "unzip 解包写文件（只读请用 unzip -l/-p）";
@@ -1723,8 +1750,9 @@ public final class InjectGuard {
         if (".".equals(base) || "source".equals(base))
             return "source 执行脚本文件（注入模式不放行）";
         if ("settings".equals(base)
-                && Pattern.compile("(^|\\s)put\\b").matcher(rest).find())
-            return "settings put 改系统设置";
+                && Pattern.compile("(^|\\s)(put|delete|reset)\\b")
+                        .matcher(rest).find())
+            return "settings put/delete/reset 改系统设置";
         if (Arrays.asList("setprop", "mount", "reboot", "svc",
                 "setenforce", "iptables", "dpm", "locksettings")
                 .contains(base))

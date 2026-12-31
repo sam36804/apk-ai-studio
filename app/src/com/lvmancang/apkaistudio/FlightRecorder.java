@@ -120,15 +120,20 @@ final class FlightRecorder {
         return t + " +" + (System.currentTimeMillis() - startMs) + "ms";
     }
 
-    // ---- 脱敏 ----
+    // ---- 脱敏（v5.4.0 补：JSON 引号键/嵌套、Cookie/Set-Cookie 整值、
+    // x-sign/x-sid/session、URL 参数扩围；大小写不敏感）----
+    private static final Pattern P_COOKIE = Pattern.compile(
+            "(?i)(\"?set-cookie\"?|\"?cookie\"?)(\\s*[:=]\\s*\"?)[^\\r\\n\"]+");
     private static final Pattern P_KV = Pattern.compile(
-            "(?i)(api[_-]?key|apikey|authorization|access[_-]?token"
-            + "|refresh[_-]?token|token|password|passwd|secret|bearer)"
-            + "(\\s*[:=]\\s*|\\s+)([^\\s,;\"'\\]}]+)");
+            "(?i)(\"?)(api[_-]?key|apikey|authorization|access[_-]?token"
+            + "|refresh[_-]?token|token|password|passwd|secret|bearer"
+            + "|x-sign|x-sid|session)(\"?)(\\s*[:=]\\s*|\\s+)(\"?)([^\\s,;&\"'\\]}]+)");
     private static final Pattern P_SK = Pattern.compile(
             "(?i)\\b(sk|ghp|gho|github_pat|xox[baprs])[-_][A-Za-z0-9_\\-]{8,}");
     private static final Pattern P_URLQ = Pattern.compile(
-            "(?i)([?&](?:key|token|api_key|apikey|password|secret)=)"
+            "(?i)([?&](?:key|token|api[_-]?key|apikey|password|passwd"
+            + "|secret|access[_-]?token|refresh[_-]?token|session"
+            + "|x-sign|x-sid|authorization|cookie)=)"
             + "[^&\\s\"']+");
 
     private static final Pattern P_BEARER = Pattern.compile(
@@ -140,11 +145,13 @@ final class FlightRecorder {
         if (s == null) return "";
         // Bearer 先行：否则 Authorization: Bearer xxx 只打码 Bearer 一词漏令牌
         s = P_BEARER.matcher(s).replaceAll("Bearer ***");
-        s = P_KV.matcher(s).replaceAll("$1$2***");
+        s = P_COOKIE.matcher(s).replaceAll("$1$2***");
+        s = P_KV.matcher(s).replaceAll("$1$2$3$4$5***");
         s = P_SK.matcher(s).replaceAll("$1-***");
         s = P_URLQ.matcher(s).replaceAll("$1***");
         s = P_USERINFO.matcher(s).replaceAll("$1***@");
-        return s;
+        // v5.6.0 StabilityGuard 接入生产路径作第二道脱敏
+        return StabilityGuard.scrubLog(s);
     }
 
     static String truncate(String s, int max) {

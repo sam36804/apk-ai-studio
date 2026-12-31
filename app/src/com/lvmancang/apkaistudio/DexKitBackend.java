@@ -70,6 +70,31 @@ final class DexKitBackend {
         }
     }
 
+    /** v7.4.0 分批规划：每批总量 ≤MAX，单 dex 超限单独成批并由
+     *  调用方明示拒绝该批。返回批列表（纯逻辑桌面可测）。 */
+    static java.util.List<java.util.List<File>> planBatches(
+            java.util.List<File> dexFiles) {
+        java.util.List<java.util.List<File>> batches =
+                new java.util.ArrayList<java.util.List<File>>();
+        java.util.List<File> cur = new java.util.ArrayList<File>();
+        long curBytes = 0;
+        for (File f : dexFiles) {
+            long len = f.length();
+            if (!cur.isEmpty() && curBytes + len > MAX_TOTAL_BYTES) {
+                batches.add(cur);
+                cur = new java.util.ArrayList<File>();
+                curBytes = 0;
+            }
+            cur.add(f);
+            curBytes += len;
+        }
+        if (!cur.isEmpty()) batches.add(cur);
+        return batches;
+    }
+    static long totalBytes(java.util.List<File> fs) {
+        long t = 0; for (File f : fs) t += f.length(); return t;
+    }
+
     private static String p(Map<String, String> params, String key) {
         if (params == null) return "";
         String v = params.get(key);
@@ -82,8 +107,27 @@ final class DexKitBackend {
 
     /** 参数校验（纯逻辑，桌面探针可跑，不碰 native）。
      *  返回 null=通过，否则为可直接回模型的错误文案。 */
+    /** v7.5.0 已知参数全集（与 JS schema 逐项对齐；mode 亦在
+     *  params 内）。未知参数明示拒绝，不静默忽略拼错的条件。 */
+    static final java.util.Set<String> KNOWN_PARAMS =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    "mode", "nameContains", "superClass", "interfaceName",
+                    "usingString", "declaredClass", "returnType",
+                    "paramTypes", "targetClass", "targetMethod",
+                    "targetSignature", "searchPackages", "dexName",
+                    "limit"));
+
     static String validate(String mode, Map<String, String> params) {
         if (mode == null) mode = "";
+        if (params != null)
+            for (String k : params.keySet())
+                if (!KNOWN_PARAMS.contains(k))
+                    return "dexkit_query 未知参数 " + k
+                            + "，已拒绝未执行（可用: mode/nameContains/"
+                            + "superClass/interfaceName/usingString/"
+                            + "declaredClass/returnType/paramTypes/"
+                            + "targetClass/targetMethod/targetSignature/"
+                            + "searchPackages/dexName/limit）";
         if (clampLimit(p(params, "limit")) < 0)
             return "dexkit_query 参数 limit 须为整数（1.." + MAX_LIMIT + "）";
         if ("find_class".equals(mode)) {
@@ -200,18 +244,69 @@ final class DexKitBackend {
         if (err != null) throw new IllegalArgumentException(err);
         if (dexFiles == null || dexFiles.isEmpty())
             throw new IllegalArgumentException("工作区无 classes*.dex，未查询");
-        long total = 0;
-        for (File f : dexFiles) {
+        for (File f : dexFiles)
             if (f == null || !f.isFile())
                 throw new IllegalArgumentException("dex 文件不存在: " + f);
-            total += f.length();
+        String dexName = p(params, "dexName");
+        List<File> selected = dexFiles;
+        if (!dexName.isEmpty()) {
+            selected = new ArrayList<File>();
+            StringBuilder cand = new StringBuilder();
+            for (File f : dexFiles) {
+                if (cand.length() > 0) cand.append(", ");
+                cand.append(f.getName());
+                if (f.getName().equals(dexName)) selected.add(f);
+            }
+            if (selected.isEmpty())
+                throw new IllegalArgumentException(
+                        "指定 dexName=" + dexName + " 不在工作区，未查询；"
+                        + "候选: " + cand);
         }
+        long total = totalBytes(selected);
+        if (total <= MAX_TOTAL_BYTES)
+            return queryBatch(selected, mode, params, usedBytes, maxBytes);
+        // v7.4.0 总量超限自动按 dex 分批合并，不再整拒
+        List<List<File>> batches = planBatches(selected);
+        StringBuilder sb = new StringBuilder();
+        sb.append("[DexKit 分批查询] 输入 ").append(selected.size())
+          .append(" dex/").append(total).append(" 字节超单批上限 ")
+          .append(MAX_TOTAL_BYTES).append("，已分 ").append(batches.size())
+          .append(" 批逐批查询合并（每批 limit 独立，跨 dex 联合语义"
+                  + "降为分批并集；find_caller 跨批调用方可能漏，"
+                  + "可用 dexName 指定单 dex 复核）\n");
+        int bi = 0;
+        for (List<File> batch : batches) {
+            bi++;
+            long bt = totalBytes(batch);
+            sb.append("-- 批次 ").append(bi).append("/").append(batches.size())
+              .append("：");
+            for (File f : batch) sb.append(f.getName()).append(' ');
+            sb.append("/").append(bt).append(" 字节 --\n");
+            if (bt > MAX_TOTAL_BYTES) {
+                sb.append("ERROR: 本批单 dex 超上限 ").append(MAX_TOTAL_BYTES)
+                  .append("，已跳过未加载（用 dex_xref/dex_search 兜底）\n");
+                continue;
+            }
+            try {
+                sb.append(queryBatch(batch, mode, params,
+                        usedBytes, maxBytes)).append("\n");
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                sb.append("ERROR: 本批查询失败：").append(e.getMessage())
+                  .append("\n");
+            }
+        }
+        return sb.toString();
+    }
+    private static String queryBatch(List<File> dexFiles, String mode,
+                        Map<String, String> params,
+                        long usedBytes, long maxBytes) throws Exception {
+        long total = totalBytes(dexFiles);
         if (total > MAX_TOTAL_BYTES)
             throw new IllegalArgumentException(
                     "输入 dex 总量 " + total + " 字节超 DexKit 只读上限 "
                     + MAX_TOTAL_BYTES + "，已拒绝未加载（dex 字节整份"
-                    + "进堆+native 复制，防 OOM）；请缩小工作区 dex "
-                    + "范围或用 dex_xref/dex_search 兜底");
+                    + "进堆+native 复制，防 OOM）；请指定 dexName 分 dex 查"
+                    + "或用 dex_xref/dex_search 兜底");
         long estimate = total * 3 + 16L * 1024 * 1024;
         if (maxBytes > 0
                 && estimate * 100 > (maxBytes - Math.max(0, usedBytes)) * 90)

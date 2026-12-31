@@ -200,6 +200,14 @@ public class DexIndex implements AutoCloseable {
         public int totalCodeRefs;          // 不受 limit 截断
         public List<Ref> codeRefs = new ArrayList<Ref>();
         public boolean truncated;
+        /** 已存储可取回条数（存储封顶后小于 totalCodeRefs）。 */
+        public int storedRefs;
+        /** 存储封顶未存：调大 limit 也取不回。 */
+        public boolean storeTruncated;
+        /** limit 截断：调大 limit 可多看（至多 storedRefs）。 */
+        public boolean limitTruncated;
+        /** v7.5.0 存储封顶后已按需重扫 code 真取回引用（非只计数）。 */
+        public boolean rescanned;
         /** 结构引用（继承/实现/字段类型/方法签名/定义位置等），与代码引用分开。 */
         public List<String> structuralRefs = new ArrayList<String>();
         public String coverageNote = COVERAGE_NOTE;
@@ -564,8 +572,29 @@ public class DexIndex implements AutoCloseable {
 
     // ------------------------------------------------------------------ code 扫描 / xref 建表
 
-    private void scanCode(DexFile dex) {
+    /** v7.5.0 按需重扫收集器：只收指定 kind+key 的引用，封顶 cap。
+     *  存储封顶（总量/单 target）曾使 codeRefs=2 stored=0 shown=0
+     *  （checkTk 真机），引用明明在 code 里却取不回；查询时重扫
+     *  真取回，不靠抬常驻上限爆堆。 */
+    static final class RefCollector {
+        final String kind;
+        final java.util.Set<String> keys;
+        final int cap;
+        final List<Ref> refs = new ArrayList<Ref>();
+        RefCollector(String kind, java.util.Set<String> keys, int cap) {
+            this.kind = kind; this.keys = keys; this.cap = cap;
+        }
+        boolean full() { return refs.size() >= cap; }
+        boolean wants(String k, String key) {
+            return kind.equals(k) && keys.contains(key);
+        }
+    }
+
+    private void scanCode(DexFile dex) { scanCode(dex, null); }
+
+    private void scanCode(DexFile dex, RefCollector collector) {
         for (int ci = 0; ci < dex.classCount; ci++) {
+            if (collector != null && collector.full()) return;
             checkInterrupted(ci);
             int defOff = dex.classDefsOff + ci * 32;
             int classDataOff = (int) dex.u32(defOff + 24);
@@ -587,33 +616,36 @@ public class DexIndex implements AutoCloseable {
                 } catch (IllegalArgumentException e) {
                     continue;
                 }
-                scanMethod(dex, fromClass, fromMethod, codeOff);
+                scanMethod(dex, fromClass, fromMethod, codeOff, collector);
+                if (collector != null && collector.full()) return;
             }
         }
     }
 
-    private void scanMethod(DexFile dex, String fromClass, String fromMethod, int codeOff) {
+    private void scanMethod(DexFile dex, String fromClass,
+                            String fromMethod, int codeOff,
+                            RefCollector collector) {
         DexFile d = dex;
         if (codeOff < 0 || codeOff + 16 > d.length()) {
-            stats.skippedMalformedMethods++;
+            if (collector == null) stats.skippedMalformedMethods++;
             return;
         }
         long insnsSizeL = d.u32(codeOff + 12);
         long insnsOffL = (long) codeOff + 16;
         if (insnsOffL + insnsSizeL * 2 > d.length()) {
-            stats.skippedMalformedMethods++;
+            if (collector == null) stats.skippedMalformedMethods++;
             return;
         }
         int insnsOff = (int) insnsOffL;
         int insnsSize = (int) insnsSizeL;
-        stats.scannedMethods++;
+        if (collector == null) stats.scannedMethods++;
         int pc = 0;
         while (pc < insnsSize) {
             int unit = d.u16(insnsOff + pc * 2);
             if (unit == 0x0100 || unit == 0x0200 || unit == 0x0300) {
                 int width = payloadWidth(dex, insnsOff, insnsSize, pc, unit);
                 if (width <= 0 || pc + width > insnsSize) {
-                    stats.skippedMalformedMethods++;
+                    if (collector == null) stats.skippedMalformedMethods++;
                     return;
                 }
                 pc += width;
@@ -622,70 +654,90 @@ public class DexIndex implements AutoCloseable {
             int op = unit & 0xff;
             int width = OPCODE_WIDTH[op];
             if (width <= 0 || pc + width > insnsSize) {
-                stats.skippedMalformedMethods++;
+                if (collector == null) stats.skippedMalformedMethods++;
                 return;
             }
-            stats.scannedInstructions++;
-            extractRef(dex, fromClass, fromMethod, insnsOff, pc, op);
+            if (collector == null) stats.scannedInstructions++;
+            extractRef(dex, fromClass, fromMethod, insnsOff, pc, op,
+                    collector);
+            if (collector != null && collector.full()) return;
             pc += width;
         }
     }
 
     private void extractRef(DexFile dex, String fromClass, String fromMethod,
-                            int insnsOff, int pc, int op) {
+                            int insnsOff, int pc, int op,
+                            RefCollector collector) {
         DexFile d = dex;
         try {
             if (op == 0x1a) {                       // const-string
                 addRef(stringXrefs, stringXrefCounts, dex.string(u16At(dex, insnsOff, pc + 1)),
-                        dex, fromClass, fromMethod, pc, op, "string", null, null);
+                        dex, fromClass, fromMethod, pc, op, "string", null, null, collector);
             } else if (op == 0x1b) {                // const-string/jumbo
                 int idx = u16At(dex, insnsOff, pc + 1) | (u16At(dex, insnsOff, pc + 2) << 16);
                 addRef(stringXrefs, stringXrefCounts, dex.string(idx),
-                        dex, fromClass, fromMethod, pc, op, "string", null, null);
+                        dex, fromClass, fromMethod, pc, op, "string", null, null, collector);
             } else if (op == 0x1c || op == 0x1f || op == 0x22
                     || op == 0x20 || op == 0x23 || op == 0x24 || op == 0x25) {
                 // const-class/check-cast/new-instance(21c) instance-of/new-array(22c)
                 // filled-new-array(35c)/range(3rc)：引用单元都在 pc+1
                 String type = dex.typeDescriptor(u16At(dex, insnsOff, pc + 1));
-                addRef(classXrefs, classXrefCounts, type, dex, fromClass, fromMethod, pc, op, "class", type, null);
+                addRef(classXrefs, classXrefCounts, type, dex, fromClass, fromMethod, pc, op, "class", type, null, collector);
                 String elem = arrayElementClass(type);
                 if (elem != null && !elem.equals(type)) {
                     addRef(classXrefs, classXrefCounts, elem, dex, fromClass, fromMethod, pc, op,
-                            "class", elem, type);
+                            "class", elem, type, collector);
                 }
             } else if (op >= 0x52 && op <= 0x6d) {  // iget/iput/sget/sput 全族
                 int fieldIdx = u16At(dex, insnsOff, pc + 1);
                 String full = dex.fieldFull(fieldIdx);
-                addRef(fieldXrefs, fieldXrefCounts, full, dex, fromClass, fromMethod, pc, op, "field", full, null);
+                addRef(fieldXrefs, fieldXrefCounts, full, dex, fromClass, fromMethod, pc, op, "field", full, null, collector);
                 String owner = dex.fieldOwner(fieldIdx);
                 addRef(classXrefs, classXrefCounts, owner, dex, fromClass, fromMethod, pc, op,
-                        "class", owner, full);
+                        "class", owner, full, collector);
             } else if ((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78)
                     || op == 0xfa || op == 0xfb) {  // invoke 全族 + polymorphic
                 int methodIdx = u16At(dex, insnsOff, pc + 1);
                 String full = dex.methodFull(methodIdx);
                 addRef(methodXrefs, methodXrefCounts, full, dex, fromClass, fromMethod, pc, op,
-                        "method", full, null);
+                        "method", full, null, collector);
                 String owner = dex.methodOwner(methodIdx);
                 addRef(classXrefs, classXrefCounts, owner, dex, fromClass, fromMethod, pc, op,
-                        "class", owner, full);
+                        "class", owner, full, collector);
             } else if (op == 0xfc || op == 0xfd) {  // invoke-custom(/range)
-                stats.invokeCustomRefs++;
+                if (collector == null) stats.invokeCustomRefs++;
             } else if (op == 0xfe || op == 0xff) {  // const-method-handle/type
-                stats.methodHandleTypeRefs++;
+                if (collector == null) stats.methodHandleTypeRefs++;
             } else {
                 return;
             }
-            stats.codeRefs++;
+            if (collector == null) stats.codeRefs++;
         } catch (IllegalArgumentException e) {
-            stats.malformedCodeRefs++;
+            if (collector == null) stats.malformedCodeRefs++;
         }
     }
 
     private void addRef(Map<String, List<Ref>> map,
                         Map<String, Integer> counts, String key, DexFile dex,
                         String fromClass, String fromMethod, int pc, int op,
-                        String kind, String target, String via) {
+                        String kind, String target, String via,
+                        RefCollector collector) {
+        if (collector != null) {
+            // 重扫模式：不计数不常驻，只真收集命中的引用
+            if (!collector.wants(kind, key) || collector.full()) return;
+            Ref r = new Ref();
+            r.dexIndex = dex.index;
+            r.fromClass = fromClass;
+            r.fromMethod = fromMethod;
+            r.pc = pc;
+            r.opcode = op;
+            r.opcodeName = opcodeName(op);
+            r.targetKind = kind;
+            r.target = target == null ? key : target;
+            r.via = via;
+            collector.refs.add(r);
+            return;
+        }
         Integer c = counts.get(key);
         counts.put(key, Integer.valueOf(c == null ? 1 : c.intValue() + 1));
         List<Ref> list = map.get(key);
@@ -724,6 +776,13 @@ public class DexIndex implements AutoCloseable {
         return est;
     }
     public int storedRefCount() { return storedRefCount; }
+    /** v5.6.0 已存方法调用边（fromMethod -> target，带 dex/pc/opcode
+     * 证据）。存储封顶时不完整，调用方须结合 stats.codeRefs 明示。 */
+    public List<Ref> callEdges() {
+        List<Ref> out = new ArrayList<Ref>();
+        for (List<Ref> refs : methodXrefs.values()) out.addAll(refs);
+        return out;
+    }
 
     private static int xrefCount(Map<String, Integer> counts, String key) {
         Integer c = counts.get(key);
@@ -1012,6 +1071,8 @@ public class DexIndex implements AutoCloseable {
         ClassEntry e = classes.get(desc);
         r.defined = e != null && e.defined;
         fillRefs(r, classXrefs.get(desc), xrefCount(classXrefCounts, desc), limit);
+        rescanIfStoreTruncated(r, "class", keySet(desc), limit,
+                classXrefs, desc);
         // 结构引用：继承/实现/字段类型/方法签名（不含成员归属，那是定义不是引用）
         for (ClassEntry c : classes.values()) {
             if (!c.defined) continue;
@@ -1075,6 +1136,10 @@ public class DexIndex implements AutoCloseable {
         }
         sortRefs(all);
         fillRefs(r, all, totalRefs, limit);
+        java.util.Set<String> mkeys = new java.util.HashSet<String>();
+        for (MethodEntry m : matched) mkeys.add(m.full);
+        rescanIfStoreTruncated(r, "method", mkeys, limit, methodXrefs,
+                matched.size() == 1 ? matched.get(0).full : null);
         return r;
     }
 
@@ -1110,6 +1175,10 @@ public class DexIndex implements AutoCloseable {
         }
         sortRefs(all);
         fillRefs(r, all, totalRefs, limit);
+        java.util.Set<String> fkeys = new java.util.HashSet<String>();
+        for (FieldEntry f : matched) fkeys.add(f.full);
+        rescanIfStoreTruncated(r, "field", fkeys, limit, fieldXrefs,
+                matched.size() == 1 ? matched.get(0).full : null);
         return r;
     }
 
@@ -1127,6 +1196,8 @@ public class DexIndex implements AutoCloseable {
         r.defined = pool != null;
         fillRefs(r, stringXrefs.get(exactString),
                 xrefCount(stringXrefCounts, exactString), limit);
+        rescanIfStoreTruncated(r, "string", keySet(exactString), limit,
+                stringXrefs, exactString);
         r.structuralRefs.add(pool == null
                 ? "not in string pool"
                 : "in string pool of " + pool + " dex(es); "
@@ -1140,9 +1211,24 @@ public class DexIndex implements AutoCloseable {
         sb.append("xref ").append(r.kind).append(' ').append(r.target)
           .append(" defined=").append(r.defined)
           .append(" codeRefs=").append(r.totalCodeRefs)
+          .append(" stored=").append(r.storedRefs)
           .append(" shown=").append(r.codeRefs.size()).append('\n');
         for (Ref ref : r.codeRefs) sb.append("  ").append(ref).append('\n');
-        if (r.truncated) sb.append("  ... (truncated, raise limit)\n");
+        if (r.rescanned && !r.storeTruncated)
+          sb.append("  ... (存储封顶已按需重扫 code 真取回 ")
+            .append(r.codeRefs.size()).append(" 条，共 ")
+            .append(r.totalCodeRefs)
+            .append(" 条；调大 limit 可多取，封顶 1000)\n");
+        if (r.storeTruncated)
+          sb.append("  ... (存储封顶：共 ").append(r.totalCodeRefs)
+            .append(" 条引用只存了 ").append(r.storedRefs)
+            .append(" 条，已按需重扫仍未取回其余（code 畸形/不可达），")
+            .append("调大 limit 也取不回；收窄查询目标或用 dex_search 定位)\n");
+        if (r.limitTruncated)
+          sb.append("  ... (limit 截断：已存 ").append(r.storedRefs)
+            .append(" 条只显示 ").append(r.codeRefs.size())
+            .append(" 条，调大 limit 可多看（封顶 1000，")
+            .append("存储封顶部分会按需重扫取回）)\n");
         if (!r.structuralRefs.isEmpty()) {
             sb.append("structural:\n");
             for (String s : r.structuralRefs) sb.append("  ").append(s).append('\n');
@@ -1192,14 +1278,68 @@ public class DexIndex implements AutoCloseable {
     private void fillRefs(XrefResult r, List<Ref> refs, int total,
                           int limit) {
         if (limit <= 0) limit = DEFAULT_XREF_LIMIT;
+        limit = Math.min(1000, limit);
         r.totalCodeRefs = total;
+        r.storedRefs = refs == null ? 0 : refs.size();
+        r.storeTruncated = total > r.storedRefs;
         if (refs == null || refs.isEmpty()) {
             r.truncated = total > 0;
+            r.limitTruncated = false;
             return;
         }
         int n = Math.min(limit, refs.size());
         r.codeRefs.addAll(refs.subList(0, n));
+        r.limitTruncated = r.storedRefs > n;
         r.truncated = total > n;
+    }
+
+    /** v7.5.0 按需重扫全部 dex code，真取回指定 kind+keys 的引用
+     *  （至多 cap 条）。存储封顶时查询走这里，不再 shown=0。 */
+    List<Ref> rescanRefs(String kind, java.util.Set<String> keys, int cap) {
+        RefCollector c = new RefCollector(kind, keys,
+                Math.max(1, Math.min(1000, cap)));
+        for (DexFile dex : dexes) {
+            scanCode(dex, c);
+            if (c.full()) break;
+        }
+        sortRefs(c.refs);
+        return c.refs;
+    }
+
+    /** fillRefs 后若存储封顶未存够，立即重扫取回至 limit 条；
+     *  完整取回（collected==total 且单 key）回存索引，后续查询
+     *  直接命中。重扫仍不足（如畸形 code）保留 storeTruncated
+     *  明示，不假报取回。 */
+    private void rescanIfStoreTruncated(XrefResult r, String kind,
+            java.util.Set<String> keys, int limit,
+            Map<String, List<Ref>> storeMap, String singleKey) {
+        if (!r.storeTruncated || r.totalCodeRefs <= 0) return;
+        int lim = limit <= 0 ? DEFAULT_XREF_LIMIT
+                : Math.min(1000, limit);
+        List<Ref> got = rescanRefs(kind, keys, lim);
+        r.rescanned = true;
+        if (got.size() <= r.codeRefs.size()) return;
+        r.codeRefs.clear();
+        r.codeRefs.addAll(got);
+        r.storedRefs = Math.max(r.storedRefs, got.size());
+        if (got.size() >= Math.min(lim, r.totalCodeRefs)) {
+            r.storeTruncated = false;
+            r.limitTruncated = r.totalCodeRefs > got.size();
+            r.truncated = r.limitTruncated;
+            if (storeMap != null && singleKey != null
+                    && got.size() == r.totalCodeRefs) {
+                List<Ref> old = storeMap.get(singleKey);
+                storedRefCount += got.size()
+                        - (old == null ? 0 : old.size());
+                storeMap.put(singleKey, new ArrayList<Ref>(got));
+            }
+        }
+    }
+
+    private static java.util.Set<String> keySet(String... keys) {
+        java.util.Set<String> s = new java.util.HashSet<String>();
+        for (String k : keys) if (k != null) s.add(k);
+        return s;
     }
 
     private void sortRefs(List<Ref> refs) {
