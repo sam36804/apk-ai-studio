@@ -395,7 +395,7 @@ test('iter9', 'runToolAsync 写工具真串行（第二个的读在第一个写�
     if (method === 'readFile') { events.push('read:' + args[0]); return 'old'; }
     if (method === 'writeFile') {
       events.push('write-start:' + args[0]);
-      return { result: 'OK', delay: args[0] === 'a.txt' ? 40 : 0 };
+      return { result: 'OK', delay: String(args[0]).endsWith('/a.txt') ? 40 : 0 };
     }
     if (method === 'listDir') return '[]';
     return 'bridge-ok:' + method;
@@ -405,7 +405,7 @@ test('iter9', 'runToolAsync 写工具真串行（第二个的读在第一个写�
   const pb = sandbox.runToolAsync('write_file', { path: 'b.txt', content: 'y' }, null);
   const [ra, rb] = await Promise.all([pa, pb]);
   assert(ra === 'OK' && rb === 'OK', ra + '/' + rb);
-  assert(events.join(',') === 'read:a.txt,write-start:a.txt,read:b.txt,write-start:b.txt',
+  assert(events.join(',') === 'read:/ws/a.txt,write-start:/ws/a.txt,read:/ws/b.txt,write-start:/ws/b.txt',
     '未串行: ' + events.join(','));
   assert(sandbox.toolIsWrite('write_file') && sandbox.toolIsWrite('mcp__0__echo') &&
     !sandbox.toolIsWrite('read_file'), '写判定不对');
