@@ -95,13 +95,13 @@ test('所有内联事件指向真实存在的函数', () => {
   inv.jsHandlers.forEach(n => names.add(n));
   names.forEach(n => assert.strictEqual(typeof sb[n], 'function', n + ' 不是函数'));
 });
-test('JS↔Java 桥方法与 69 个工具名未改', () => {
+test('JS↔Java 桥方法与 69 个旧工具名未改，新增 1 个', () => {
   const dir = path.join(ROOT, 'app/src/com/lvmancang/apkaistudio');
   const java = fs.readdirSync(dir).map(f => fs.readFileSync(path.join(dir, f), 'utf8')).join('');
   inv.bridge.forEach(b => assert(new RegExp('public\\s+[\\w<>\\[\\]. ]+\\s' + b + '\\s*\\(').test(java), '桥缺 ' + b));
   const names = [...load().sb.AGENT_TOOLS_V26].map(t => t.function.name);
   inv.tools.forEach(t => assert(names.includes(t), '工具缺 ' + t));
-  assert.strictEqual(names.length, 69);
+  assert.strictEqual(names.length, 70);
 });
 test('主题：未手动选过跟随系统，手动选择优先', () => {
   const dark = c => c.sb.document.body.classList.contains('dark');

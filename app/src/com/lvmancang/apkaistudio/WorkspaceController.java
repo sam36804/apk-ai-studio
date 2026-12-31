@@ -200,8 +200,8 @@ final class WorkspaceController {
         String base = ln.substring(ln.lastIndexOf('/') + 1);
         boolean so = base.endsWith(".so");
         if (so && (base.startsWith("libjiagu") || base.equals("libjiagu.so")))
-            return "极固加固";
-        if (ln.contains("/.jiagu/") || base.equals(".jiagu")) return "极固加固";
+            return "360加固";
+        if (ln.contains("/.jiagu/") || base.equals(".jiagu")) return "360加固";
         if (so && (base.startsWith("libdexhelper") || base.startsWith("libsecexe")
                 || base.startsWith("libsecmain"))) return "梆梆/爱加密加固";
         if (so && (base.startsWith("libshella") || base.equals("libshell.so")))

@@ -1365,7 +1365,7 @@ test('v285', '流式SSE多行/拆包/错误JSON/空响应', async () => {
   assert(sandbox.activeReq === null, '空响应未收尾');
 });
 test('v285', '流式看门狗：无chunk超时取消并等确认，不假停止', async () => {
-  const ctx = load({ storage: Object.assign({}, AI_STORAGE, { apkstudio_http_timeout: '10' }) });
+  const ctx = load({ storage: Object.assign({}, AI_STORAGE, { apkstudio_http_timeout: '10', apkstudio_repair_rounds: '0' }) });
   const { sandbox, rec } = ctx;
   sandbox.document.getElementById('agentMode').checked = false;
   let id = '';
@@ -1422,7 +1422,7 @@ test('v285', '打开工作区错位：失败恢复旧状态，文件名包名待
   ctx2.sandbox.document.getElementById('apkPath').value = '/sdcard/Weird Name.apk';
   ctx2.sandbox.openByPath();
   assert(await waitFor(() => ctx2.sandbox.wsPath === '/ws/Weird_Name'), '打开未完成 ws=' + ctx2.sandbox.wsPath + ' toast=' + ctx2.els.toast.textContent + ' bridge=' + JSON.stringify(ctx2.rec.bridge));
-  assert(ctx2.sandbox.knownPkg() === 'com.real', '包名未按报告校正: ' + ctx2.sandbox.current.pkg);
+  assert(await waitFor(() => ctx2.sandbox.knownPkg() === 'com.real'), '包名未按报告校正: ' + ctx2.sandbox.current.pkg);
   // 未校正时 appAct/grabLog 被拦
   const ctx3 = load({ bridgeHandler: m => 'bridge-ok:' + m });
   ctx3.sandbox.wsPath = '/ws/Weird_Name';
@@ -2194,7 +2194,7 @@ test('v4427','只读白名单收紧:路径命令/环境赋值/sort-o/tail-F绕�
  assert(ro('tail -n 5 app.log'),'tail -n仍只读');
  assert(ro('tail --lines=5 app.log'),'tail --lines仍只读');
  assert(ro('ls -la; du -sh .'),'普通ls/du仍只读');
- assert(html.indexOf("CAPABILITY_VERSION='cap-37'")>=0,'cap-14能力版本');
+ assert(html.indexOf("CAPABILITY_VERSION='cap-38'")>=0,'cap-14能力版本');
 });
 
 

@@ -30,7 +30,7 @@ final class BridgeDispatch {
             "smaliValidate", "smaliPatch", "arscEntries", "arscEntryEdit",
             "arscReplaceAnyLength", "arscConsistency", "compareApk", "deepAnalysis",
             "modifyAcceptance", "hookLifecycle", "workbenchReport", "finalAcceptance", "heavyIsolation",
-            "workspaceStats", "buildHistory", "screenshot", "testScript",
+            "previewEdits", "applyEdits", "workspaceStats", "buildHistory", "screenshot", "testScript",
             "crashAnalyze", "resourceLookup", "validateChanges", "aiMemoryRebuild",
             "captureImport", "captureLocate", "capturePlan", "captureExecute",
             "captureRecords", "captureRevoke", "captureClearImport", "captureServerGet",

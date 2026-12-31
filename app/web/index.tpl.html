@@ -182,12 +182,20 @@
       <option value="expert">专家模式（参数可配置）</option></select></div>
     <div class="row" style="margin-top:8px"><label class="small">自动修复轮数上限</label>
       <input type="number" id="repairRounds" min="0" max="20" style="width:80px;margin:0" onchange="saveAgentModeSel()">
+      <label class="small">修复总时限（分钟）</label>
+      <input type="number" id="repairMinutes" min="1" max="1440" style="width:90px;margin:0" onchange="saveAgentModeSel()">
       <label class="small">单工具超时秒</label>
       <input type="number" id="toolTimeoutSec" min="10" max="3600" style="width:90px;margin:0" onchange="saveAgentModeSel()"></div>
     <div class="small" id="agentModeHint"></div>
     <div class="row" style="margin-top:8px"><select id="plannerProfileSel" style="flex:1;margin:0" onchange="saveRoleProfile('planner')"></select>
     <select id="reviewerProfileSel" style="flex:1;margin:0" onchange="saveRoleProfile('reviewer')"></select></div>
     <div class="small">多 Agent（对话页开关）：Planner 独立规划 → 主 Agent 执行 → Reviewer 独立审查，三角色串行（非并行）；主 Agent 同批连续只读工具真并行（上限随模式 3/2/1），写工具 FIFO 串行锁、等待可取消。Planner 计划校验（重复 id/依赖环拒绝）且保存成功才宣称已写入；Reviewer 判 issues 时不显示完成。角色模型可选多模型配置，未选则用当前模型独立调用；指定配置失效会明示失败、不静默换模型，保存失败会明示并回滚选择。</div></div>
+  <div class="card"><div class="label">任务列表</div>
+    <div id="taskListOut" class="small"></div>
+    <pre id="taskLogOut" style="display:none"></pre>
+    <div class="row" style="margin-top:8px"><span class="small grow">已完成的任务保留天数</span><input type="number" id="taskKeepDays" min="1" max="3650" style="width:110px;margin:0"></div>
+    <div class="row" style="margin-top:8px"><span class="small grow">单个任务总时限（小时，0 为不限）</span><input type="number" id="taskDeadlineH" min="0" max="720" style="width:110px;margin:0"></div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="ltRenderList()">刷新列表</button><button class="ghost" onclick="ltSettingsSave()">保存</button></div></div>
   <div class="card"><div class="label">当前任务计划</div>
     <div id="taskPlanOut" class="small">暂无结构化计划（Agent 用 task_plan 工具创建）</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="renderTaskCenter()">刷新</button>
@@ -249,6 +257,10 @@
 <section class="page" id="page-analysis">
   <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>分析 / Dex 搜索</b></div>
   <div class="card"><div class="label">分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
+  <div class="card"><div class="label">分阶段分析</div>
+    <div class="small">依次检查文件完整性、Manifest、DEX、资源、代码索引和加固迹象。结论分为已证实、高概率推断和无法判断，内容没变的阶段直接用缓存。</div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="stagedAnalysisUi()">开始分析</button></div>
+    <pre id="stagedOut" style="display:none"></pre></div>
   <div class="card" id="uniCard"><div class="label">统一搜索</div>
     <div class="small">一个入口跨全部 dex（类 / 方法 / 字段 / 字符串）+ resources.arsc 条目级（resId / type/key / 值） + 工作区文本与 assets（逐行流式，大文件不整份进内存）。点方法导出 smali 可编辑回贴，点文件跳到命中行编辑。</div>
     <div class="row"><input type="search" id="uniKw" placeholder="关键词，如 admob / onCreate / http" style="margin:0">
@@ -630,11 +642,30 @@
   <div class="card settings-group"><div class="label">模型服务商</div>
     <input type="text" id="aiBaseUrl" placeholder="接口地址，如 https://api.example.com/v1">
     <input type="text" id="aiModel" placeholder="模型名">
-    <input type="password" id="aiKey" placeholder="API Key（只存本机）">
+    <input type="password" id="aiKey" placeholder="API Key（加密存本机）">
     <div class="row"><button onclick="saveAi()">保存设置</button><button class="ghost" onclick="testAi()">测试连接</button></div>
     <div class="row" style="margin-top:8px"><input type="text" id="profileName" placeholder="配置名（多模型切换）" style="margin:0"><button class="ghost" onclick="saveProfile()">存为配置</button></div>
     <div id="profileList" class="small"></div>
     <div class="small" id="aiStatus"></div></div>
+  <div class="card settings-group"><div class="label">备用模型</div>
+    <div class="small">每行一个，写在前面的优先。格式：模型 ID | 标签 | 上下文长度 | 能力 | 显示名称，后四项可省。能力可填 stream,tools,json,vision，拿不准就点「实测能力」。</div>
+    <textarea id="aiModelList" rows="4" spellcheck="false" placeholder="例：model-a | coding | 128000 | stream,tools"></textarea>
+    <label class="small"><input type="checkbox" id="aiAutoSwitch"> 当前模型反复失败时自动切换（只在同一网关内）</label>
+    <label class="small"><input type="checkbox" id="aiByTask"> 按任务类型选起始模型（简单任务用 fast 标签，复杂任务用 coding 或 reasoning 标签）</label>
+    <div class="row" style="margin-top:8px"><button onclick="aiModelsUiSave()">保存</button><button class="ghost" onclick="aiModelsFetchUi()">查询模型列表</button><button class="ghost" onclick="aiProbeUi()">实测能力</button></div>
+    <div class="small" id="aiModelStatus" style="white-space:pre-wrap"></div></div>
+  <div class="card settings-group"><div class="label">模型请求时限（秒）</div>
+    <div class="row" style="margin-top:8px"><span class="small grow">连接</span><input type="number" id="toConnect" min="1" max="3600" style="width:110px;margin:0"></div>
+    <div class="row" style="margin-top:8px"><span class="small grow">等待开始响应</span><input type="number" id="toFirst" min="1" max="3600" style="width:110px;margin:0"></div>
+    <div class="row" style="margin-top:8px"><span class="small grow">生成中无新数据</span><input type="number" id="toIdle" min="1" max="3600" style="width:110px;margin:0"></div>
+    <div class="row" style="margin-top:8px"><span class="small grow">单次请求总计</span><input type="number" id="toDeadline" min="1" max="3600" style="width:110px;margin:0"></div>
+    <div class="small">超过时限会取消并重试，已完成的步骤不丢。经 Cloudflare 时，源站默认要在 125 秒内开始响应，这里调大也绕不过去。</div>
+    <button class="ghost" onclick="aiTimeoutsUiSave()">保存时限</button></div>
+  <div class="card settings-group"><div class="label">请求诊断</div>
+    <div class="small">记录每次模型请求的耗时、断点和错误类型，不含密钥和正文。导出「任务检测」记录时一并带上。</div>
+    <label class="small"><input type="checkbox" id="aiLogDetail" onchange="aiLogDetailUi(this.checked)"> 同时记录失败响应片段</label>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="aiLogUi()">查看最近请求</button></div>
+    <pre id="aiLogOut" style="display:none"></pre></div>
   <div class="card settings-group"><div class="label">技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认，自动保存到本机）">
@@ -643,8 +674,8 @@
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
-    <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
-    <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
+    <div class="row" style="margin-top:8px"><span class="small">MCP 请求超时（秒）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
+    <div class="small">超时后先取消，再等底层确认；模型请求的时限在上面单独设置；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
   <div class="card settings-group"><div class="label">AI 工具分组</div>
     <div class="small">按组开关 AI 工具：全部默认开；关掉的组不下发给模型，执行前也会拦下明示。</div>
     <div id="toolGroupList"></div></div>
@@ -710,6 +741,6 @@
 <button class="grow" id="lspScopeBtn" onclick="lspScopeRequest()">一键勾选</button>
 <button class="ghost" onclick="hideLspScopePop()">稍后</button>
 </div></div>
-<script>/*@core.js*//*@task.js*//*@chat.js*//*@agent.js*//*@loop.js*/</script>
+<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@loop.js*/</script>
 </body>
 </html>

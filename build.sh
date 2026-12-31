@@ -6,8 +6,8 @@ die(){ echo "ERROR: $*" >&2; exit 1; }
 warn(){ echo "WARNING: $*" >&2; }
 
 # ---- 版本（单一来源；界面 APP_VERSION 在 app/web/core.js，必须同步）----
-VERSION_NAME="${VERSION_NAME:-7.6.0}"
-VERSION_CODE="${VERSION_CODE:-152}"
+VERSION_NAME="${VERSION_NAME:-8.0.0}"
+VERSION_CODE="${VERSION_CODE:-156}"
 # 环境变量覆盖必须校验：防路径穿越（../、/）与畸形版本写进产物名/Manifest
 if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)*$'; then
   die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y、x.y.z 或带后缀，不许 / 与 ..）"
@@ -68,6 +68,16 @@ if [ -f "$ANDROID_PROPS" ]; then
   API_LEVEL="$(sed -n 's/^AndroidVersion\.ApiLevel=//p' "$ANDROID_PROPS" | head -n 1)"
   [ "$API_LEVEL" = "34" ] || die "android.jar 必须钉 android-34，当前 $ANDROID_JAR ApiLevel=${API_LEVEL:-未知}"
 fi
+# 纯克隆缺 libs 二进制（连接器只推文本）：缺任一受管依赖时先按 sha256 拉取，
+# 校验不过 fetch_libs 直接失败，绝不带缺件继续构建。本地齐全时零网络。
+for jar in libs/dexlib2-2.5.2.jar libs/guava-27.1-android.jar libs/jadx-core-1.5.6.jar \
+           libs/dexkit-2.3.1.aar libs/dexkit-2.3.1-classes.jar app/lib/arm64-v8a/libdexkit.so; do
+  if [ ! -f "$PWD/$jar" ]; then
+    echo "缺 $jar，运行 tools/fetch_libs.py 拉取钉版依赖"
+    python3 tools/fetch_libs.py || die "fetch_libs 拉取依赖失败"
+    break
+  fi
+done
 # libs/apksigner.jar 是编译/d8 依赖，必须是真 jar；libs/apksig.jar 是历史
 # 404 HTML（未被任何构建引用），只警告不失败，待从仓库删除（见 README）。
 python3 tools/verify_apk.py --jar "$PWD/libs/apksigner.jar" >/dev/null \
@@ -231,6 +241,11 @@ fi
 # false 直接 mmap，zipalign -P 16 做 16KB 页对齐，4K 页设备同样可载）
 if ! (cd "$APP" && zip -0 -q "$BUILD/unsigned.apk" lib/arm64-v8a/libdexkit.so); then
   die "libdexkit.so 入包 zip 失败，拒绝继续签名"
+fi
+# jadx 运行时从 APK 根读这两个资源；d8 只转 class，不带 jar 里的资源
+if ! (cd "$BUILD" && unzip -qo "$PWD/../libs/jadx-core-1.5.6.jar" clst/core.jcst android/res-map.txt \
+    && zip -q unsigned.apk clst/core.jcst android/res-map.txt); then
+  die "jadx 资源入包失败，拒绝继续签名"
 fi
 # 现代 LSPosed 元数据入包 META-INF/xposed/
 for f in module.prop java_init.list scope.list; do

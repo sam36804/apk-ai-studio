@@ -18,7 +18,7 @@ public class V700PackMcpTest{
   });
   test("pack真压缩未签名产物哈希明示",()->{
    String fx=System.getenv("FIXTURE_APK");
-   File fixture=new File(fx==null||fx.isEmpty()?"output/APK_AI工坊_v7.5.0.apk":fx);
+   File fixture=new File(fx==null||fx.isEmpty()?"output/APK_AI工坊_v8.0.0.apk":fx);
    ok(fixture.isFile(),"夹具存在 "+fixture);
    File ws=Files.createTempDirectory("v700pack").toFile();
    try(ZipFile z=new ZipFile(fixture)){

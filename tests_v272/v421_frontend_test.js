@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const WEB = path.join(__dirname, '..', 'app', 'web');
-const src = ['core.js', 'task.js', 'chat.js', 'agent.js', 'loop.js']
+const src = ['core.js', 'task.js', 'policy.js', 'request.js', 'chat.js', 'agent.js', 'closedloop.js', 'delivery.js', 'longtask.js', 'loop.js']
   .map(f => fs.readFileSync(path.join(WEB, f), 'utf8')).join('\n');
 
 function makeEl(id) {
