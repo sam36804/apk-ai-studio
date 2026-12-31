@@ -2,28 +2,30 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>APK AI 工坊</title>
 <style>/*@style.css*/</style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol><symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 019.5 4 8.5 8.5 0 1020 14.5z"/></symbol><symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol><symbol id="i-phone" viewBox="0 0 24 24"><path d="M7 3h10v18H7zM11 18h2"/></symbol><symbol id="i-tools" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></symbol><symbol id="i-term" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 10l3 2.5L7 15M12.5 15H16"/></symbol><symbol id="i-user" viewBox="0 0 24 24"><path d="M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c0-4 3.5-6 8-6s8 2 8 6"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></symbol><symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></symbol><symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l1-4L16 5l3 3L8 19z"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 5M15.5 9h.01"/></symbol><symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></symbol><symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></symbol><symbol id="i-chip" viewBox="0 0 24 24"><path d="M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol><symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M4 8h5a2.5 2.5 0 115 0h5v4a2.5 2.5 0 100 5v3H4z"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M10.5 4a6.5 6.5 0 100 13 6.5 6.5 0 000-13zM15.5 15.5L21 21"/></symbol><symbol id="i-hook" viewBox="0 0 24 24"><path d="M14 3v11a4.5 4.5 0 11-9 0v-2l3 2M14 3h3"/></symbol><symbol id="i-log" viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5L4 9l4 4M4 9h10a6 6 0 010 12h-3"/></symbol><symbol id="i-record" viewBox="0 0 24 24"><path d="M12 4a8 8 0 100 16 8 8 0 000-16zM12 9a3 3 0 100 6 3 3 0 000-6z"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9c-3-3-3.5-6-3.5-9S9 6 12 3z"/></symbol><symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4"/></symbol><symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16M6 16l4-5 3 3 5-7"/></symbol><symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 10a1.5 1.5 0 001.5 2h11a1.5 1.5 0 001.5-2L14 9V3M8 15h8"/></symbol><symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2-6 4 12 3-8 1.5 2H21"/></symbol><symbol id="i-compass" viewBox="0 0 24 24"><path d="M12 3a9 9 0 100 18 9 9 0 000-18zM15.5 8.5l-2 5-5 2 2-5z"/></symbol><symbol id="i-flow" viewBox="0 0 24 24"><path d="M4 4h6v5H4zM14 15h6v5h-6zM7 9v8.5h7M14 4h6v5h-6zM10 6.5h4"/></symbol><symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h13v16H7a2 2 0 01-2-2zM5 18a2 2 0 012-2h11"/></symbol><symbol id="i-net" viewBox="0 0 24 24"><path d="M12 3a2 2 0 100 4 2 2 0 000-4zM5 17a2 2 0 100 4 2 2 0 000-4zM19 17a2 2 0 100 4 2 2 0 000-4zM12 7v5M12 12l-6 5M12 12l6 5"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol><symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 00-3 3v5a3 3 0 006 0V6a3 3 0 00-3-3zM6 11a6 6 0 0012 0M12 17v4"/></symbol><symbol id="i-grid5" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM4 14h7v6H4zM14 4h6v4h-6zM14 11h6v4h-6zM14 18h6v2h-6z"/></symbol></svg>
 <header>
-  <button class="iconbtn" onclick="toggleDrawer(true)">☰</button>
+  <button class="iconbtn" onclick="toggleDrawer(true)" aria-label="打开菜单"><svg class="i" aria-hidden="true"><use href="#i-menu"/></svg></button>
   <div class="ttl"><h1 id="pageTitle">对话</h1><div class="sub" id="rootStatus">检测 root 中…</div></div>
   <span class="chip" id="modelChip" onclick="switchPage('me')">未配置模型</span>
-  <button class="iconbtn" id="themeBtn" onclick="toggleTheme()">☀️</button>
+  <button class="iconbtn" id="themeBtn" onclick="toggleTheme()" aria-label="切换深浅色"><svg class="i" aria-hidden="true"><use href="#i-moon"/></svg></button>
 </header>
 
 <div id="scrim" onclick="toggleDrawer(false)"></div>
 <aside id="drawer">
-  <h2>🔧 APK AI 工坊</h2>
+  <h2>APK AI 工坊</h2>
   <div class="small"><span class="appVer"></span> · AI Agent 综合开发工作台<br>原包不覆盖 · AI 默认直接执行 · Key 只存本机</div>
   <div class="sect" style="margin-left:0">导航</div>
-  <div class="menurow" onclick="navTo('chat')">💬 对话 Agent</div>
-  <div class="menurow" onclick="navTo('apps')">📱 应用与工作区</div>
-  <div class="menurow" onclick="navTo('tools')">🧰 工具箱</div>
-  <div class="menurow" onclick="navTo('term')">💻 终端</div>
-  <div class="menurow" onclick="navTo('me')">👤 我的 / 设置</div>
+  <div class="menurow" onclick="navTo('chat')"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg>对话 Agent</div>
+  <div class="menurow" onclick="navTo('apps')"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg>应用与工作区</div>
+  <div class="menurow" onclick="navTo('tools')"><svg class="i" aria-hidden="true"><use href="#i-tools"/></svg>工具箱</div>
+  <div class="menurow" onclick="navTo('centers')"><svg class="i" aria-hidden="true"><use href="#i-grid5"/></svg>五工作区</div>
+  <div class="menurow" onclick="navTo('term')"><svg class="i" aria-hidden="true"><use href="#i-term"/></svg>终端</div>
+  <div class="menurow" onclick="navTo('me')"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg>我的 / 设置</div>
   <div class="sect" style="margin-left:0">会话</div>
   <div class="row"><button class="ghost grow" onclick="newChat()">＋ 新对话</button><button class="ghost grow" onclick="saveSession()">保存会话</button></div>
   <div id="sessionList" class="small" style="margin-top:8px"></div>
@@ -33,18 +35,8 @@
 
 <!-- 对话 Agent（首页核心） -->
 <section class="page on" id="page-chat">
-  <div class="welcome" id="welcomeBox">
-    <div class="big">你好，我是工坊 Agent</div>
-    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；Agent 工具默认开启，能自己读文件、搜 Dex、抓日志、改文件、打包（默认直接执行）。</div>
-    <div style="margin-top:10px">
-      <span class="chip" onclick="suggest('分析当前 APK：框架、加固、敏感权限和主要组件')">🔍 分析当前 APK</span>
-      <span class="chip" onclick="suggest('这个 APK 的广告可能在哪？给出可验证的定位步骤')">📢 广告定位</span>
-      <span class="chip" onclick="suggest('帮我看看 AndroidManifest 的组件和权限有没有异常')">📄 看 Manifest</span>
-      <span class="chip" onclick="openPicker()">📱 先选应用</span>
-    </div>
-  </div>
   <div class="targetbar" id="targetBar">
-    <div class="app-ico" id="targetIco">📱</div>
+    <div class="app-ico" id="targetIco"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg></div>
     <div class="tinfo"><div class="tname" id="targetName">未选择分析应用</div>
     <div class="tpkg" id="targetPkg">点「选择应用」选应用，或在文件管理器/微信里把 APK 分享到工坊直接打开</div></div>
     <button onclick="openPicker()" id="targetBtn">选择应用</button>
@@ -52,64 +44,76 @@
   </div>
   <div class="segmented-wrap">
     <div class="segmented" role="tablist" aria-label="工作模式">
-      <button id="wmPack" onclick="setWorkMode('pack')">📦 改包模式</button>
-      <button id="wmInject" onclick="setWorkMode('inject')">🪝 插件注入模式</button>
+      <button id="wmPack" onclick="setWorkMode('pack')">改包模式</button>
+      <button id="wmInject" onclick="setWorkMode('inject')">插件注入模式</button>
     </div>
-    <div class="small" id="wmDesc" style="margin-top:6px"></div>
-    <div id="wmInjectQuick" style="display:none;margin-top:6px">
-      <span class="chip" onclick="openPluginCenter()">🪝 插件中心</span>
-      <span class="chip" onclick="openPluginCenter();lsposedProbeLog()">📜 看注入日志</span>
-      <span class="chip" onclick="suggest('用插件注入模式：先定位目标类方法，再生成插件配置，不要改包')">🤖 AI 生成插件</span>
+    <div class="small" id="wmDesc" style="margin-top:8px"></div>
+    <div id="wmInjectQuick" style="display:none;margin-top:8px">
+      <span class="chip" onclick="openPluginCenter()">插件中心</span>
+      <span class="chip" onclick="openPluginCenter();lsposedProbeLog()">看注入日志</span>
+      <span class="chip" onclick="suggest('用插件注入模式：先定位目标类方法，再生成插件配置，不要改包')">AI 生成插件</span>
     </div>
   </div>
+  <div class="card home-only"><div class="label">最近任务</div>
+    <div id="recentTasks"><div class="recent-row"><span class="small">暂无任务记录</span></div></div></div>
   <div class="modebar">
-    <select id="skillSel" style="flex:1;padding:9px;border-radius:20px;margin:6px 0"><option value="">技能：无</option><option value="ad">技能：广告定位</option><option value="crash">技能：崩溃分析</option><option value="packer">技能：加固判断</option><option value="perm">技能：权限审计</option><option value="hook">技能：Hook 方案</option></select>
-    <span class="chip" id="agentChip" onclick="toggleAgent()">🤖 Agent 工具</span>
-    <span class="chip" id="multiAgentChip" onclick="toggleMultiAgent()">🧑‍🤝‍🧑 多 Agent</span>
-    <span class="chip" id="planChip" onclick="togglePlanMode()">📋 计划模式</span>
+    <select id="skillSel" aria-label="技能"><option value="">技能：无</option><option value="ad">技能：广告定位</option><option value="crash">技能：崩溃分析</option><option value="packer">技能：加固判断</option><option value="perm">技能：权限审计</option><option value="hook">技能：Hook 方案</option></select>
+    <span class="chip" id="agentChip" onclick="toggleAgent()">Agent 工具</span>
+    <span class="chip" id="multiAgentChip" onclick="toggleMultiAgent()">多 Agent</span>
+    <span class="chip" id="planChip" onclick="togglePlanMode()">计划模式</span>
     <input type="checkbox" id="agentMode" style="display:none">
   </div>
   <div id="todoList" style="padding:0 12px"></div>
-  <details class="card" style="margin:8px 12px;padding:10px 12px">
-    <summary style="font-weight:700;cursor:pointer">🧠 当前项目记忆（AI 可读取和更新）</summary>
+  <details class="card">
+    <summary class="label" style="margin:0">当前项目记忆（AI 可读取和更新）</summary>
     <div class="small" style="margin:8px 0">记录项目架构、关键文件、已确认结论、构建命令和未解决问题。按工作区分别保存，仅存本机，最多 8000 字。</div>
     <textarea id="projectMemoryInput" rows="5" maxlength="8000" placeholder="例如：项目使用 Java + WebView；入口文件…；构建命令…；已知限制…"></textarea>
     <button class="ghost" style="width:100%" onclick="saveProjectMemory()">保存项目记忆</button>
   </details>
+  <div class="welcome home-only" id="welcomeBox">
+    <div class="big">你好，我是工坊 Agent</div>
+    <div class="sub">选一个应用打开工作区后，我可以带分析报告、当前文件上下文回答；Agent 工具默认开启，能自己读文件、搜 Dex、抓日志、改文件、打包（默认直接执行）。</div>
+    <div class="chips">
+      <span class="chip" onclick="suggest('分析当前 APK：框架、加固、敏感权限和主要组件')">分析当前 APK</span>
+      <span class="chip" onclick="suggest('这个 APK 的广告可能在哪？给出可验证的定位步骤')">广告定位</span>
+      <span class="chip" onclick="suggest('帮我看看 AndroidManifest 的组件和权限有没有异常')">看 Manifest</span>
+      <span class="chip" onclick="openPicker()">先选应用</span>
+    </div>
+  </div>
   <div id="chatLog"></div>
   <div class="small" id="chatCtxInfo" style="padding:0 16px"></div>
   <div id="composer">
     <div id="attachRow">
-      <span class="chip" onclick="attachCtx('report')">📊 附分析报告</span>
-      <span class="chip" onclick="attachCtx('file')">📄 附当前文件</span>
-      <span class="chip" onclick="attachCtx('log')">🧪 附日志</span>
-      <span class="chip" onclick="attachCtx('dex')">🧩 附 Dex 结果</span>
-      <span class="chip" onclick="openPicker()">📱 选择应用</span>
+      <span class="chip" onclick="attachCtx('report')">附分析报告</span>
+      <span class="chip" onclick="attachCtx('file')">附当前文件</span>
+      <span class="chip" onclick="attachCtx('log')">附日志</span>
+      <span class="chip" onclick="attachCtx('dex')">附 Dex 结果</span>
+      <span class="chip" onclick="openPicker()">选择应用</span>
     </div>
     <textarea id="chatInput" rows="2" placeholder="问 Agent，或下达任务…"></textarea>
     <div id="queueList"></div>
     <div class="row">
-      <button class="iconbtn" onclick="toggleAttach()" title="附件">＋</button>
-      <button class="iconbtn" onclick="startVoice()" title="语音输入">🎤</button>
+      <button class="iconbtn" onclick="toggleAttach()" title="附件" aria-label="附件"><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button>
+      <button class="iconbtn" onclick="startVoice()" title="语音输入" aria-label="语音输入"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg></button>
       <span class="grow"></span>
       <button class="ghost" onclick="clearChat()">清空</button>
-      <button class="danger" id="stopBtn" onclick="stopChat()" style="display:none">⏹ 停止</button>
-      <button class="danger killForceBtn" id="killForceBtn" onclick="forceKillConfirm()" style="display:none" title="进程树未确认终止时手工放行（未确认全灭）">⚠️ 手工放行停止闸门</button>
-      <button id="sendBtn" onclick="sendChat()">发送 ➤</button>
+      <button class="danger" id="stopBtn" onclick="stopChat()" style="display:none">停止</button>
+      <button class="danger killForceBtn" id="killForceBtn" onclick="forceKillConfirm()" style="display:none" title="进程树未确认终止时手工放行（未确认全灭）">手工放行停止闸门</button>
+      <button id="sendBtn" onclick="sendChat()">发送</button>
     </div>
-    <div class="row" id="insertRow" style="display:none;margin-top:8px"><button class="grow" onclick="insertChat()">➕ 插入并继续</button><button class="ghost" onclick="queueChat()">排队发送</button></div>
+    <div class="row" id="insertRow" style="display:none;margin-top:8px"><button class="grow" onclick="insertChat()">插入并继续</button><button class="ghost" onclick="queueChat()">排队发送</button></div>
   </div>
 </section>
 
 <!-- 应用与工作区 -->
 <section class="page" id="page-apps">
-  <div class="card"><div class="label">📂 我的工作区</div>
-    <div id="projectList" class="small">暂无项目，从下面选一个应用开始</div></div>
+  <div class="card"><div class="label">我的工作区</div>
+    <div id="projectList" class="small list-scroll">暂无项目，从下面选一个应用开始</div></div>
   <div class="card"><div class="label">选择应用打开工作区</div>
     <div class="sticky-search"><input type="search" id="appSearch" placeholder="搜应用名或包名"></div>
-    <div id="appList" class="small">加载中…</div></div>
+    <div id="appList" class="small list-scroll">加载中…</div></div>
   <div class="card"><div class="label">从系统文件管理器选择</div>
-    <button onclick="pickFromSystem()" style="width:100%;padding:15px;font-size:16px">📂 打开系统文件管理器选 APK</button>
+    <button onclick="pickFromSystem()" style="width:100%">打开系统文件管理器选 APK</button>
     <div class="small" style="margin-top:8px">浏览任意目录，点选 APK 后自动复制进工坊并打开工作区。</div>
     <div class="small" id="storageInfo" style="margin-top:8px"></div>
     <button class="ghost" onclick="B&&B.requestAllFiles()" style="margin-top:8px">授权全部文件访问（工作区存到 /sdcard/APK工坊）</button></div>
@@ -120,40 +124,47 @@
 
 <!-- 工具箱 -->
 <section class="page" id="page-tools">
+  <div class="sect">五工作区</div>
+  <div class="grid">
+    <div class="tool" onclick="switchPage('centers')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-grid5"/></svg></span><b>五工作区</b><span>AI/分析/修改/抓包/插件</span></div>
+    <div class="tool" onclick="navTool('centers','smaliEditorCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg></span><b>Smali 编辑器</b><span>高亮/方法跳转/校验</span></div>
+    <div class="tool" onclick="navTool('centers','pluginTemplateCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-puzzle"/></svg></span><b>插件模板/调试</b><span>表单预览/命中日志</span></div>
+    <div class="tool" onclick="navTool('centers','taskStateCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-flow"/></svg></span><b>任务状态机</b><span>徽标/合法迁移</span></div>
+  </div>
   <div class="sect">逆向工具</div>
   <div class="grid">
-    <div class="tool" onclick="switchPage('task')"><span class="ico">🧭</span><b>任务中心 <span class="badge warn">实验</span></b><span>计划 / 记忆 / 对比 / 测试 · 真机未验</span></div>
-    <div class="tool" onclick="switchPage('diagnose')"><span class="ico">🩺</span><b>任务检测</b><span>中断任务 / 原因日志 / 导出发回</span></div>
-    <div class="tool" onclick="switchPage('files')"><span class="ico">📁</span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
-    <div class="tool" onclick="switchPage('analysis')"><span class="ico">🔍</span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
-    <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico">🧩</span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
-    <div class="tool" onclick="navTool('test','logCard')"><span class="ico">🧪</span><b>日志</b><span>logcat / 崩溃分析</span></div>
-    <div class="tool" onclick="navTool('test','packCard')"><span class="ico">📦</span><b>打包</b><span>改版本号重打包</span></div>
-    <div class="tool" onclick="openPluginCenter()"><span class="ico">🪝</span><b>插件中心</b><span>打开/关闭 · 按目标分组</span></div>
-    <div class="tool" onclick="openRecorder()"><span class="ico">🎬</span><b>悬浮窗录制</b><span>录操作生成隐藏/点击插件 · 影子试跑</span></div>
-    <div class="tool" onclick="openCapture()"><span class="ico">🕸️</span><b>抓包定位屏蔽</b><span>导入抓包 · 定位广告代码 · 域名/插件屏蔽</span></div>
-    <div class="tool" onclick="navTool('analysis','mfCard')"><span class="ico">📄</span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
-    <div class="tool" onclick="navTool('files','snapCard')"><span class="ico">↩️</span><b>快照回滚</b><span>变更列表/恢复</span></div>
+    <div class="tool" onclick="switchPage('task')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-compass"/></svg></span><b>任务中心 <span class="badge warn">实验</span></b><span>计划 / 记忆 / 对比 / 测试 · 真机未验</span></div>
+    <div class="tool" onclick="switchPage('diagnose')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg></span><b>任务检测</b><span>中断任务 / 原因日志 / 导出发回</span></div>
+    <div class="tool" onclick="switchPage('files')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg></span><b>工作区文件</b><span>浏览 / 编辑 / 搜索</span></div>
+    <div class="tool" onclick="switchPage('analysis')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg></span><b>分析报告</b><span>加固 / 权限 / 组件</span></div>
+    <div class="tool" onclick="navTool('analysis','dexCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-puzzle"/></svg></span><b>Dex 搜索</b><span>字符串 / 类 / 方法</span></div>
+    <div class="tool" onclick="navTool('test','logCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-log"/></svg></span><b>日志</b><span>logcat / 崩溃分析</span></div>
+    <div class="tool" onclick="navTool('test','packCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-box"/></svg></span><b>打包</b><span>改版本号重打包</span></div>
+    <div class="tool" onclick="openPluginCenter()"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-hook"/></svg></span><b>插件中心</b><span>打开/关闭 · 按目标分组</span></div>
+    <div class="tool" onclick="openRecorder()"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-record"/></svg></span><b>悬浮窗录制</b><span>录操作生成隐藏/点击插件 · 影子试跑</span></div>
+    <div class="tool" onclick="openCapture()"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-net"/></svg></span><b>抓包定位屏蔽</b><span>导入抓包 · 定位广告代码 · 域名/插件屏蔽</span></div>
+    <div class="tool" onclick="navTool('analysis','mfCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg></span><b>Manifest 编辑</b><span>版本/权限/组件</span></div>
+    <div class="tool" onclick="navTool('files','snapCard')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-undo"/></svg></span><b>快照回滚</b><span>变更列表/恢复</span></div>
   </div>
   <div class="sect">扩展</div>
   <div class="grid">
-    <div class="tool" onclick="switchPage('mcp')"><span class="ico">🔌</span><b>MCP <span class="badge warn">实验</span></b><span>服务器配置 / 测试 · 真机未验</span></div>
-    <div class="tool" onclick="switchPage('me')"><span class="ico">🎓</span><b>技能与提示词</b><span>预设 / 自定义</span></div>
-    <div class="tool" onclick="switchPage('perf')"><span class="ico">📈</span><b>性能 <span class="badge warn">实验</span></b><span>设备 / 内存 / 电量 · 真机未验</span></div>
-    <div class="tool" onclick="switchPage('browser')"><span class="ico">🌐</span><b>浏览器 <span class="badge warn">实验</span></b><span>打开网页查资料 · 真机未验</span></div>
-    <div class="tool" onclick="switchPage('term')"><span class="ico">💻</span><b>终端</b><span>shell / root</span></div>
-    <div class="tool" onclick="switchPage('exp')"><span class="ico">🧬</span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
+    <div class="tool" onclick="switchPage('mcp')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-plug"/></svg></span><b>MCP <span class="badge warn">实验</span></b><span id="mcpToolEntryState">远程接入总开关 / 服务器配置</span></div>
+    <div class="tool" onclick="switchPage('me')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></span><b>技能与提示词</b><span>预设 / 自定义</span></div>
+    <div class="tool" onclick="switchPage('perf')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg></span><b>性能 <span class="badge warn">实验</span></b><span>设备 / 内存 / 电量 · 真机未验</span></div>
+    <div class="tool" onclick="switchPage('browser')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-globe"/></svg></span><b>浏览器 <span class="badge warn">实验</span></b><span>打开网页查资料 · 真机未验</span></div>
+    <div class="tool" onclick="switchPage('term')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-term"/></svg></span><b>终端</b><span>shell / root</span></div>
+    <div class="tool" onclick="switchPage('exp')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg></span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
   </div>
 </section>
 
 
 <!-- 任务检测 v4.4.28 -->
 <section class="page" id="page-diagnose">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>任务检测</b></div>
-  <div class="card"><div class="label">🩺 中断任务检测</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>任务检测</b></div>
+  <div class="card"><div class="label">中断任务检测</div>
     <div class="small">任务中断/闪退/被杀后在这里找：看断点进度、工具过程和系统退出原因；点「继续任务」接上进度不从头，或导出记录发回排查方修改。</div>
     <div id="diagnoseOut" style="margin-top:8px"></div>
-    <div class="row" style="margin-top:10px">
+    <div class="row" style="margin-top:12px">
       <button id="diagnoseContinueBtn" onclick="diagnoseContinue()">继续任务</button>
       <button class="ghost" onclick="diagnoseExportUi()">导出记录并分享</button>
       <button class="ghost" onclick="renderDiagnose()">刷新</button>
@@ -163,8 +174,8 @@
 
 <!-- 任务中心 v3.5 -->
 <section class="page" id="page-task">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>任务中心</b></div>
-  <div class="card"><div class="label">🧭 Agent 模式与自动修复</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>任务中心</b></div>
+  <div class="card"><div class="label">Agent 模式与自动修复</div>
     <div class="row"><select id="agentModeSel" style="flex:1;margin:0" onchange="saveAgentModeSel()">
       <option value="auto">自动模式（自主规划执行验证）</option>
       <option value="collab">协作模式（高影响操作先说明）</option>
@@ -177,18 +188,19 @@
     <div class="row" style="margin-top:8px"><select id="plannerProfileSel" style="flex:1;margin:0" onchange="saveRoleProfile('planner')"></select>
     <select id="reviewerProfileSel" style="flex:1;margin:0" onchange="saveRoleProfile('reviewer')"></select></div>
     <div class="small">多 Agent（对话页开关）：Planner 独立规划 → 主 Agent 执行 → Reviewer 独立审查，三角色串行（非并行）；主 Agent 同批连续只读工具真并行（上限随模式 3/2/1），写工具 FIFO 串行锁、等待可取消。Planner 计划校验（重复 id/依赖环拒绝）且保存成功才宣称已写入；Reviewer 判 issues 时不显示完成。角色模型可选多模型配置，未选则用当前模型独立调用；指定配置失效会明示失败、不静默换模型，保存失败会明示并回滚选择。</div></div>
-  <div class="card"><div class="label">📋 当前任务计划</div>
+  <div class="card"><div class="label">当前任务计划</div>
     <div id="taskPlanOut" class="small">暂无结构化计划（Agent 用 task_plan 工具创建）</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="renderTaskCenter()">刷新</button>
     <button class="ghost" onclick="taskCenterPause()">暂停</button>
     <button class="ghost" onclick="taskCenterResume()">继续</button>
-    <button class="ghost" onclick="taskCenterCancel()">取消任务</button></div></div>
-  <div class="card"><div class="label">🧠 项目记忆 .ai/</div>
+    <button class="ghost" onclick="taskCenterCancel()">取消任务</button>
+    <button class="ghost" onclick="navTool('centers','taskStateCard')">状态机迁移</button></div></div>
+  <div class="card"><div class="label">项目记忆 .ai/</div>
     <div class="small">由真实分析生成 project.json / architecture.md / file_index / symbol_index / task_history / decisions / known_issues，带时间与来源；源码变化后重建。</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="rebuildAiMemory()">生成/重建 .ai 记忆</button>
     <button class="ghost" onclick="showAiMemory()">查看</button></div>
     <pre id="aiMemOut" style="display:none"></pre></div>
-  <div class="card"><div class="label">🔀 APK 对比 / 工作区 / 构建历史</div>
+  <div class="card"><div class="label">APK 对比 / 工作区 / 构建历史</div>
     <div class="row"><input type="text" id="cmpA" placeholder="APK A 路径" style="flex:1;margin:0">
     <input type="text" id="cmpB" placeholder="APK B 路径" style="flex:1;margin:0">
     <button class="ghost" onclick="compareApksUi()">对比</button></div>
@@ -196,7 +208,7 @@
     <button class="ghost" onclick="buildHistoryUi()">构建历史</button>
     <button class="ghost" onclick="dexIndexUi()">Dex 索引</button></div>
     <pre id="projOut" style="display:none"></pre></div>
-  <div class="card"><div class="label">🧪 测试脚本</div>
+  <div class="card"><div class="label">测试脚本</div>
     <div class="small">每行一步：launch 包名 / wait 毫秒 / tap x y / input 文本 / back / restart 包名 / screenshot / check 包名。经 root input 执行，结果逐步报告；无 root 时明示失败不冒充。</div>
     <textarea id="testScript" rows="5" spellcheck="false" placeholder="launch com.example.app&#10;wait 2000&#10;screenshot&#10;check com.example.app"></textarea>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="runTestScriptUi()">执行测试脚本</button>
@@ -206,26 +218,26 @@
 
 <!-- 工作区文件（辅助） -->
 <section class="page" id="page-files">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>工作区文件</b></div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>工作区文件</b></div>
   <div class="card"><div class="label" id="wsTitle">工作区</div>
     <div class="crumb" id="crumb"></div>
     <div class="row"><input type="search" id="wsKw" placeholder="工作区全文搜索" style="margin:0"><button class="ghost" onclick="wsSearch()">搜索</button><button class="ghost" onclick="newFile()">新建</button></div>
     <div class="row" style="margin-top:8px"><select id="fileSort" style="flex:1;margin:0" onchange="renderFiles()"><option value="name">按名称</option><option value="size">按大小</option><option value="mtime">按时间</option></select>
-    <label class="small"><input type="checkbox" id="wsRegex" style="width:auto"> 正则</label>
+    <label class="small"><input type="checkbox" id="wsRegex"> 正则</label>
     <input type="text" id="wsExts" placeholder="类型过滤 如 xml,json" style="flex:1;margin:0"></div>
     <pre id="wsOut" style="display:none"></pre>
-    <div id="fileList" class="small">先选一个应用</div></div>
+    <div id="fileList" class="small list-scroll">先选一个应用</div></div>
   <div class="card" id="editorCard" style="display:none">
     <div class="row"><div class="label grow" id="editorTitle" style="margin:0">编辑</div>
       <button class="ghost" onclick="closeEditor()">关闭</button><button id="saveBtn" onclick="saveFile()" disabled>保存</button></div>
     <div class="row" style="margin:8px 0"><input type="search" id="findText" placeholder="在当前文件查找" style="margin:0">
       <button class="ghost" onclick="findInFile()">查找</button><button class="ghost" onclick="toggleWrap()">换行</button>
       <button class="ghost" onclick="fontStep(1)">A+</button><button class="ghost" onclick="fontStep(-1)">A-</button></div>
-    <div class="row editor-row"><pre id="editorGutter" aria-hidden="true"></pre><div class="editor-wrap"><pre id="editorHl" aria-hidden="true"><code id="editorHlCode"></code></pre><textarea id="editor" spellcheck="false" wrap="off" oninput="syncEditorGutter()" onscroll="syncEditorGutter()"></textarea></div></div>
+    <div class="row editor-row"><pre id="editorGutter" aria-hidden="true"></pre><div class="editor-wrap"><pre id="editorHl" aria-hidden="true"><code id="editorHlCode"></code></pre><textarea id="editor" spellcheck="false" wrap="off" oninput="syncEditorGutter()" onscroll="syncEditorScroll()"></textarea></div></div>
     <div id="imgPreview"></div>
-    <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">◀ hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页 ▶</button></div>
+    <div class="row"><button class="ghost" id="loadMoreBtn" style="display:none" onclick="loadMoreFile()">加载下一段</button><button class="ghost" id="loadAllBtn" style="display:none" onclick="loadAllFile()">加载全部（完整后才能保存）</button><button class="ghost" id="hexPrevBtn" style="display:none" onclick="hexPage(-1)">hex 上一页</button><button class="ghost" id="hexNextBtn" style="display:none" onclick="hexPage(1)">hex 下一页</button></div>
     <div class="small" id="editorHint"></div></div>
-  <div class="card" id="snapCard"><div class="label">↩️ 快照与回滚</div>
+  <div class="card" id="snapCard"><div class="label">快照与回滚</div>
     <div class="small">Agent 任务开始自动快照（增量，只存被改文件旧版）。作用范围：工作区内除排除区 out/、.snapshots/、.sandbox/、_splits/、.git/ 外；工作区外路径不在回滚范围，无 active 快照时当前改动不进入回滚范围。快照列表/变更页显示不可回滚文件数与总大小。任务后可看变更、逐文件或整任务回滚。</div>
     <div class="row" style="margin-top:8px"><button class="ghost" onclick="snapList()">快照列表</button>
     <button class="ghost" onclick="snapLastChanges()">最近快照变更/回滚</button>
@@ -235,35 +247,35 @@
 
 <!-- 分析 + Dex（辅助） -->
 <section class="page" id="page-analysis">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>分析 / Dex 搜索</b></div>
-  <div class="card"><div class="label">🔍 分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
-  <div class="card" id="uniCard"><div class="label">🔎 统一搜索</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>分析 / Dex 搜索</b></div>
+  <div class="card"><div class="label">分析报告</div><div id="report" class="small">先打开一个工作区</div></div>
+  <div class="card" id="uniCard"><div class="label">统一搜索</div>
     <div class="small">一个入口跨全部 dex（类 / 方法 / 字段 / 字符串）+ resources.arsc 条目级（resId / type/key / 值） + 工作区文本与 assets（逐行流式，大文件不整份进内存）。点方法导出 smali 可编辑回贴，点文件跳到命中行编辑。</div>
     <div class="row"><input type="search" id="uniKw" placeholder="关键词，如 admob / onCreate / http" style="margin:0">
     <button onclick="unifiedSearchUi()">搜索</button></div>
     <div id="uniOut" class="small" style="display:none;margin-top:8px"></div>
-    <div id="smaliEditWrap" style="display:none;margin-top:10px">
-      <div class="label">✏️ Smali 编辑 <span class="small" id="smaliTarget"></span></div>
+    <div id="smaliEditWrap" style="display:none;margin-top:12px">
+      <div class="label">Smali 编辑 <span class="small" id="smaliTarget"></span></div>
       <textarea id="smaliText" rows="12" style="width:100%;font-family:monospace"></textarea>
       <div class="row"><button onclick="smaliPatchUi()">回贴补丁</button>
       <button class="ghost" onclick="smaliValidateUi()">校验</button></div>
       <div class="small" id="smaliResult"></div>
     </div>
   </div>
-  <div class="card" id="dexCard"><div class="label">🧩 Dex 搜索</div>
+  <div class="card" id="dexCard"><div class="label">Dex 搜索</div>
     <div class="small">在当前 APK 的 dex 里搜字符串 / 类名 / 方法名（静态搜索，加固包可能无结果）。classes 列已定义类与仅被引用的外部类（type_ids），结果注明 defined/referenced。字符串替换为整串精确匹配（非子串）且仅等长：原字符串须与 dex 字符串池中整条完全一致，不合并 split 的 dex。</div>
     <input type="search" id="dexKw" placeholder="关键词，如 admob / onCreate / http">
-    <div class="row"><select id="dexMode" style="flex:1;padding:12px;border-radius:11px"><option value="strings">字符串</option><option value="classes">类名</option><option value="methods">方法</option></select>
+    <div class="row"><select id="dexMode" style="flex:1;margin:0"><option value="strings">字符串</option><option value="classes">类名</option><option value="methods">方法</option></select>
     <button onclick="dexSearch()">搜索</button><button class="ghost" onclick="dexToAi()">发给 AI</button></div>
     <pre id="dexOut" style="display:none"></pre>
-    <div class="label" style="margin-top:14px">Dex 字符串替换（整串精确匹配、等长）</div>
+    <div class="label" style="margin-top:16px">Dex 字符串替换（整串精确匹配、等长）</div>
     <input type="text" id="dexOld" placeholder="原字符串整条，如 https://old.example.com（非子串）">
     <input type="text" id="dexNew" placeholder="新字符串（编码须等长）">
     <button onclick="dexReplaceUi()">替换并修复校验</button>
-    <div class="label" style="margin-top:14px">类上下文</div>
+    <div class="label" style="margin-top:16px">类上下文</div>
     <div class="row"><input type="text" id="dexCls" placeholder="Lcom/example/Main;" style="margin:0"><button class="ghost" onclick="dexContextUi()">看方法</button></div>
   </div>
-  <div class="card" id="mfCard"><div class="label">📄 Manifest 结构化编辑</div>
+  <div class="card" id="mfCard"><div class="label">Manifest 结构化编辑</div>
     <div id="mfInfo" class="small">先打开工作区</div>
     <div class="small">只填要改的字段，留空不改；读取后输入框会清空，占位符显示当前值。</div>
     <input type="text" id="mfVersionName" placeholder="versionName（任意长度，留空不改）">
@@ -276,13 +288,13 @@
     <div class="row"><button onclick="manifestLoad()">读取</button><button onclick="manifestSave()">保存修改</button>
     <button class="ghost" onclick="exportReport()">导出报告 MD</button></div>
     <div class="small" id="mfResult"></div></div>
-  <div class="card"><div class="label">🗂️ resources.arsc 字符串 <span class="badge warn">实验</span></div>
+  <div class="card"><div class="label">resources.arsc 字符串 <span class="badge warn">实验</span></div>
     <div class="small">整串精确匹配（非子串）且仅等长替换已有字符串：原字符串须与 arsc 全局池中整条完全一致；不合并 split 的 arsc、不新增资源、不改资源 id。split 合并也不会合并 arsc/dex（见分析报告 split 说明）。</div>
     <div class="row"><input type="search" id="arscKw" placeholder="关键词" style="margin:0"><button onclick="arscSearch()">浏览/搜索</button></div>
     <pre id="arscOut" style="display:none"></pre>
     <input type="text" id="arscOld" placeholder="原字符串整条（精确匹配、等长替换）"><input type="text" id="arscNew" placeholder="新字符串">
     <button class="ghost" onclick="arscReplaceUi()">替换 arsc 字符串</button></div>
-  <div class="card"><div class="label">🖼️ 图标替换 <span class="badge warn">实验</span></div>
+  <div class="card"><div class="label">图标替换 <span class="badge warn">实验</span></div>
     <div class="small">只替换 res/mipmap-*、drawable* 下已有的 ic_launcher*.png（没有则新建 mipmap 图标）。不合并/不改 resources.arsc 与 dex；若图标是自适应图标 XML（背景/前景分层）、vector 或 arsc 资源引用指向别处，可能只换了前景或完全不生效，打包安装后务必实看。</div>
     <button onclick="pickIcon()">选图片换图标（各密度）</button>
     <div class="small" id="iconResult"></div></div>
@@ -290,22 +302,22 @@
 
 <!-- 日志 + 打包（辅助） -->
 <section class="page" id="page-test">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>日志 / 打包</b></div>
-  <div class="card" id="logCard"><div class="label">🧪 日志</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>日志 / 打包</b></div>
+  <div class="card" id="logCard"><div class="label">日志</div>
     <div class="small">抓取当前应用的 logcat 崩溃日志，可发给 AI 分析</div>
-    <div class="row" style="margin-top:10px"><button onclick="grabLog()">抓日志</button>
+    <div class="row" style="margin-top:12px"><button onclick="grabLog()">抓日志</button>
       <button class="ghost" onclick="logToAi()">发给 AI</button><button class="ghost" onclick="copyLog()">复制</button></div>
-    <div class="row" style="margin-top:8px"><input type="search" id="logFilter" placeholder="过滤关键词（留空看全部）" style="margin:0" oninput="renderLog()">
+    <div class="row" style="margin-top:8px"><input type="search" id="logFilter" placeholder="过滤关键词（留空看全部）" style="margin:0" oninput="debounced('log',renderLog)">
       <button class="ghost" onclick="setLogLevel('E')">只看错误</button><button class="ghost" onclick="setLogLevel()">全部</button>
       <button class="ghost" id="tailBtn" onclick="toggleTail()">实时滚动</button></div>
     <pre id="logOut" style="display:none"></pre></div>
-  <div class="card" id="packCard"><div class="label">📦 修改版本号并打包</div>
+  <div class="card" id="packCard"><div class="label">修改版本号并打包</div>
     <div class="small">改当前工作区版本号，重打包并用工坊测试签名（与原版不同，安装前需卸载原版）。</div>
     <input type="text" id="newVersion" placeholder="新 versionName（任意长度，留空不改）">
     <input type="text" id="newVersionCode" placeholder="新 versionCode 纯整数（留空不改，不由 versionName 拼）">
     <div class="small">只填 versionName 时 versionCode 保持原值；versionCode 不能小于当前值，倒退会被拦下并给出改法。</div>
     <button onclick="packVersion()">修改并打包</button>
-    <div class="label" style="margin-top:14px">自定义签名（可选）</div>
+    <div class="label" style="margin-top:16px">自定义签名（可选）</div>
     <input type="text" id="ksPath" placeholder="keystore 路径 .jks/.p12">
     <input type="password" id="ksPass" placeholder="keystore 密码（只存本机）">
     <div class="row"><input type="text" id="ksAlias" placeholder="别名" style="margin:0">
@@ -319,22 +331,22 @@
 
 <!-- 终端 -->
 <section class="page" id="page-term">
-  <div class="card"><div class="label">💻 终端</div>
+  <div class="card"><div class="label">终端</div>
     <div class="small">普通 shell 或 root 执行，后台运行可停止，超时跟随「我的→Agent 执行」单工具超时（<span id="termTimeoutNote">60</span> 秒）。危险命令先想清楚再跑。历史只存本机，点历史填入不自动执行。</div>
     <div class="row" style="margin:8px 0;flex-wrap:wrap"><button class="ghost" onclick="quickCmd('id')">id</button><button class="ghost" onclick="quickCmd('getprop ro.build.version.release')">安卓版本</button><button class="ghost" onclick="quickCmd('df -h /sdcard')">存储</button><button class="ghost" onclick="quickCmd('pm list packages -3 | head -20')">第三方包</button></div>
     <textarea id="termCmd" rows="3" placeholder="输入命令（可多行粘贴脚本），↑↓ 翻历史"></textarea>
-    <div class="row"><label class="small grow"><input type="checkbox" id="termRoot" style="width:auto"> root 执行</label>
-    <button class="ghost" onclick="saveTermOut()">保存输出</button><button class="danger killForceBtn" onclick="forceKillConfirm()" style="display:none" title="进程树未确认终止时手工放行（未确认全灭）">⚠️ 手工放行停止闸门</button><button class="danger" id="termStopBtn" onclick="stopTerm()" style="display:none">⏹ 停止</button><button id="termRunBtn" onclick="runTerm()">执行</button></div>
+    <div class="row"><label class="small grow"><input type="checkbox" id="termRoot"> root 执行</label>
+    <button class="ghost" onclick="saveTermOut()">保存输出</button><button class="danger killForceBtn" onclick="forceKillConfirm()" style="display:none" title="进程树未确认终止时手工放行（未确认全灭）">手工放行停止闸门</button><button class="danger" id="termStopBtn" onclick="stopTerm()" style="display:none">停止</button><button id="termRunBtn" onclick="runTerm()">执行</button></div>
     <pre id="termOut" style="display:none"></pre>
-    <div class="small" id="termHist"></div><button class="ghost" onclick="clearTermHistory()" style="margin-top:6px">清空终端历史</button></div>
-  <div class="card"><div class="label">📱 当前应用操作</div>
+    <div class="small" id="termHist"></div><button class="ghost" onclick="clearTermHistory()" style="margin-top:8px">清空终端历史</button></div>
+  <div class="card"><div class="label">当前应用操作</div>
     <div class="row"><button class="ghost" onclick="appAct('launch')">启动</button><button class="ghost" onclick="appAct('forceStop')">强制停止</button><button class="ghost" onclick="appAct('clearData')">清除数据</button></div></div>
 </section>
 
 <!-- 悬浮窗录制 v5.1.1 独立页（工具箱入口直达，不经插件中心） -->
 <section class="page" id="page-recorder">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🎬 悬浮窗录制</b></div>
-  <div class="card"><div class="label">🎬 录操作生成插件</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>悬浮窗录制</b></div>
+  <div class="card"><div class="label">录操作生成插件</div>
     <div class="small">① 填目标包名（已选应用会自动带入），点「建录制插件」；② 强停重启目标应用，顶部出现录制控制条；③ 点开始，正常操作（关闭/跳过按钮直接点它=生成自动点击；广告本体先点它、再点标记=生成隐藏规则），点暂停可暂停记录，点结束导出；④ 回这里点「导入录制生成规则」。生成的是影子试跑规则：只描边+日志不真点，确认命中正确后到插件中心编辑规则把 shadow=1 改 shadow=0 才正式执行。低置信步默认禁用，命中多/零停步，密码不录，宁可停下不乱点。</div>
     <input type="text" id="recPkg" placeholder="目标包名，如 com.example.app">
     <div class="row"><button onclick="recorderCreateUi()">建录制插件</button>
@@ -346,12 +358,12 @@
 
 <!-- 抓包定位屏蔽 v5.3.3（文件工具查询+令牌可选+资料包临时下载） -->
 <section class="page" id="page-capture">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🕸️ 抓包定位屏蔽</b></div>
-  <div class="card"><div class="label">🕸️ 抓广告包 → 定位代码 → 屏蔽</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>抓包定位屏蔽</b></div>
+  <div class="card"><div class="label">抓广告包 → 定位代码 → 屏蔽</div>
     <div class="small">流程：① 用 ProxyPin 抓目标软件广告请求，导出版本化 JSON（schema v1）或 HAR；② 在这里导入，看候选域名（疑似广告/统计/主业务/不确定，主业务默认不进屏蔽候选）；③ 先在工坊打开目标 APK 工作区，再对选中域名做定位（DexIndex 字符串池+const-string xref 落类/方法，再接 DexKit find_usage 与 jadx 方法上下文确认，带证据与置信度）；④ 预览方案（优先级：域名规则 &gt; 插件拦截 &gt; 改包，改包 MVP 只说明不执行）与影响面；⑤ 影子验证（抓包回放计数，不真拦）后确认执行；⑥ 记录可一键撤销。</div>
-    <div class="small" style="margin-top:6px"><b>降级明示：</b>主干已有 dexlib2/jadx/DexKit；DexKit native 只打包 arm64、真机未验，不可用时定位页明示降级只靠字符串+xref，字符串命中不等于调用点命中；搜不到（拼接/加密/服务器下发/Flutter/加固）降级域名规则。域名规则写文件本身不拦截，须导入广告拦截助手（DNS/SNI）才真拦；插件默认禁用，手动启用、重启目标生效；中置信生成插件须勾选确认、非唯一须选方法。</div>
-    <div class="small" id="capModeNote" style="margin-top:6px">数据口径由构建变体锁定（个人版完整/公开版脱敏），无切换开关。</div>
-    <div class="small" id="capCurrentFile" style="margin-top:6px;border:1px solid var(--line,#ddd);border-radius:10px;padding:8px">当前抓包文件：无（先导入或从服务器拉取；摘要与 AI 工具将指向同一文件）</div>
+    <div class="small" style="margin-top:8px"><b>降级明示：</b>主干已有 dexlib2/jadx/DexKit；DexKit native 只打包 arm64、真机未验，不可用时定位页明示降级只靠字符串+xref，字符串命中不等于调用点命中；搜不到（拼接/加密/服务器下发/Flutter/加固）降级域名规则。域名规则写文件本身不拦截，须导入广告拦截助手（DNS/SNI）才真拦；插件默认禁用，手动启用、重启目标生效；中置信生成插件须勾选确认、非唯一须选方法。</div>
+    <div class="small" id="capModeNote" style="margin-top:8px">数据口径由构建变体锁定（个人版完整/公开版脱敏），无切换开关。</div>
+    <div class="small item" id="capCurrentFile">当前抓包文件：无（先导入或从服务器拉取；摘要与 AI 工具将指向同一文件）</div>
   </div>
   <div class="card"><div class="label">① 导入抓包</div>
     <div class="small"><b>从服务器拉取（ProxyPin 上传到中转站后一键拉）：</b>抓包条目须 name=capture-*.json、title 以 [capture] 开头、note 含 tag=capture-v1 与 targetPackage；拉取按标记过滤取最新、下载后校验 sha256，先出预览摘要（条目 ID/作者/schema 包名/条数/大小/时间）确认后才导入，取消不导入；作者认条目、包名认 schema，note 不能覆盖。令牌可选：空令牌直接拉取不报错，填了走 X-Capture-Token 请求头、不进网址，只存本机，不进源码/APK/日志；401/403 会明示。服务器地址无默认，须自己填。导入后抓包存 captures/ 文件，对话只带摘要，AI 用 capture_stats/search/get 查文件。</div>
@@ -359,7 +371,7 @@
     <input type="password" id="capServerToken" placeholder="抓包令牌（可选，空令牌直接拉取；填了走 X-Capture-Token 请求头，留空保存=保留已存令牌）" autocomplete="off">
     <div class="row"><button class="ghost" onclick="captureServerSaveUi()">保存服务器设置</button>
     <button class="ghost" onclick="captureServerClearUi()">清除令牌</button></div>
-    <div class="small" id="capServerStatus" style="margin-top:6px">服务器设置未加载</div>
+    <div class="small" id="capServerStatus" style="margin-top:8px">服务器设置未加载</div>
     <div class="row" style="margin-top:8px"><button onclick="capturePullUi('')">从服务器拉取最新抓包</button></div>
     <input type="text" id="capPullId" placeholder="或填条目 ID 按 ID 拉取（兜底，如 a1b2c3d4e5f6）">
     <div class="row"><button class="ghost" onclick="capturePullByIdUi()">按条目 ID 拉取</button></div>
@@ -419,21 +431,21 @@
 
 <!-- 插件中心 -->
 <section class="page" id="page-plugin">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>🪝 插件中心</b></div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>插件中心</b></div>
   <div class="card"><div class="label">插件中心 · 写在工坊里的插件都在这里管</div>
     <div class="small">按 App 分组：先看有插件的 App 图标网格，点一个 App 只显示它的全部插件，右边开关打开/关闭单个插件，也可整组全部打开/关闭（搜索时整组开关仍作用于全组）。开关即时保存到插件配置，<b>重启目标应用后生效</b>；状态以带时间的日志 BRIDGE_OK 为准。AI 用 lsposed_plugin_save 改的插件也会同步显示在这里，你改的开关 AI 用 lsposed_plugin_list 能读到。</div>
     <div class="small" id="lpStats" style="margin-top:8px">点刷新加载插件</div>
-    <div class="sticky-search"><input type="search" id="lpSearch" placeholder="搜 App 名 / 包名 / 插件名，点图标看该 App 插件" oninput="lsposedRender()"></div>
+    <div class="sticky-search"><input type="search" id="lpSearch" placeholder="搜 App 名 / 包名 / 插件名，点图标看该 App 插件" oninput="debounced('lp',lsposedRender)"></div>
     <div id="lsposedList" class="small" style="margin-top:4px">点刷新加载</div>
     <pre id="lsposedLog" style="display:none"></pre></div>
-  <div class="card"><div class="label">🪝 工坊本身就是 LSPosed 模块（合一）</div>
+  <div class="card"><div class="label">工坊本身就是 LSPosed 模块（合一）</div>
     <div class="small">不用再装 LSPilot。用法：① 打开 LSPosed → 模块 → 启用「APK AI 工坊」；② 选定应用后未勾选会右上角弹窗一键勾选，或点进工坊的作用域手动勾选目标应用；③ 回到这里启用探针插件；④ 强停并重启目标应用；⑤ 在终端/logcat 里搜 BRIDGE_OK，看到 plugin loaded 与 Activity onCreate 且 PID 是目标进程，即注入成功。改插件后要重启目标应用才生效。真机注入效果以日志为准。</div>
     <div class="row" style="margin-top:8px"><button onclick="lsposedList()">刷新插件列表</button>
     <button class="ghost" onclick="lsposedSyncRetry()">重试同步</button>
     <button class="ghost" onclick="lsposedProbeLog()">看 BRIDGE_OK 日志</button>
     <button class="ghost" onclick="lsposedRestartTarget()">强停重启目标</button></div>
-    <div class="small" style="margin-top:6px">选定应用后工坊会自动检测作用域，未勾选时右上角弹窗一键勾选（框架确认框需你确认）；也可手动勾（模块→APK AI 工坊→作用域→勾目标应用）。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
-  <div class="card"><div class="label">🎬 悬浮窗录制生成插件</div>
+    <div class="small" style="margin-top:8px">选定应用后工坊会自动检测作用域，未勾选时右上角弹窗一键勾选（框架确认框需你确认）；也可手动勾（模块→APK AI 工坊→作用域→勾目标应用）。插件改完点「强停重启目标」再看日志；重启结果按强停/启动真实返回显示。</div></div>
+  <div class="card"><div class="label">悬浮窗录制生成插件</div>
     <div class="small">录制入口在工具箱「悬浮窗录制」独立页：建录制插件、导入生成规则都在那里；这里只管已生成的插件开关与编辑（shadow=1 改 shadow=0 正式执行）。</div>
     <div class="row"><button onclick="openRecorder()">打开悬浮窗录制</button></div></div>
   <div class="card" id="lpFormCard"><div class="label">新建 / 编辑插件</div>
@@ -447,38 +459,151 @@
     <div class="row"><button class="grow" id="lpSaveBtn" onclick="lsposedAdd()">新建并启用</button>
     <button class="ghost" id="lpCancelEdit" onclick="lsposedCancelEdit()" style="display:none">取消编辑</button></div>
     <div class="small" id="lpResult"></div></div>
-  <div class="card"><div class="label">🪝 生成插件模板（旧）</div>
+  <div class="card"><div class="label">生成插件模板（旧）</div>
     <div class="small">生成插件骨架（info.prop + main.java Hook 模板），部署与 API 以你用的模块框架文档为准。</div>
     <input type="text" id="plName" placeholder="插件名"><input type="text" id="plPkg" placeholder="目标包名">
     <input type="text" id="plCls" placeholder="目标类名，如 com.example.MainActivity"><input type="text" id="plMethod" placeholder="目标方法名，如 onCreate">
     <button onclick="makePlugin()">生成模板</button><div class="small" id="plResult"></div></div>
 </section>
 
+<!-- 五工作区 v6.4.0：入口+各中心面板，复用现有页/桥；导航不等于功能成功 -->
+<section class="page" id="page-centers">
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>五工作区</b></div>
+  <div class="card"><div class="label">五大中心入口</div>
+    <div class="small" id="centerBridgeNote">桥状态未检测（打开本页自动检测；无桥时明示未验证，不假报成功）</div>
+    <div class="small" style="margin-top:8px">下面卡片只做导航到现有页面/面板；分析、改包、抓包、插件是否真生效，以各页桥返回与真机日志为准，本页不代替验证。</div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap">
+      <button class="ghost" onclick="centerReportUi('workbench')">工作台证据盘点</button>
+      <button class="ghost" onclick="centerReportUi('final')">最终验收清单</button>
+    </div>
+    <pre id="centerReportOut" style="display:none;white-space:pre-wrap"></pre>
+  </div>
+  <div class="center-grid">
+    <div class="card center-card"><div class="label">AI 开发</div>
+      <div class="small">对话 Agent、结构化计划、任务检测与状态机。计划步 done 须带证据。</div>
+      <div class="row center-actions"><button onclick="navTo('chat')">对话 Agent</button>
+      <button class="ghost" onclick="switchPage('task')">任务中心</button>
+      <button class="ghost" onclick="switchPage('diagnose')">任务检测</button>
+      <button class="ghost" onclick="navTool('centers','taskStateCard')">状态机</button></div></div>
+    <div class="card center-card"><div class="label">APK 分析</div>
+      <div class="small">分析报告、统一/Dex 搜索、Manifest 查看。先选应用打开工作区。</div>
+      <div class="row center-actions"><button onclick="navTo('apps')">选应用/工作区</button>
+      <button class="ghost" onclick="switchPage('analysis')">分析报告</button>
+      <button class="ghost" onclick="navTool('analysis','dexCard')">Dex 搜索</button>
+      <button class="ghost" onclick="navTool('analysis','uniCard')">统一搜索</button></div></div>
+    <div class="card center-card"><div class="label">APK 修改</div>
+      <div class="small">Manifest/Smali 修改、打包、快照回滚。改前留快照，打包不等于功能通过。</div>
+      <div class="row center-actions"><button onclick="navTool('centers','smaliEditorCard')">Smali 编辑器</button>
+      <button class="ghost" onclick="navTool('analysis','mfCard')">Manifest 编辑</button>
+      <button class="ghost" onclick="navTool('test','packCard')">打包</button>
+      <button class="ghost" onclick="navTool('files','snapCard')">快照回滚</button></div></div>
+    <div class="card center-card"><div class="label">抓包分析</div>
+      <div class="small">导入抓包、候选域名、定位屏蔽与资料包。域名规则写文件不等于已拦截。</div>
+      <div class="row center-actions"><button onclick="openCapture()">抓包定位屏蔽</button>
+      <button class="ghost" onclick="navTool('capture','capCandidates')">候选域名</button></div></div>
+    <div class="card center-card"><div class="label">插件开发中心</div>
+      <div class="small">插件中心开关、模板生成、命中日志调试、悬浮窗录制。保存不等于注入生效。</div>
+      <div class="row center-actions"><button onclick="openPluginCenter()">插件中心</button>
+      <button class="ghost" onclick="navTool('centers','pluginTemplateCard')">模板/调试</button>
+      <button class="ghost" onclick="openRecorder()">悬浮窗录制</button></div></div>
+  </div>
+
+  <div class="card" id="smaliEditorCard"><div class="label">Smali 编辑器</div>
+    <div class="small">接现有桥：导出 smaliExport、校验 smaliValidate、回贴 smaliPatch。无桥/未导出目标时明示未验证、拒绝回贴，不把本地文本当已写回 dex。类导出可看，整类回贴须填方法名且与导出快照一致。</div>
+    <input type="text" id="smaliEdCls" placeholder="类名，如 com.example.Main 或 Lcom/example/Main;">
+    <div class="row"><input type="text" id="smaliEdMethod" placeholder="方法名（回贴必填）" style="flex:1;margin:0">
+    <input type="text" id="smaliEdSig" placeholder="签名（可选）" style="flex:1;margin:0">
+    <input type="text" id="smaliEdDex" placeholder="dex 名（可选）" style="flex:1;margin:0"></div>
+    <div class="row" style="margin-top:8px;flex-wrap:wrap">
+      <button onclick="smaliEditorExportUi()">导出到编辑器</button>
+      <button class="ghost" onclick="smaliEditorValidateUi()">校验</button>
+      <button class="ghost" onclick="smaliEditorPatchUi()">回贴补丁</button>
+      <button class="ghost" onclick="navTool('analysis','uniCard')">去统一搜索选方法</button>
+    </div>
+    <div class="small" id="smaliEdTarget" style="margin-top:8px">当前目标：未导出（手工粘贴只能校验，不能回贴）</div>
+    <textarea id="smaliEdText" rows="12" spellcheck="false" wrap="off" placeholder=".method public onCreate(Landroid/os/Bundle;)V&#10;    .registers 2&#10;    return-void&#10;.end method" oninput="debounced('smali',smaliEditorSync,200)"></textarea>
+    <div class="label" style="margin-top:12px">高亮预览 <span class="small" id="smaliEdHlNote"></span></div>
+    <pre id="smaliEdHl" class="smali-hl"><code id="smaliEdHlCode"></code></pre>
+    <div class="label" style="margin-top:12px">方法跳转</div>
+    <div id="smaliMethodList" class="small">暂无 .method（导出或粘贴后自动列出，点条目跳到该行）</div>
+    <div class="label" style="margin-top:12px">校验 / 回贴结果</div>
+    <pre id="smaliEdResult" style="white-space:pre-wrap">未校验（点「校验」走 smaliValidate 桥；无桥时这里明示未验证）</pre>
+  </div>
+
+  <div class="card" id="pluginTemplateCard"><div class="label">插件模板 / Hook 调试</div>
+    <div class="small">表单先生成本地预览（预览不等于已保存/已启用/已注入）；「桥生成模板」走现有 makePlugin，「填入插件中心」只填表单不保存。命中以带时间日志 BRIDGE_OK/INJECTED 为准，HOOK_FAIL 为失败，无日志明示未验证。</div>
+    <input type="text" id="ptName" placeholder="插件名，如 广告方法日志">
+    <input type="text" id="ptPkg" placeholder="目标包名（留空=所有已勾作用域）">
+    <div class="row"><select id="ptType" style="flex:1;margin:0" onchange="pluginTemplatePreviewUi()">
+      <option value="probe">探针 BRIDGE_OK</option><option value="toast">屏幕提示 Toast</option>
+      <option value="method_log">方法调用日志</option><option value="method_hook">方法 Hook</option></select>
+    <input type="text" id="ptText" placeholder="提示文字/返回值规格（可选）" style="flex:1;margin:0"></div>
+    <input type="text" id="ptCls" placeholder="目标类名（方法插件必填），如 com.example.MainActivity">
+    <input type="text" id="ptMethod" placeholder="目标方法名（方法插件必填），如 onCreate">
+    <div class="row" style="flex-wrap:wrap">
+      <button onclick="pluginTemplatePreviewUi()">生成预览</button>
+      <button class="ghost" onclick="pluginTemplateGenerateUi()">桥生成模板</button>
+      <button class="ghost" onclick="pluginTemplateToCenterUi()">填入插件中心表单</button>
+    </div>
+    <div class="small" id="pluginTemplateResult" style="margin-top:8px">未生成（先填表单点「生成预览」）</div>
+    <pre id="pluginTemplatePreview" style="white-space:pre-wrap">预览区：本地生成，不保存、不启用。</pre>
+    <div class="label" style="margin-top:12px">命中日志</div>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="ghost" onclick="hookDebugLogUi()">刷新命中日志</button>
+      <button class="ghost" onclick="hookDebugRestartUi()">强停重启目标</button>
+      <button class="ghost" onclick="openPluginCenter()">去插件中心</button>
+    </div>
+    <pre id="hookDebugLog" style="white-space:pre-wrap">未查日志（点「刷新命中日志」；无桥/无命中都会明示未验证）</pre>
+  </div>
+
+  <div class="card" id="taskStateCard"><div class="label">统一任务状态机</div>
+    <div class="small">读当前工作区结构化计划（task_plan_v35），与 task_step 同一张合法迁移表：按钮按表禁用，非法迁移不发。标 done 须在下面填证据（产物/验证结果），无证据会被拒绝；failed 把证据框内容作错误原因。无计划时明示暂无，不造假任务。</div>
+    <input type="text" id="taskStateEvidence" placeholder="done 证据 / failed 原因（标 done 必填）">
+    <div class="row"><button class="ghost" onclick="renderTaskStateUi()">刷新状态</button>
+    <button class="ghost" onclick="switchPage('task')">任务中心</button></div>
+    <div class="small" id="taskStateResult" style="margin-top:8px"></div>
+    <div id="taskStateList" class="small" style="margin-top:8px">暂无结构化计划（Agent 用 task_plan 创建后这里显示）</div>
+  </div>
+</section>
+
 <!-- MCP -->
 <section class="page" id="page-mcp">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>MCP 服务器</b></div>
-  <div class="card"><div class="label">🔌 添加 MCP 服务器</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>MCP 服务器</b></div>
+  <div class="card"><div class="label">MCP 远程接入总开关</div>
+    <button class="mcp-toggle" id="mcpRemoteToggleBtn" aria-pressed="false" data-state="off" onclick="mcpRemoteToggle()">远程接入：关（点按开启）</button>
+    <div class="small" id="mcpRemoteToggleHint" style="margin-top:8px">关：立即停轮询、不执行远程请求（排队请求也不执行）；开：恢复轮询。开关状态持久保存，重启工坊按上次状态。首次开启须先在下方填中转站地址+MCP 令牌并保存。</div></div>
+  <div class="card"><div class="label">添加 MCP 服务器</div>
     <div class="small">填 HTTP 型 MCP 服务器地址，可测试 initialize 握手并列工具。配置只存本机；测试会拉取 tools/list，Agent 会自动合并已连接 MCP 工具并可调用。</div>
     <input type="text" id="mcpName" placeholder="名称，如 本地工具">
-    <input type="text" id="mcpUrl" placeholder="地址，如 http://127.0.0.1:8080/mcp">
+    <input type="text" id="mcpUrl" placeholder="地址，如 http://127.1.0.1:8080/mcp">
     <input type="text" id="mcpToken" placeholder="令牌（可选，只存本机）">
     <button onclick="addMcp()">保存服务器</button>
-    <div id="mcpList" style="margin-top:10px"></div>
+    <div id="mcpList" style="margin-top:12px"></div>
     <pre id="mcpOut" style="display:none"></pre></div>
+  <div class="card"><div class="label">MCP 中转站远程接入（Eva 真机实测）</div>
+    <div class="small">开启后工坊轮询中转站条目，Eva 经中转站调用工坊工具（信封 v2 HMAC，令牌不进条目）。填中转站地址与 MCP 令牌（必填，生成后把同一令牌给 Eva），保存即生效。执行需工坊保持打开（前台最佳）；确认开关开时写工具仍会在手机上弹确认。公网经 Cloudflare 隧道大响应可能被截断/拦截，已做过滤+gzip+重试；连家里 Wi-Fi 时可填局域网直连地址 http://192.168.x.x:8767（示例，填你家软路由地址） 绕开隧道。</div>
+    <input type="text" id="mcpRemoteUrl" placeholder="中转站地址，如 https://hub.example.com">
+    <input type="text" id="mcpRemoteHubToken" placeholder="中转站令牌（可选，免口令留空；留空保存=保留已存）">
+    <input type="text" id="mcpRemoteToken" placeholder="MCP 令牌（必填；留空保存=保留已存）">
+    <label class="small"><input type="checkbox" id="mcpRemoteEnabled" onchange="mcpRemoteSetEnabledUi(this.checked)"> 启用远程接入（与上方总开关同步，点选立即生效）</label>
+    <button onclick="mcpRemoteSave()">保存并生效</button>
+    <button class="ghost" onclick="mcpRemoteGenToken()">生成 MCP 令牌</button>
+    <button class="ghost" onclick="mcpRemoteRefresh()">刷新状态</button>
+    <div class="small" id="mcpRemoteStatus" style="margin-top:8px">未读取</div></div>
 </section>
 
 <!-- 性能 -->
 <section class="page" id="page-perf">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>性能 / 设备</b></div>
-  <div class="card"><div class="label">📈 设备与性能</div><div id="devInfo" class="small">加载中…</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>性能 / 设备</b></div>
+  <div class="card"><div class="label">设备与性能</div><div id="devInfo" class="small">加载中…</div>
     <div id="perfInfo" class="small" style="margin-top:8px"></div>
-    <button class="ghost" style="margin-top:10px" onclick="refreshPerf()">刷新</button></div>
+    <button class="ghost" style="margin-top:12px" onclick="refreshPerf()">刷新</button></div>
 </section>
 
 <!-- 浏览器 -->
 <section class="page" id="page-browser">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>浏览器</b></div>
-  <div class="card"><div class="label">🌐 打开网页</div>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>浏览器</b></div>
+  <div class="card"><div class="label">打开网页</div>
     <input type="text" id="webUrl" placeholder="https://…">
     <button onclick="openWeb()">用系统浏览器打开</button>
     <div class="small" style="margin-top:8px">查文档、SDK 说明等资料用；下载的 APK 可回「应用」页从文件管理器打开。</div></div>
@@ -486,14 +611,14 @@
 
 <!-- 实验功能 -->
 <section class="page" id="page-exp">
-  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')">‹</button><b>实验功能</b></div>
-  <div class="card small"><b>🧬 预留（架构级，当前未实现）</b><br><br>
+  <div class="backbar"><button class="iconbtn" onclick="switchPage('tools')" aria-label="返回工具箱"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></button><b>实验功能</b></div>
+  <div class="card small"><b>预留（架构级，当前未实现）</b><br><br>
     • LSPosed 注入：工坊已合一为模块（工具箱→插件页），启用+勾作用域后探针打 BRIDGE_OK 日志；界面检查未做。<br>
     • BSH 运行时 Hook：同上，当前提供插件模板生成替代。<br>
     • Ubuntu 沙箱 / X11：需 proot/chroot 镜像与前台服务，体积大，当前用终端 shell/root 替代。<br>
     • 性能悬浮窗：需悬浮窗权限与前台服务，后续按需单加；当前性能页可看设备/内存/电量。<br><br>
     这些不是已可用功能，不要当已实现。</div>
-  <div class="card small"><b>✅ v3.9.4 真机验收清单（不加功能）</b><br><br>
+  <div class="card small"><b>v3.9.4 真机验收清单（不加功能）</b><br><br>
     样本：①普通单包 ②Split 包 ③大型多 dex 包，各走两条链路，结果逐项打勾/记失败原因，没验过的功能界面标「实验」。<br><br>
     <b>链路 A 改包</b>：分析→改版本号→打包签名→安装→启动→查崩溃日志（无 FATAL）。Split 样本另记 install-multiple 结果；大型多 dex 另记 Dex 索引耗时/是否卡死。<br>
     <b>链路 B 注入</b>：LSPosed 启用工坊+勾作用域→插件中心建屏幕提示（目标留空）→同步状态 RemotePreferences 已确认→强停重启目标→弹「注入成功」Toast→日志 INJECTED→BRIDGE_OK→toast shown。关掉插件重启目标应不再弹（验门控）。<br><br>
@@ -502,7 +627,7 @@
 
 <!-- 我的 / 设置 -->
 <section class="page" id="page-me">
-  <div class="card settings-group"><div class="label">🤖 模型服务商</div>
+  <div class="card settings-group"><div class="label">模型服务商</div>
     <input type="text" id="aiBaseUrl" placeholder="接口地址，如 https://api.example.com/v1">
     <input type="text" id="aiModel" placeholder="模型名">
     <input type="password" id="aiKey" placeholder="API Key（只存本机）">
@@ -510,34 +635,34 @@
     <div class="row" style="margin-top:8px"><input type="text" id="profileName" placeholder="配置名（多模型切换）" style="margin:0"><button class="ghost" onclick="saveProfile()">存为配置</button></div>
     <div id="profileList" class="small"></div>
     <div class="small" id="aiStatus"></div></div>
-  <div class="card settings-group"><div class="label">🎓 技能与提示词</div>
+  <div class="card settings-group"><div class="label">技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认，自动保存到本机）">
     <button class="ghost" onclick="saveSysPrompt()">保存提示词</button></div>
-  <div class="card settings-group"><div class="label">⚡ Agent 执行</div>
+  <div class="card settings-group"><div class="label">Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
     <div class="row" style="margin-top:8px"><span class="small">单工具超时（秒）</span><input type="number" id="toolTimeout" min="5" max="3600" style="margin:0" onchange="setToolTimeout(this.value)"></div>
     <div class="row" style="margin-top:8px"><span class="small">HTTP 超时（秒，模型/MCP 非流式）</span><input type="number" id="httpTimeout" min="10" max="600" style="margin:0" onchange="setHttpTimeout(this.value)"></div>
     <div class="small">HTTP 超时由 JS 看门狗触发取消并等 Java 回调确认（Java 非流式读超时 180 秒、流式 3600 秒，设置封顶 600）；重定向只自动跟随同源/同主机升级 https，跨源不带令牌跳转。</div></div>
-  <div class="card settings-group"><div class="label">🧰 AI 工具分组</div>
+  <div class="card settings-group"><div class="label">AI 工具分组</div>
     <div class="small">按组开关 AI 工具：全部默认开；关掉的组不下发给模型，执行前也会拦下明示。</div>
     <div id="toolGroupList"></div></div>
-  <div class="card settings-group"><div class="label">🔄 软件更新</div>
+  <div class="card settings-group"><div class="label">软件更新</div>
     <div class="small">当前版本 <span class="appVer"></span> · 从 GitHub（sam36804/apk-ai-studio）检测新版本，下载后校验签名再安装。</div>
-    <div class="row" style="margin-top:10px"><button onclick="checkUpdate(true)">检查更新</button>
+    <div class="row" style="margin-top:12px"><button onclick="checkUpdate(true)">检查更新</button>
     <button class="ghost" onclick="openWebUrl('https://github.com/sam36804/apk-ai-studio/releases')">看 Releases</button></div>
     <div class="small" id="updateStatus" style="margin-top:8px"></div><div class="row" style="margin-top:8px"><button class="ghost" id="updateOpenBtn" style="display:none" onclick="showUpdate()">查看更新 / 安装已下载包</button></div></div>
-  <div class="card settings-group"><div class="label">🎨 外观</div>
+  <div class="card settings-group"><div class="label">外观</div>
     <div class="small">主题色</div><div id="palette"></div>
     <button class="ghost" style="margin-top:8px" onclick="toggleTheme()">切换浅色 / 深色</button></div>
-  <div class="card settings-group"><div class="label">🛟 闪退记录</div>
+  <div class="card settings-group"><div class="label">闪退记录</div>
     <div class="small" id="flightStatus">持续落盘记录操作/内存/异常，大任务闪退后重开 App，在这里导出发给排查方。</div>
-    <div class="row" style="margin-top:10px"><button onclick="switchPage('diagnose')">任务检测</button>
+    <div class="row" style="margin-top:12px"><button onclick="switchPage('diagnose')">任务检测</button>
     <button class="ghost" onclick="flightExportUi()">导出并分享</button>
     <button class="ghost" onclick="flightRefresh()">刷新状态</button>
     <button class="ghost" onclick="flightClearUi()">清空旧记录</button></div></div>
-  <div class="card settings-group"><div class="label">💾 存储</div>
+  <div class="card settings-group"><div class="label">存储</div>
     <div class="small" id="storageInfo2"></div>
     <button class="ghost" style="margin-top:8px" onclick="B&&B.requestAllFiles()">授权全部文件访问</button></div>
   <div class="card small settings-group"><b>APK AI 工坊 <span class="appVer"></span></b><br>
@@ -547,17 +672,17 @@
 </section>
 
 <nav>
-  <button data-page="chat" class="on"><span class="ico">💬</span>对话</button>
-  <button data-page="apps"><span class="ico">📱</span>应用</button>
-  <button data-page="tools"><span class="ico">🧰</span>工具箱</button>
-  <button data-page="term"><span class="ico">💻</span>终端</button>
-  <button data-page="me"><span class="ico">👤</span>我的<span id="updateDot" class="update-dot" style="display:none"></span></button>
+  <button data-page="chat" class="on"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-chat"/></svg></span>对话</button>
+  <button data-page="apps"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg></span>应用</button>
+  <button data-page="tools"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-tools"/></svg></span>工具箱</button>
+  <button data-page="term"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-term"/></svg></span>终端</button>
+  <button data-page="me"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-user"/></svg></span>我的<span id="updateDot" class="update-dot" style="display:none"></span></button>
 </nav>
 <div id="pickerScrim" onclick="closePicker()"></div>
 <div id="picker">
   <div class="row"><b class="grow" style="font-size:17px">选择要分析的应用</b><button class="ghost" onclick="closePicker()">关闭</button></div>
   <div class="sticky-search"><input type="search" id="pickerSearch" placeholder="搜应用名或包名"></div>
-  <div class="row"><button class="grow" onclick="pickerPickFile()">📂 从文件管理器选 APK</button></div>
+  <div class="row"><button class="grow" onclick="pickerPickFile()">从文件管理器选 APK</button></div>
   <div class="row"><input type="text" id="pickerPath" placeholder="/sdcard/Download/xxx.apk" style="margin:0"><button class="ghost" onclick="pickerOpenPath()">按路径打开</button></div>
   <div class="sect" style="margin-left:0">已有工作区</div>
   <div id="pickerProjects" class="small">暂无</div>
@@ -572,16 +697,16 @@
   <div id="updateNotes"></div>
   <div id="updateBar"><div id="updateBarFill"></div></div>
   <div class="small" id="updateProg"></div>
-  <div class="row" style="margin-top:14px">
+  <div class="row" style="margin-top:16px">
     <button class="ghost grow" id="updateLaterBtn" onclick="closeUpdate()">以后再说</button>
     <button class="ghost grow" id="updateCancelBtn" onclick="cancelUpdateDownload()">取消下载</button>
     <button class="grow" id="updateBtn" onclick="updateAction()">下载并安装</button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<div id="lspScopePop" style="display:none;position:fixed;top:12px;right:12px;z-index:60;max-width:82vw;background:var(--card,#fff);color:var(--fg,#111);border:1px solid var(--line,#ddd);border-radius:14px;padding:12px 14px;box-shadow:0 8px 28px rgba(0,0,0,.28)">
-<div id="lspScopeText" style="font-size:13.5px;line-height:1.5"></div>
-<div class="row" style="margin-top:10px;gap:8px">
+<div id="lspScopePop" style="display:none">
+<div id="lspScopeText"></div>
+<div class="row" style="margin-top:12px;gap:8px">
 <button class="grow" id="lspScopeBtn" onclick="lspScopeRequest()">一键勾选</button>
 <button class="ghost" onclick="hideLspScopePop()">稍后</button>
 </div></div>

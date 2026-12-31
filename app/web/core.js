@@ -6,10 +6,10 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='5.3.3'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='7.6.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
-var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],appsState='loading';
+var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
 function isObj(v){return!!v&&typeof v==='object'&&!Array.isArray(v)}
 function strOr(v,d){return typeof v==='string'?v:(d||'')}
 function lsGet(k){try{return localStorage.getItem(k)}catch(e){return null}}
@@ -102,13 +102,16 @@ function sanitizeCheckpointMsgs(msgs,toolCap){
       out.push({role:'tool',tool_call_id:String(m.tool_call_id),
         content:checkpointCapText(m.content||'',toolCap)});
   });
-  /* 总量封顶：保留首条 user(原任务)+最近消息，中间丢弃并留标记 */
-  var total=out.reduce(function(n,m){return n+JSON.stringify(m).length},0);
+  /* 总量封顶：保留首条 user(原任务)+最近消息，中间丢弃并留标记。
+   * 长度预计算一次逐条扣减（旧版每丢一条全量 JSON.stringify，
+   * 长任务每步落盘 O(n^2) 卡 UI）。 */
+  var lens=out.map(function(m){return JSON.stringify(m).length});
+  var total=lens.reduce(function(n,x){return n+x},0);
   if(total>CHECKPOINT_MAX_CHARS&&out.length>4){
-    var head=out.slice(0,1),tail=out.slice(1);
-    while(tail.length>2&&head.concat(tail).reduce(function(n,m){
-      return n+JSON.stringify(m).length},0)>CHECKPOINT_MAX_CHARS)
-      tail.shift();
+    var head=out.slice(0,1),tail=out.slice(1),tailLens=lens.slice(1);
+    var tailTotal=total-lens[0];
+    while(tail.length>2&&lens[0]+tailTotal>CHECKPOINT_MAX_CHARS){
+      tailTotal-=tailLens.shift();tail.shift();}
     out=head.concat([{role:'user',content:'【断点存档说明】中间较早的工具过程因存档上限已省略，'+
       '已完成修改以工作区现状/快照/计划为准，继续前先核查，不要假设未做。'}],tail);
   }
@@ -268,7 +271,7 @@ function renderDiagnose(){
     if(ck&&ck.toolLog.length)
       html+='<pre style="white-space:pre-wrap">'+esc(ck.toolLog.join('\n'))+'</pre>';
   }else html+='<div class="small">当前无中断任务。</div>';
-  html+='<div class="label" style="margin-top:10px">🛟 系统退出原因 / 闪退记录</div>'+
+  html+='<div class="label" style="margin-top:10px">系统退出原因 / 闪退记录</div>'+
     '<div class="small" style="white-space:pre-wrap">'+
     esc((B&&B.flightStatus)?String(B.flightStatus()):'无桥，无法读取')+'</div>';
   if(h.length){
@@ -346,11 +349,24 @@ function saveProjectMemory(){
   var el=$('projectMemoryInput');if(!el)return false;
   if(!wsPath){toast('先打开工作区再保存项目记忆');return false}
   var value=String(el.value||'').slice(0,8000);
+  if(_memLoaded&&_memLoaded.ws===wsPath&&projectMemory()!==_memLoaded.text&&
+    !confirm('项目记忆在你编辑期间已被 AI 更新，保存会覆盖 AI 写入的内容，确定覆盖？'))return false;
   if(!value.trim()&&projectMemory()&&!confirm('记忆内容为空，确定清空当前工作区的项目记忆？'))return false;
   if(!projectStoreSet('project_memory',value)){toast('项目记忆保存失败：本机存储空间可能不足');return false}
-  el.value=value;toast('项目记忆已保存（仅本机、当前工作区）');return true;
+  el.value=value;_memLoaded={ws:wsPath,text:value};delete _memDrafts[wsPath];
+  toast('项目记忆已保存（仅本机、当前工作区）');return true;
 }
-function loadProjectMemoryUi(){var el=$('projectMemoryInput');if(el)el.value=projectMemory()}
+/* 未保存草稿不被后台刷新/切工作区冲掉：同工作区保留输入框，切走时按
+ * 工作区暂存，切回还原。 */
+var _memLoaded=null,_memDrafts=Object.create(null);
+function loadProjectMemoryUi(){
+  var el=$('projectMemoryInput');if(!el)return;
+  var dirty=_memLoaded&&el.value!==_memLoaded.text;
+  if(dirty&&_memLoaded.ws===wsPath)return;
+  if(dirty)_memDrafts[_memLoaded.ws]=el.value;
+  var saved=projectMemory();_memLoaded={ws:wsPath,text:saved};
+  el.value=_memDrafts[wsPath]===undefined?saved:_memDrafts[wsPath];
+}
 function projectPlan(){var p=projectStoreJson('task_plan',[]);
   if(!Array.isArray(p))return [];return p.filter(function(x){return isObj(x)&&typeof x.text==='string'}).slice(0,100)}
 function saveProjectPlan(p){return projectStoreSet('task_plan',JSON.stringify(p.slice(0,100)))}
@@ -358,7 +374,7 @@ function renderProjectPlan(){
   var host=$('todoList');if(!host)return;var items=projectPlan();host.innerHTML='';
   if(!items.length)return;
   var head=document.createElement('div');head.className='small';head.style.cssText='padding:6px 12px;font-weight:700';
-  head.textContent='📋 Agent 任务计划 · '+items.filter(function(x){return x.done}).length+'/'+items.length+' 已完成';host.appendChild(head);
+  head.textContent='Agent 任务计划 · '+items.filter(function(x){return x.done}).length+'/'+items.length+' 已完成';host.appendChild(head);
   items.forEach(function(item,i){var row=document.createElement('label');row.className='queue-item';row.style.cssText='margin:4px 12px;align-items:flex-start';
     var cb=document.createElement('input');cb.type='checkbox';cb.checked=!!item.done;cb.style.cssText='width:auto;margin:2px 0;flex:none';
     var tx=document.createElement('span');tx.textContent=item.text;tx.style.flex='1';if(item.done)tx.style.textDecoration='line-through';
@@ -421,8 +437,8 @@ function renderWorkMode(){
   if(b){b.classList.toggle('on',inject);b.setAttribute('aria-pressed',String(inject))}
   if(d){
     var txt=inject
-      ?'🪝 插件注入模式（下个 Agent 任务生效）：不修改、不重打包目标 APK。工坊在 LSPosed 里启用并勾选目标作用域，插件注入目标进程工作；改插件后强停重启目标生效。Agent 的改包/写文件/打包/安装工具与 shell 写文件、pm install 等命令会被拦截并明示。'
-      :'📦 改包模式（下个 Agent 任务生效）：修改工作区里的 APK 内容，打包签名后重新安装到手机。';
+      ?'插件注入模式（下个 Agent 任务生效）：不修改、不重打包目标 APK。工坊在 LSPosed 里启用并勾选目标作用域，插件注入目标进程工作；改插件后强停重启目标生效。Agent 的改包/写文件/打包/安装工具与 shell 写文件、pm install 等命令会被拦截并明示。'
+      :'改包模式（下个 Agent 任务生效）：修改工作区里的 APK 内容，打包签名后重新安装到手机。';
     if(typeof agentRun!=='undefined'&&agentRun&&agentRun.workMode&&agentRun.workMode!==workMode())
       txt+=' 当前运行中任务仍按'+(agentRun.workMode==='inject'?'插件注入':'改包')+'模式执行。';
     d.textContent=txt;
@@ -471,6 +487,8 @@ var TOOL_SPECS={};
 ["dex_xref", "apk", 1, 300, 0, 0, "decompile"],
 ["method_detail", "apk", 1, 300, 0, 0, "decompile"],
 ["compare_apk", "apk", 1, 300, 0, 0, "analysis"],
+["apk_deep_analysis", "apk", 1, 300, 0, 0, "analysis"],
+["modify_acceptance", "apk", 1, 60, 0, 0, "patch"],
 ["workspace_stats", "project", 1, 120, 0, 0, "analysis"],
 ["build_history", "project", 1, 60, 0, 0, "analysis"],
 ["screenshot", "android", 0, 60, 0, 1, "device"],
@@ -495,7 +513,8 @@ var TOOL_SPECS={};
 ["ask_user", "agent", 0, 1800, 0, 0, "agent"],
 ["capture_stats", "capture", 1, 60, 0, 0, "capture"],
 ["capture_search", "capture", 1, 60, 0, 0, "capture"],
-["capture_get", "capture", 1, 60, 0, 0, "capture"]].forEach(function(a){TOOL_SPECS[a[0]]={name:a[0],category:a[1],readOnly:!!a[2],timeoutSec:a[3],confirm:!!a[4],injectBlocked:!!a[5],group:a[6]}});
+["capture_get", "capture", 1, 60, 0, 0, "capture"],
+["capture_report", "capture", 1, 60, 0, 0, "capture"],["hook_lifecycle", "plugin", 1, 60, 0, 0, "plugin"],["workbench_report", "project", 1, 120, 0, 0, "agent"],["final_acceptance", "project", 1, 120, 0, 0, "agent"],["task_state", "agent", 0, 60, 0, 0, "agent"],["heavy_isolation", "project", 0, 120, 0, 0, "agent"],["smali_editor", "apk", 0, 300, 1, 1, "patch"],["plugin_template", "plugin", 0, 60, 1, 0, "plugin"],["hook_debug", "plugin", 1, 60, 0, 0, "plugin"]].forEach(function(a){TOOL_SPECS[a[0]]={name:a[0],category:a[1],readOnly:!!a[2],timeoutSec:a[3],confirm:!!a[4],injectBlocked:!!a[5],group:a[6]}});
 function toolSpec(name){return TOOL_SPECS[name]||null}
 /* ---- v5.2.0 AI 工具分组：组定义单一来源，组内工具从 TOOL_SPECS
  * group 列派生（network 组只管 MCP 工具、无内置工具）。
@@ -503,16 +522,16 @@ function toolSpec(name){return TOOL_SPECS[name]||null}
  * 开），只有用户在设置页手动关掉才不下发模型；存档只记关掉的组，
  * 未知组名/坏存档一律按默认开，不把常用工具静默关掉。 ---- */
 var TOOL_GROUPS=[
- {id:'agent',label:'🧭 计划与协作',desc:'计划/todo/项目记忆/ask_user 提问卡'},
- {id:'files',label:'📁 文件',desc:'列目录/读文件/写文件/精确补丁/复制移动删除'},
- {id:'analysis',label:'🔍 分析',desc:'分析报告/Manifest/arsc 浏览/校验/对比/统计'},
- {id:'decompile',label:'🧩 反编译定位',desc:'jadx 反编译/DexKit 混淆定位/dex 搜索/xref/smali 导出'},
- {id:'patch',label:'🛠 改包',desc:'Manifest/dex/arsc/smali 修改、打包、split 合并'},
- {id:'terminal',label:'💻 终端沙箱',desc:'run_command shell/root（写命令走沙箱副本）'},
- {id:'device',label:'📱 设备',desc:'安装/启动/强停/截屏/测试脚本/logcat'},
- {id:'plugin',label:'🪝 插件录制',desc:'LSPosed 插件配置/注入日志/悬浮窗录制导入'},
- {id:'capture',label:'🕸️ 抓包查询',desc:'capture_stats/search/get 只读查当前抓包文件（摘要外按需取条目）'},
- {id:'network',label:'🌐 联网 MCP',desc:'MCP 服务器工具（关掉后 MCP 工具不下发）'}];
+ {id:'agent',label:'计划与协作',desc:'计划/todo/项目记忆/ask_user 提问卡'},
+ {id:'files',label:'文件',desc:'列目录/读文件/写文件/精确补丁/复制移动删除'},
+ {id:'analysis',label:'分析',desc:'分析报告/Manifest/arsc 浏览/校验/对比/统计'},
+ {id:'decompile',label:'反编译定位',desc:'jadx 反编译/DexKit 混淆定位/dex 搜索/xref/smali 导出'},
+ {id:'patch',label:'改包',desc:'Manifest/dex/arsc/smali 修改、打包、split 合并'},
+ {id:'terminal',label:'终端沙箱',desc:'run_command shell/root（写命令走沙箱副本）'},
+ {id:'device',label:'设备',desc:'安装/启动/强停/截屏/测试脚本/logcat'},
+ {id:'plugin',label:'插件录制',desc:'LSPosed 插件配置/注入日志/悬浮窗录制导入'},
+ {id:'capture',label:'抓包查询',desc:'capture_stats/search/get 只读查当前抓包文件（摘要外按需取条目）'},
+ {id:'network',label:'联网 MCP',desc:'MCP 服务器工具（关掉后 MCP 工具不下发）'}];
 function toolGroupDef(id){for(var i=0;i<TOOL_GROUPS.length;i++)
   if(TOOL_GROUPS[i].id===id)return TOOL_GROUPS[i];return null}
 function toolsInGroup(id){return Object.keys(TOOL_SPECS)
@@ -556,7 +575,7 @@ function planModeOn(){return lsGet('apkstudio_plan_mode')==='1'}
 function planGateBlockReason(name,run){
   if(!run||!run.planMode||run._planReady)return '';
   if(name==='task_plan'||name==='todo_write'||name==='ask_user'||
-     name==='task_step')return '';
+     name==='task_step'||name==='task_state')return '';
   var sp=TOOL_SPECS[name];
   if(sp&&sp.readOnly)return ''; /* 只读探索先行，计划后执行写 */
   return '计划模式：尚未建立结构化计划，写工具 '+name+' 未执行。'+
@@ -569,7 +588,7 @@ function planGateBlockReason(name,run){
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-18'; // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-37'; // cap-37: v7.6 OpenHands UI简洁改版+性能(增量渲染/防抖/启动瘦身)+20项丢数据/假成功/误判修复,三项全保留含MCP空闲降频; cap-36: v7.5 MCP总开关(工具箱/MCP页醒目一键开/关,关后立即停轮询不执行+持久化+状态明示,排队请求不执行)+read_hex length真生效(去Java256下限,1..2048校验)+dex_xref存储封顶按需重扫真取回引用(完整取回回存索引)+dexkit/jadx schema核对(未知参数Java侧拒绝); cap-35: v7.4真机MCP实测P1/P2全修(相对路径拼wsPath+list_dir不存在明示,select校正包名生成报告+analyze现场生成,run_command cwd工作区/沙箱副本,captureQuery120s限时+大小上限,dex_xref limit与存储封顶区分,resource_lookup条目表两路,isError exit/failed判定,jadx单dex定位不回退全量+清索引缓存,dexkit分批/dexName,search二进制跳过净化,list_projects大小缓存排除快照,arsc_strings分页,heavy status列表/task_state list,build_history列out产物/project.json自动迁移); cap-34: v7.3 MCP回传确认; cap-33: v7.0继续做满+MCP合并复核(重型执行器扩pack预检压缩未签名产物哈希明示,MCP过期/超限条目不灌seen防挤掉已执行ID重放,seen.add竞态拒绝,停启复用handler池防并发写); cap-32: v6.9 MCP中转站远程接入(手机轮询hub条目信封v2 HMAC鉴权恒开,JS工具分发复用runToolAsync确认开关/写锁,远程工具workshop_status/list_projects/select_workspace/list_apps,设置填地址令牌不回传明文); cap-31: v6.8复核定版(旧gen迟到结果不落盘不毁新产物+产物按gen分文件+pending缺失拒绝旧gen+search流式KMP不整读+dex_index表界校验+gen安全随机)+执行器扩smali导出; cap-30: v6.7复核修复(重型执行器gen防旧结果/超时不写OK/拒绝落盘FAILED/status失败不报OK/产物封顶流式哈希/参数标量校验)+执行器扩search/dex_index; cap-29: v6.6复核修复+重型执行器接入(见README); cap-28: v6.5复核修复(heavy_isolation参数tool/taskType对齐+请求校验接线,task_state同态/陈旧证据假done封堵,plugin_template generate不吞type/text不静默默认,SmaliEditor重载标签/wide参数/字符串与payload误判修复,HookDebug JSON脱敏,HeavyIsolation结果协议矛盾字段拒绝,PluginTemplate校验锚定); cap-27: 五工作区UI(AI开发/APK分析/APK修改/抓包分析/插件开发中心入口+面板,复用navTo/navTool/现有桥,无桥明示未验证)+Smali编辑器UI(高亮预览/方法跳转/校验结果,接smaliExport/Validate/Patch)+插件模板/调试UI(本地预览不等于保存启用,命中日志以BRIDGE_OK/INJECTED/HOOK_FAIL为准)+统一任务状态机UI(徽标/合法迁移表禁用,done须证据)+新工具task_state/heavy_isolation/smali_editor/plugin_template/hook_debug(heavy_isolation无桥明示未验证); cap-26: 第10版最终版验收证据残余修复(嵌套空目录/0字节APK不算证据,D/G直查不靠正文子串,清单严格JSON+inputSha256重复拒绝+schemaVersion溢出不崩,构建历史严格JSON+sha重复判损坏,中心证据只计非空文件,空快照不算回滚点); cap-25: 第9版验收证据加固(final_acceptance空文件/空目录不算证据,父目录符号链接拒绝,A-G任一缺证据抬头PARTIAL;workbench符号链接跳过/哈希失败/0字节APK抬头PARTIAL,APK路径控制字符净化,空构建历史/非对象清单fail-closed,空测试报告不计数); cap-24: 最终验收final_acceptance(A-G证据清单只读,真机恒未验证不以桌面替代)+工作台假OK修复(交付物超预算/未列出抬头PARTIAL,清单/历史/快照符号链接拒绝,构建历史sha须64hex,名称控制字符净化,字节饱和); cap-23: 统一工作台workbench_report(五大中心证据盘点/项目模型清单校验/构建历史与回滚点/交付物哈希,只读,文件证据不等于功能成功,无证据报未验证,截断损坏PARTIAL)+hook_lifecycle自报不报生效只报声明一致未独立验证+抓包重定向相对解析/非法状态码/敏感头最长匹配; cap-22: 插件Hook生命周期hook_lifecycle(六阶段不跳级/命中证据/manifest兼容)+抓包报告误判修复; cap-21: 抓包网络报告capture_report(耗时p50/p95未知明示/重定向链/重试嫌疑/敏感字段只计数不回值)+事务回滚假成功修复; cap-20: 修改事务分层验收modify_acceptance(A-G跳层拒绝/失败回滚)+深度分析假差异修复; cap-20: APK深度分析apk_deep_analysis(overview/duplicates/inheritance/call_path/candidates带证据置信)+compare_apk深度差异(权限/域名/类方法); // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -853,7 +872,7 @@ function isReadOnlyShellCmd(cmd){
     saw=true;
     var rest=tokens.slice(j+1);
     var joined=' '+rest.join(' ')+' ';
-    if(base==='find'&&/\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b/.test(joined))
+    if(base==='find'&&/\s-(delete|exec|execdir|ok|okdir|fprint0|fprintf|fprint|fls)\b/.test(joined))
       return false;
     if(base==='sort'&&rest.some(function(t){
       return /^--output(=|$)/.test(t)||/^--compress-program(=|$)/.test(t)
@@ -870,10 +889,11 @@ function isReadOnlyShellCmd(cmd){
       return false; /* tail -f/-F/--follow=name/组合短选项 长驻跟随 */
     if(base==='env'&&rest.length)return false; /* env cmd 执行命令 */
     if(base==='mount'&&rest.length)return false; /* mount 带参是挂载 */
-    if(base==='date'&&rest.some(function(t){
+    if(base==='date'&&(rest.some(function(t){
       return /^--set(=|$)/.test(t)
-        ||(/^-[A-Za-z]*s/.test(t)&&t.indexOf('--')!==0)}))
-      return false; /* date -s/--set 改系统时间 */
+        ||(/^-[A-Za-z]*s/.test(t)&&t.indexOf('--')!==0)})
+      ||rest.some(function(t){return t[0]!=='-'&&t[0]!=='+'})))
+      return false; /* date -s/--set/位置参数 MMDDhhmm 改系统时间 */
     if(base==='file'&&rest.some(function(t){
       return /^--compile(=|$)/.test(t)
         ||(/^-[A-Za-z]*C/.test(t)&&t.indexOf('--')!==0)}))
@@ -1165,8 +1185,14 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
       return t==='/tmp'||t==='/data/local/tmp'||/^(\/tmp\/|\/data\/local\/tmp\/)/.test(t)};
     var lastTok=tokens[tokens.length-1];
     if((base==='pm'||(base==='cmd'&&/^package\b/.test(rest)))&&
-       /\b(install|uninstall|clear|enable|disable|grant|revoke|set-install)/.test(rest))
+       /\b(install|uninstall|clear|enable|disable|grant|revoke|set-install|suspend|unsuspend|hide|unhide|set-permission-flags|create-user|remove-user|compile|trim-caches|set-home-activity|reconcile|install-create|install-write|install-commit|install-abandon|set-installer|set-staged-installer|snapshot|rollback)/.test(rest))
       return 'pm/cmd package 安装或改包状态命令（'+seg.slice(0,80)+'）';
+    if(base==='am'&&/^(broadcast|startservice|start-foreground-service|instrument|send-trim-memory|profile|dumpheap|set-debug-app|clear-debug-app|monitor|track-associations|to-uri|to-intent-uri|switch-user|start-user|stop-user|get-current-user)\b/.test(rest)&&!/^get-current-user\b/.test(rest))
+      return 'am 广播/服务/调试等改状态命令（注入模式只放行 force-stop/kill/start）';
+    if(base==='cmd'&&/^(appops\s+(set|reset)|deviceidle\s+(whitelist\s*[+-]|enable|disable|force-idle|unforce|step)|wifi\s+set-|power\b|statusbar\b|notification\s+post|role\s+(add|remove|clear)|clipboard\b|input\b|activity\b|window\b|display\b|thermalservice\b|jobscheduler\s+(schedule|trigger|cancel)|alarm\s+set|settings\b)/.test(rest))
+      return 'cmd 改系统/应用状态命令（注入模式不放行）';
+    if(base==='content'&&/^(insert|update|delete|call)\b/.test(rest))
+      return 'content 写数据命令（注入模式不放行）';
     if(['rm','mv','cp','rsync','install','ln','shred'].indexOf(base)>=0){
       /* cp/rsync 读工作区写临时目录是只读分析，放行；mv/rm 触及工作区仍拦 */
       var tdir=null;
@@ -1216,7 +1242,7 @@ function injectShellBlockReason(cmd,ws,tapeIn,depth){
        /(^|\s)-[ce]\b/.test(seg)&&
        /\b(open|write|unlink|remove|rename|mkdir|rmdir|system|popen|exec|spawn|writeFile|createWriteStream)\b/.test(seg))
       return base+' 内联脚本含写文件/执行系统命令操作';
-    if(base==='settings'&&/(^|\s)put\b/.test(rest))return 'settings put 改系统设置';
+    if(base==='settings'&&/(^|\s)(put|delete|reset)\b/.test(rest))return 'settings put/delete/reset 改系统设置';
     if(['setprop','mount','reboot','svc'].indexOf(base)>=0)return base+' 改系统状态';
     if(base==='eval'){
       var er=injectShellBlockReason(rest.replace(/^['"]|['"]$/g,''),workspace,tapeEff,depth+1);
@@ -1349,9 +1375,9 @@ function aiChatUrl(base){var b=String(base||'').trim().replace(/\/+$/,'');
   return /\/chat\/completions$/i.test(b)?b:b+'/chat/completions'}
 function updateTargetBar(){
   var has=!!(current&&(current.pkg||wsPath));
-  $('targetName').textContent=has?('🎯 '+(current.name||current.pkg)):'未选择分析应用';
+  $('targetName').textContent=has?(current.name||current.pkg):'未选择分析应用';
   $('targetPkg').textContent=has?(((knownPkg()||'包名待分析校正'))+(wsPath?' · 工作区 '+wsPath:'')):'点「选择应用」选应用，或在文件管理器/微信里把 APK 分享到工坊直接打开';
-  $('targetIco').textContent=has?(current.name||current.pkg||'📱').slice(0,1):'📱';
+  if(has)$('targetIco').textContent=(current.name||current.pkg).slice(0,1);else $('targetIco').innerHTML=icon('phone');
   $('targetBtn').textContent=has?'切换应用':'选择应用';
   $('targetClear').style.display=has?'':'none';
   loadProjectMemoryUi();renderProjectPlan();
@@ -1430,28 +1456,75 @@ return v.filter(function(x){return isObj(x)&&typeof x.name==='string'&&typeof x.
 function openPicker(){
 $('pickerScrim').style.display='block';$('picker').style.display='block';
 renderPicker();
-if(typeof refreshProjectsAsync==='function')refreshProjectsAsync(function(){renderPicker()});
-if(B&&!apps.length&&typeof refreshAppsAsync==='function')refreshAppsAsync(function(){renderPicker()});
+function redraw(){if($('picker').style.display==='block')renderPicker()}
+if(typeof refreshProjectsAsync==='function')refreshProjectsAsync(redraw);
+if(B&&!apps.length&&typeof refreshAppsAsync==='function')refreshAppsAsync(redraw);
 }
 function closePicker(){$('pickerScrim').style.display='none';$('picker').style.display='none'}
 function renderPicker(){
   var q=($('pickerSearch').value||'').toLowerCase();
    var ps=projectsCache.filter(function(p){return!q||p.name.toLowerCase().indexOf(q)>=0});
-  var pp=$('pickerProjects');pp.innerHTML=ps.length?'':(B?'暂无工作区（或列表还在加载）':'浏览器预览模式无工作区');
-  ps.forEach(function(p){var row=document.createElement('div');row.className='app-row';
-    row.innerHTML='<div class="app-ico">📂</div><div><b></b><br><span class="pkg"></span></div>';
-    row.querySelector('b').textContent=p.name;row.querySelector('.pkg').textContent=p.path;
-    row.onclick=function(){pickerProject(p.path,p.name)};pp.appendChild(row)});
+  renderIncremental($('pickerProjects'),ps,function(p){
+    var row=document.createElement('div');row.className='app-row';
+    row.innerHTML='<div class="app-ico">'+icon('folder')+'</div><div class="grow"><b>'+esc(p.name)+'</b><span class="pkg">'+esc(p.path)+'</span></div>';
+    row.onclick=function(){pickerProject(p.path,p.name)};return row},ps.length?'':projectsStateHtml(q),q);
   var list=filterApps(q);
-  $('pickerApps').innerHTML=(list.length>100?'<div class="small">共 '+list.length+' 个，只显示前 100，输入关键词缩小范围</div>':'')+list.slice(0,100).map(function(x){
-    return '<div class="app-row" onclick="pickerApp('+x.i+')"><div class="app-ico">'+esc(x.a.name.slice(0,1))+'</div><div><b>'+esc(x.a.name)+'</b><br><span class="pkg">'+esc(x.a.pkg)+'</span></div></div>';
-  }).join('')||(B?(appsState==='loading'?'应用列表加载中…':appsState==='error'?'应用列表读取失败（不是没有应用）':'没有匹配应用'):'浏览器预览模式无应用列表');
+  renderIncremental($('pickerApps'),list,function(x){return appRow(x,pickerApp)},list.length?'':appsStateHtml(),q);
 }
 function pickerApp(i){closePicker();returnToChat=true;openApp(i)}
 function pickerProject(path,name){closePicker();returnToChat=true;openProject(path,name)}
 function pickerPickFile(){closePicker();returnToChat=true;pickFromSystem()}
 function pickerOpenPath(){var p=$('pickerPath').value.trim();if(!p){toast('先填 APK 路径');return}closePicker();returnToChat=true;$('apkPath').value=p;openByPath()}
 function $(id){return document.getElementById(id)}
+function icon(name){return '<svg class="i" aria-hidden="true"><use href="#i-'+name+'"/></svg>'}
+var _debounceTimers={};
+function debounced(key,fn,ms){clearTimeout(_debounceTimers[key]);
+  _debounceTimers[key]=setTimeout(function(){delete _debounceTimers[key];fn()},ms||150)}
+/* 统一空/加载/错误态：固定最小高度，状态切换时列表区不跳动 */
+function stateHtml(kind,text,retry){
+  return '<div class="state state-'+kind+'"'+(kind==='error'?' role="alert"':'')+'><span>'+esc(text)+'</span>'+
+    (retry?'<button class="ghost" onclick="'+retry+'">重试</button>':'')+'</div>'}
+/* 长列表增量渲染：首屏只挂一页，哨兵接近视口再追加下一页；同一容器
+ * 重渲染时断开旧观察者。旧 WebView 无 IntersectionObserver 时一次挂
+ * LIST_FALLBACK 条并明示截断。 */
+var LIST_PAGE=40,LIST_FALLBACK=500,_listObservers={},_listShown={};
+/* sig 相同（同目录/同搜索词）的重渲染保留已展开的行数，页面不回缩跳动 */
+function renderIncremental(host,items,build,head,sig){
+  var key=host.id;if(_listObservers[key]){_listObservers[key].disconnect();delete _listObservers[key]}
+  var io=typeof IntersectionObserver==='function',at=0,first=io?LIST_PAGE:LIST_FALLBACK;
+  var was=_listShown[key],shown=_listShown[key]={sig:sig,at:0},start=was&&was.sig===sig?Math.max(first,was.at):first;
+  host.innerHTML=(head||'')+(!io&&items.length>first?'<div class="small">共 '+items.length+' 项，只显示前 '+first+'（已截断显示）</div>':'');
+  function page(n){
+    var frag=document.createDocumentFragment?document.createDocumentFragment():host;
+    items.slice(at,at+n).forEach(function(x){frag.appendChild(build(x))});
+    at=shown.at=Math.min(items.length,at+n);if(frag!==host)host.appendChild(frag)}
+  page(io?start:first);if(!io||at>=items.length)return;
+  var more=document.createElement('div');more.className='list-more small';host.appendChild(more);
+  function mark(){more.textContent='已显示 '+at+' / '+items.length}
+  mark();
+  var ob=_listObservers[key]=new IntersectionObserver(function(es){
+    if(!es.some(function(e){return e.isIntersecting}))return;
+    host.removeChild(more);page(first);
+    ob.unobserve(more);
+    if(at>=items.length){ob.disconnect();delete _listObservers[key];return}
+    host.appendChild(more);mark();ob.observe(more);
+  },{root:host.closest('.list-scroll,#picker'),rootMargin:'600px'});
+  ob.observe(more);
+}
+function pageOn(p){var e=$('page-'+p);return !!e&&e.classList.contains('on')}
+function appRow(x,onOpen){
+  var row=document.createElement('div');row.className='app-row';
+  row.innerHTML='<div class="app-ico">'+esc(x.a.name.slice(0,1))+'</div><div class="grow"><b>'+esc(x.a.name)+
+    '</b><span class="pkg">'+esc(x.a.pkg)+'</span></div>';
+  row.onclick=function(){onOpen(x.i)};return row}
+function projectsStateHtml(q){return !B?stateHtml('empty','浏览器预览模式无工作区')
+  :projectsState==='loading'?stateHtml('loading','工作区列表加载中…')
+  :projectsState==='error'?stateHtml('error','工作区列表读取失败（不是没有工作区）','renderProjects()')
+  :stateHtml('empty',q?'没有匹配工作区':'暂无项目，选一个应用开始')}
+function appsStateHtml(){return !B?stateHtml('empty','浏览器预览模式无应用列表')
+  :appsState==='loading'?stateHtml('loading','应用列表加载中…')
+  :appsState==='error'?stateHtml('error','应用列表读取失败（不是没有应用）','refreshAppsAsync()')
+  :stateHtml('empty','没有匹配应用')}
 var toastTimer=null;
 function toast(t){var el=$('toast');if(!el)return;t=String(t==null?'':t);
 el.textContent=t.length>220?t.slice(0,220)+'…（共 '+t.length+' 字，已截断显示）':t;
@@ -1506,7 +1579,7 @@ function showDiff(path,a,b,label){
     return '<div class="'+(o[0]==='-'?'del':'add')+'">'+o[0]+' '+esc(o[1])+'</div>'}).join('');
   var trunc=changed.length>200?'<div class="small">…（只显示前 200 行变更，diff 已截断：删 '+delN+' 行、增 '+addN+' 行）</div>':'';
   var big=xm.length*ym.length>4000000?'<div class="small">变更段过大，未做行级对齐，整段删/增显示</div>':'';
-  chatSink.html='<details class="diff" open><summary>📝 '+esc(path)+'（'+esc(label||'事后记录')+'，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
+  chatSink.html='<details class="diff" open><summary>'+esc(path)+'（'+esc(label||'事后记录')+'，第 '+(p+1)+' 行起，-'+delN+' +'+addN+'）</summary>'+big+rows+trunc+'</details>';
   var log=$('chatLog');
   return log&&log.lastElementChild?log.lastElementChild:null;
 }
@@ -1729,6 +1802,12 @@ function scheduleEditorHighlight(){
   var delay=len>100000?400:(len>30000?160:60);
   _hlTimer=setTimeout(function(){_hlTimer=null;renderEditorHighlight()},delay);
 }
+/* 滚动只同步位置：旧版每个 scroll 事件都整份取值数行号，大文件滚动卡顿 */
+function syncEditorScroll(){
+  var ed=$('editor'),g=$('editorGutter'),hl=$('editorHl');if(!ed)return;
+  if(g)g.scrollTop=ed.scrollTop;
+  if(hl){hl.scrollTop=ed.scrollTop;hl.scrollLeft=ed.scrollLeft}
+}
 function syncEditorGutter(){
   var ed=$('editor'),g=$('editorGutter'),hl=$('editorHl');
   if(!ed)return;
@@ -1763,7 +1842,8 @@ document.querySelectorAll('nav button').forEach(function(b){
 function toggleTheme(){var dark=document.body.classList.toggle('dark');
 document.body.classList.toggle('light',!dark);
 lsSet('apkstudio_theme',dark?'dark':'light');
-  $('themeBtn').textContent=dark?'☀️':'🌙'}
+  renderThemeBtn()}
+function renderThemeBtn(){$('themeBtn').innerHTML=icon(document.body.classList.contains('dark')?'sun':'moon')}
 function confirmExecOn(){return lsGet('apkstudio_confirm_exec')==='1'}
 function setConfirmExec(on){if(!lsSet('apkstudio_confirm_exec',on?'1':'0')){toast('设置保存失败（存储不可用）');return}toast(on?'已开启执行前确认':'已关闭确认，AI 直接执行')}
 function agentMaxSteps(){var n=parseInt(lsGet('apkstudio_agent_steps')||'50',10);return isNaN(n)||n<1?50:Math.min(n,500)}
@@ -1771,12 +1851,15 @@ function setAgentMaxSteps(v){var n=parseInt(v,10);if(isNaN(n)||n<1)n=50;
   if(!lsSet('apkstudio_agent_steps',String(Math.min(n,500)))){toast('步数上限保存失败（存储不可用），未保存');return}
   toast('Agent 步数上限 '+agentMaxSteps())}
 setTimeout(function(){var c=$('confirmExec');if(c)c.checked=confirmExecOn();var m=$('agentMaxSteps');if(m)m.value=agentMaxSteps()},0);
-if(lsGet('apkstudio_theme')==='dark'){document.body.classList.add('dark');
-  setTimeout(function(){$('themeBtn').textContent='☀️'},0)}
-else{document.body.classList.add('light');
-  setTimeout(function(){$('themeBtn').textContent='🌙'},0)}
-var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',recorder:'悬浮窗录制',capture:'抓包定位屏蔽',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测'};
-var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',recorder:'tools',capture:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools'};
+/* 手动选过的主题优先；没选过跟随系统深浅色 */
+(function(){
+  var mq=typeof matchMedia==='function'?matchMedia('(prefers-color-scheme:dark)'):null;
+  function apply(){var t=lsGet('apkstudio_theme'),dark=t?t==='dark':!!(mq&&mq.matches);
+    document.body.classList.toggle('dark',dark);document.body.classList.toggle('light',!dark);renderThemeBtn()}
+  apply();if(mq&&mq.addEventListener)mq.addEventListener('change',apply);
+})();
+var PAGE_TITLES={chat:'对话',apps:'应用',tools:'工具箱',term:'终端',me:'我的',files:'工作区文件',analysis:'分析',test:'日志 / 打包',plugin:'插件中心',recorder:'悬浮窗录制',capture:'抓包定位屏蔽',mcp:'MCP',perf:'性能',browser:'浏览器',exp:'实验功能',task:'任务中心',diagnose:'任务检测',centers:'五工作区'};
+var NAV_OF={files:'tools',analysis:'tools',test:'tools',plugin:'tools',recorder:'tools',capture:'tools',mcp:'tools',perf:'tools',browser:'tools',exp:'tools',task:'tools',diagnose:'tools',centers:'tools'};
 function switchPage(p){
   var nav=NAV_OF[p]||p;
   document.querySelectorAll('nav button').forEach(function(x){
@@ -1786,12 +1869,17 @@ function switchPage(p){
   $('pageTitle').textContent=PAGE_TITLES[p]||'APK AI 工坊';
   window.scrollTo(0,0);
   if(p==='perf')refreshPerf();
+  if(p==='apps'){renderApps();if(B&&appsLoadedAt&&Date.now()-appsLoadedAt>300000)refreshAppsAsync();if(typeof renderProjects==='function')renderProjects()}
+  if((p==='mcp'||p==='tools')&&typeof mcpRemoteRefresh==='function')mcpRemoteRefresh();
+  if(typeof mcpWatchStatus==='function')mcpWatchStatus(p==='mcp');
+  if(p==='chat'&&typeof renderRecentTasks==='function')renderRecentTasks();
   if(p==='task'&&typeof renderTaskCenter==='function')renderTaskCenter();
   if(p==='diagnose'&&typeof renderDiagnose==='function')renderDiagnose();
   if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
   if(p==='recorder'&&typeof recorderPrefill==='function')recorderPrefill();
   if(p==='capture'&&typeof capturePrefill==='function'){capturePrefill();capModeNote()}
   if(p==='me'&&typeof renderToolGroups==='function')renderToolGroups();
+  if(p==='centers'&&typeof renderCentersUi==='function')renderCentersUi();
 }
 function navTool(page,cardId){
   switchPage(page);
@@ -1801,14 +1889,14 @@ function navTool(page,cardId){
   },60);
 }
 if(B){
-try{$('storageInfo').textContent='工作区位置：'+B.storageInfo()}catch(e){}
+try{var _si='工作区位置：'+B.storageInfo();$('storageInfo').textContent=_si;$('storageInfo2').textContent=_si}catch(e){}
 $('rootStatus').textContent='root: 检测中…（异步，不卡界面）';
 setTimeout(function(){
 if(typeof bridgeCall==='function'){
 bridgeCall('rootCheck',[]).then(function(r){
 $('rootStatus').textContent=String(r).indexOf('ERROR')===0?'root 检测失败：'+r:'root: '+r});
 if(typeof refreshAppsAsync==='function')refreshAppsAsync();
-if(typeof renderProjects==='function')renderProjects();
+if(typeof refreshProjectsAsync==='function')refreshProjectsAsync(function(){if(pageOn('apps'))renderProjects(true)});
 }else{
 try{$('rootStatus').textContent='root: '+B.rootCheck()}catch(e){$('rootStatus').textContent='root 检测失败'}
 try{apps=sanitizeApps(JSON.parse(B.listApps()||'[]'));appsState='ok'}catch(e){apps=[];appsState='error'}
@@ -1834,13 +1922,11 @@ function filterApps(q){
   if(!q)return idx;
   return idx.filter(function(x){return x.nameL.indexOf(q)>=0||x.pkgL.indexOf(q)>=0});
 }
+/* 应用页不可见时不建列表 DOM，切到该页（switchPage）再渲染 */
 function renderApps(){
-  var list=filterApps($('appSearch').value||'');
-  $('appList').innerHTML=(list.length>100?'<div class="small">共 '+list.length+' 个，只显示前 100，输入关键词缩小范围</div>':'')+list.slice(0,100).map(function(x){
-    return '<div class="app-row" onclick="openApp('+x.i+')">'+
-      '<div class="app-ico">'+esc(x.a.name.slice(0,1))+'</div>'+
-      '<div><b>'+esc(x.a.name)+'</b><br><span class="pkg">'+esc(x.a.pkg)+'</span></div></div>';
-  }).join('')||(appsState==='loading'?'应用列表加载中…':appsState==='error'?'应用列表读取失败（不是没有应用，稍后重开应用页重试）':'没有匹配应用');
+  if(!pageOn('apps'))return;
+  var q=$('appSearch').value||'',list=filterApps(q);
+  renderIncremental($('appList'),list,function(x){return appRow(x,openApp)},list.length?'':appsStateHtml(),q);
 }
 var searchTimer=null;$('appSearch').oninput=function(){clearTimeout(searchTimer);searchTimer=setTimeout(renderApps,150)};renderApps();
 var pickerTimer=null;$('pickerSearch').oninput=function(){clearTimeout(pickerTimer);pickerTimer=setTimeout(renderPicker,150)};
@@ -1876,20 +1962,39 @@ function openByPath(){
 openWorkspace(p,name,name,{name:name,pkg:name,path:p,fromFile:true,pkgTrusted:false});
 }
 function fileIcon(f){
-  if(f.dir)return '📁';
+  if(f.dir)return 'folder';
   var n=f.name.toLowerCase();
-  if(n.endsWith('.dex'))return '🧩';
-  if(n.endsWith('.so'))return '⚙️';
-  if(n.endsWith('.xml'))return '📄';
-  if(n.endsWith('.json')||n.endsWith('.txt')||n.endsWith('.html')||n.endsWith('.js'))return '📝';
-  if(n.endsWith('.png')||n.endsWith('.jpg')||n.endsWith('.webp'))return '🖼️';
-  if(n.endsWith('.arsc'))return '🗂️';
-  return '📦';
+  if(n.endsWith('.dex'))return 'puzzle';
+  if(n.endsWith('.so'))return 'chip';
+  if(n.endsWith('.xml'))return 'file';
+  if(n.endsWith('.json')||n.endsWith('.txt')||n.endsWith('.html')||n.endsWith('.js'))return 'edit';
+  if(n.endsWith('.png')||n.endsWith('.jpg')||n.endsWith('.webp'))return 'image';
+  if(n.endsWith('.arsc'))return 'layers';
+  return 'box';
 }
 function goDir(p){curDir=p;renderFiles()}
 function goUp(){curDir=curDir.split('/').slice(0,-1).join('/');renderFiles()}
 var editorDirty=false,editorFont=parseFloat(lsGet('apkstudio_editor_font'))||12.5,editBase=null,editStale=false;
 var editLoading=false,editSaving=false,editLoadSeq=0,hexOffset=0,hexTotal=0,hexEnd=0;var HEX_PAGE=8192;
+/* textarea 会把 CRLF/CR 归一成 LF，磁盘原文必须另存（editRaw/editBase）；
+ * 保存时未改动的首尾段逐字取原文，只有改动段用文件主导换行符。 */
+var editRaw='';
+function normEol(s){return String(s).replace(/\r\n?/g,'\n')}
+function restoreEol(base,text){
+  text=normEol(text);
+  if(typeof base!=='string'||base.indexOf('\r')<0)return text;
+  var nb=normEol(base);if(nb===text)return base;
+  var max=Math.min(nb.length,text.length),p=0,q=0;
+  while(p<max&&nb.charCodeAt(p)===text.charCodeAt(p))p++;
+  while(q<max-p&&nb.charCodeAt(nb.length-1-q)===text.charCodeAt(text.length-1-q))q++;
+  function rawAt(n){var r=0,i=0;while(i<n){
+    if(base.charCodeAt(r)===13&&base.charCodeAt(r+1)===10)r++;r++;i++}return r}
+  var crlf=(base.match(/\r\n/g)||[]).length,cr=(base.match(/\r(?!\n)/g)||[]).length;
+  var lf=(nb.match(/\n/g)||[]).length-crlf-cr;
+  var eol=crlf>=lf&&crlf>=cr?'\r\n':(cr>lf?'\r':'\n');
+  var out=base.slice(0,rawAt(p))+text.slice(p,text.length-q).replace(/\n/g,eol)+base.slice(rawAt(nb.length-q));
+  /* 孤立 \r 与其后 \n 拼在一起会并成一个换行：校验不等就整份用主导换行 */
+  return normEol(out)===text?out:text.replace(/\n/g,eol)}
 var editMode='none'; // none|loading|text-full|text-partial|image|hex|manifest|error
 function editFullyLoaded(){return editMode==='text-full'}
 function setEditMode(m){
@@ -1998,9 +2103,9 @@ window.__aiCallback=function(id,ok,status,body,headers){var cb=aiCallbacks[id];d
 function chatBusy(){return !!activeReq||(typeof agentRun!=='undefined'&&!!agentRun)}
 function setChatBusy(busy){try{if(B&&B.keepAlive)B.keepAlive(!!busy||(typeof chatQueue!=='undefined'&&chatQueue.length>0))}catch(e){} /* 队列还有下一条时不关保活,防后台重启FGS被拒 */
   $('stopBtn').style.display=busy?'':'none';
-  $('stopBtn').textContent=(typeof agentRun!=='undefined'&&agentRun)?'⏹ 停止 Agent':'⏹ 停止';
+  $('stopBtn').textContent=(typeof agentRun!=='undefined'&&agentRun)?'停止 Agent':'停止';
   $('insertRow').style.display=busy?'flex':'none';
-  $('sendBtn').textContent=busy?'排队发送':'发送 ➤';
+  $('sendBtn').textContent=busy?'排队发送':'发送';
   $('chatInput').placeholder=busy?'AI/Agent 执行中…可输入新要求，点「插入并继续」或「排队发送」（不会并发跑第二个）':'问 Agent，或下达任务…';
 }
 function renderQueue(){
@@ -2063,7 +2168,7 @@ if(agentBusyNow()&&!agentRun.stopping&&!agentRun.unconfirmedStop){
 if(!agentRun.pendingInject)agentRun.pendingInject=[];
 agentRun.pendingInject.push(t);
 if(typeof updatePendingInjects==='function')updatePendingInjects(agentRun);
-chatSink.html='<div class="chat-me">➕ 中途插入：'+esc(t)+'</div>';
+chatSink.html='<div class="chat-me">中途插入：'+esc(t)+'</div>';
 if(agentRun.paused&&typeof agentRun.resume==='function'){
 toast('已插入并继续 Agent（不杀任务，保留上下文）');agentRun.resume();
 }else toast('已插入 Agent：将在下一步带入，不杀当前任务');
@@ -2111,7 +2216,7 @@ function renderReq(r){
   var think=r.el.querySelector('.think');
   if(r.reasoning){
     think.style.display='';
-    think.querySelector('summary').textContent='💭 思考过程（'+r.reasoning.length+' 字，点开看）';
+    think.querySelector('summary').textContent='思考过程（'+r.reasoning.length+' 字，点开看）';
     think.querySelector('.think-body').textContent=r.reasoning.length>4000
       ?'…（思考共 '+r.reasoning.length+' 字，只显示尾部 4000 字）\n'+r.reasoning.slice(-4000)
       :r.reasoning;
