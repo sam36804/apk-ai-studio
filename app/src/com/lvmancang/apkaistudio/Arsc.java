@@ -118,6 +118,27 @@ public class Arsc {
         return r;
     }
 
+    /** v7.4.0 分页搜全局池：offset 跳过前 offset 条命中。 */
+    public static StringSearch searchStrings(byte[] data, String keyword,
+                                             int offset, int limit) {
+        if (limit <= 0) limit = 300;
+        int off = Math.max(0, offset);
+        Table t = Table.parse(data);
+        String kw = (keyword == null || keyword.length() == 0) ? null
+                : keyword.toLowerCase(Locale.ROOT);
+        StringSearch r = new StringSearch();
+        int seen = 0;
+        for (int i = 0; i < t.pool.strings.size(); i++) {
+            String v = t.pool.strings.get(i);
+            if (kw == null || containsKw(v, kw)) {
+                r.total++;
+                if (seen++ < off) continue;
+                if (r.entries.size() < limit) r.entries.add(new Entry(i, v));
+            }
+        }
+        return r;
+    }
+
     /** replaceStringDetailed 结果。 */
     public static class ReplaceResult {
         /**

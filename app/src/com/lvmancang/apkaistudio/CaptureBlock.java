@@ -99,6 +99,9 @@ public final class CaptureBlock {
         public String requestBody = "", responseBody = "";
         public boolean bodyTruncated = false;
         public boolean sensitive = false;
+        /** v5.8.0 网络报告字段：未知=-1/空，绝不臆造 0。 */
+        public long durationMs = -1, responseSize = -1;
+        public String mimeType = "", redirectUrl = "";
     }
 
     public static class Candidate {
@@ -312,8 +315,9 @@ public final class CaptureBlock {
         } else {
             r.warnings.add("导入文件未带 sha256 摘要，未做完整性校验");
         }
+        int skippedSchema = 0;
         for (Object o : rawEntries) {
-            if (!(o instanceof Map)) continue;
+            if (!(o instanceof Map)) { skippedSchema++; continue; }
             @SuppressWarnings("unchecked")
             Map<String, Object> e = (Map<String, Object>) o;
             Entry en = new Entry();
@@ -324,6 +328,10 @@ public final class CaptureBlock {
             en.status = intOf(e.get("status"), 0);
             en.count = Math.max(1, intOf(e.get("count"), 1));
             en.sensitive = bool(e.get("sensitive"));
+            en.durationMs = longOf(e.get("durationMs"), longOf(e.get("timeMs"), longOf(e.get("elapsedMs"), -1)));
+            en.responseSize = longOf(e.get("responseSize"), longOf(e.get("size"), -1));
+            en.mimeType = str(e.get("mimeType")); if(en.mimeType.isEmpty()) en.mimeType=str(e.get("contentType"));
+            en.redirectUrl = str(e.get("redirectUrl")); if(en.redirectUrl.isEmpty()) en.redirectUrl=str(e.get("redirectURL"));
             Object hn = e.get("headerNames");
             if (hn instanceof List)
                 for (Object h : (List<?>) hn) en.headerNames.add(str(h));
@@ -351,7 +359,11 @@ public final class CaptureBlock {
                     || e.containsKey("responseBody");
             finishEntry(en);
             if (!en.host.isEmpty()) r.entries.add(en);
+            else skippedSchema++;
         }
+        if (skippedSchema > 0)
+            r.warnings.add("导入时跳过 " + skippedSchema
+                    + " 条无效条目（非对象或无域名），候选计数不含这部分");
     }
 
     private static void importHar(Map<String, Object> root, ImportResult r) {
@@ -373,8 +385,9 @@ public final class CaptureBlock {
         List<?> rawEntries = (List<?>) entriesObj;
         r.entriesSha256 = sha256Hex(Json.canonical(rawEntries));
         r.warnings.add("HAR 导入：无 schema 版本与摘要哈希字段，未做完整性校验");
+        int skippedHar = 0;
         for (Object o : rawEntries) {
-            if (!(o instanceof Map)) continue;
+            if (!(o instanceof Map)) { skippedHar++; continue; }
             @SuppressWarnings("unchecked")
             Map<String, Object> e = (Map<String, Object>) o;
             Entry en = new Entry();
@@ -405,6 +418,7 @@ public final class CaptureBlock {
             if (resp instanceof Map) {
                 Map<?, ?> s = (Map<?, ?>) resp;
                 en.status = intOf(s.get("status"), 0);
+                en.redirectUrl = str(s.get("redirectURL"));
                 Object rhs = s.get("headers");
                 if (rhs instanceof List) for (Object h : (List<?>) rhs) {
                     if (h instanceof Map) {
@@ -419,9 +433,19 @@ public final class CaptureBlock {
                     if (!en.responseBody.isEmpty()) en.hasBody = true;
                 }
             }
+            en.durationMs = longOf(e.get("time"), -1);
+            Object content2 = resp instanceof Map ? ((Map<?,?>)resp).get("content") : null;
+            if (content2 instanceof Map) { Map<?,?> c=(Map<?,?>)content2;
+                en.responseSize = longOf(c.get("size"), -1); en.mimeType = str(c.get("mimeType")); }
+            if (en.redirectUrl.isEmpty()) for (Map.Entry<String,String> kv: en.responseHeaderValues.entrySet())
+                if (kv.getKey().equalsIgnoreCase("location")) en.redirectUrl = kv.getValue();
             finishEntry(en);
             if (!en.host.isEmpty()) r.entries.add(en);
+            else skippedHar++;
         }
+        if (skippedHar > 0)
+            r.warnings.add("HAR 导入时跳过 " + skippedHar
+                    + " 条无效条目（非对象或无域名），候选计数不含这部分");
     }
 
     /** HAR 正文：text 直取；encoding=base64 时解码 UTF-8，解不了明示不冒充。 */
@@ -447,9 +471,12 @@ public final class CaptureBlock {
             if (en.host.isEmpty()) en.host = hp[0];
             if (en.path.isEmpty()) en.path = hp[1];
         }
-        en.host = lower(en.host);
-        int colon = en.host.indexOf(':');
-        if (colon > 0) en.host = en.host.substring(0, colon);
+        /* host 字段可能是完整 URL/带端口/尾点（导出方口径不一）：
+         * 统一剥 scheme/userinfo/路径/端口/尾点，否则 "https" 会被
+         * 当域名聚合、定位与域名规则全错位。 */
+        en.host = normalizeHost(en.host);
+        if (en.host.isEmpty() && !en.url.isEmpty())
+            en.host = normalizeHost(splitUrl(en.url)[0]);
         if (en.path.isEmpty()) en.path = "/";
         for (String h : en.headerNames) {
             String lh = lower(h);
@@ -457,6 +484,20 @@ public final class CaptureBlock {
                     || lh.equals("x-api-key") || lh.contains("token"))
                 en.sensitive = true;
         }
+    }
+
+    static String normalizeHost(String raw) {
+        String h = lower(raw);
+        int scheme = h.indexOf("://");
+        if (scheme >= 0) h = h.substring(scheme + 3);
+        int slash = h.indexOf('/');
+        if (slash >= 0) h = h.substring(0, slash);
+        int at = h.lastIndexOf('@');
+        if (at >= 0) h = h.substring(at + 1);
+        int colon = h.indexOf(':');
+        if (colon > 0) h = h.substring(0, colon);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        return h.trim();
     }
 
     /** public 脱敏剥离 / personal 正文会话内封顶真存（P1-2）。 */
@@ -581,12 +622,20 @@ public final class CaptureBlock {
         List<String> adHit = keyHits(hay, AD_KEYS);
         List<String> statsHit = keyHits(hay, STATS_KEYS);
         for (String suf : CDN_SUFFIXES)
-            if (host.contains(suf) || host.contains("cdn")) {
+            if (host.equals(suf) || host.endsWith("." + suf)
+                    || hasCdnToken(host)) {
                 c.sharedCdn = true;
                 break;
             }
         String brand = brandToken(targetPackage);
-        boolean brandInHost = !brand.isEmpty() && host.contains(brand);
+        /* 品牌词须落在域名标签边界（标签相等或以品牌开头），
+         * fake<brand>.com 这类子串冒充不算主业务证据。 */
+        boolean brandInHost = false;
+        if (!brand.isEmpty())
+            for (String lab : host.split("\\."))
+                if (lab.equals(brand) || lab.startsWith(brand + "-")
+                        || lab.startsWith(brand + "cdn"))
+                    brandInHost = true;
         if (!adHit.isEmpty()) {
             c.category = "ad"; c.categoryLabel = "疑似广告";
             c.reasons.add("域名/路径含广告特征词：" + join(adHit, ","));
@@ -614,6 +663,13 @@ public final class CaptureBlock {
         c.blockCandidate = !"main".equals(c.category);
         if (!c.blockCandidate)
             c.reasons.add("主业务默认不进屏蔽候选（防误拦），如确需屏蔽请人工勾选");
+    }
+
+    private static boolean hasCdnToken(String host) {
+        for (String lab : host.split("[.\\-]"))
+            if (lab.equals("cdn") || lab.startsWith("cdn")
+                    || lab.endsWith("cdn")) return true;
+        return false;
     }
 
     /** 特征词命中：短词（ad/log/stat/track）要求词边界，防误伤。 */
@@ -701,13 +757,18 @@ public final class CaptureBlock {
             boolean codeRef = hit.startsWith("[code-referenced] ");
             String s = hit.replaceFirst("^\\[(code-referenced|pool)\\] ", "");
             if (!codeRef) {
-                poolOnly = true;
+                boolean bounded = hostBoundaryHit(s, r.host);
+                if (bounded) poolOnly = true;
                 Evidence ev = new Evidence();
-                ev.type = "pool-only"; ev.matched = s;
-                ev.location = "dex 字符串池（无 const-string 代码引用；"
-                        + "注解/静态值未扫描）";
+                ev.type = bounded ? "pool-only" : "substring-only";
+                ev.matched = s;
+                ev.location = bounded
+                        ? "dex 字符串池（无 const-string 代码引用；"
+                            + "注解/静态值未扫描）"
+                        : "dex 字符串池子串命中但域名不在标签边界"
+                            + "（可能是更长域名的一部分），不算定位证据";
                 ev.attribution = "未落方法，归属不确定";
-                ev.confidence = "medium";
+                ev.confidence = bounded ? "medium" : "low";
                 r.evidence.add(ev);
                 continue;
             }
@@ -715,9 +776,11 @@ public final class CaptureBlock {
             DexIndex.XrefResult xr = idx.xrefString(s, 50);
             if (xr.truncated) r.truncated = true;
             boolean exact = isExactHostString(s, r.host);
+            boolean bounded = exact || hostBoundaryHit(s, r.host);
             for (DexIndex.Ref ref : xr.codeRefs) {
                 Evidence ev = new Evidence();
-                ev.type = exact ? "exact-host" : "url-contains-host";
+                ev.type = exact ? "exact-host"
+                        : bounded ? "url-contains-host" : "substring-only";
                 ev.matched = s;
                 ev.cls = descriptorToDotted(ref.fromClass);
                 String[] ms = splitMethod(ref.fromMethod);
@@ -725,18 +788,24 @@ public final class CaptureBlock {
                 ev.location = "dex" + ref.dexIndex + " " + ref.fromMethod
                         + " @" + ref.pc + " " + ref.opcodeName;
                 ev.attribution = attribution(ev.cls, targetPackage);
-                ev.confidence = exact ? "high" : "medium";
+                ev.confidence = exact ? "high"
+                        : bounded ? "medium" : "low";
                 r.evidence.add(ev);
                 distinctMethods.add(ref.fromMethod);
                 if (exact) exactWithRefs = true;
             }
             if (xr.codeRefs.isEmpty()) {
-                poolOnly = true;
+                boolean bounded2 = hostBoundaryHit(s, r.host);
+                if (bounded2) poolOnly = true;
                 Evidence ev = new Evidence();
-                ev.type = "pool-only"; ev.matched = s;
-                ev.location = "字符串池命中但 xref 无代码引用（封顶/未扫描区）";
+                ev.type = bounded2 ? "pool-only" : "substring-only";
+                ev.matched = s;
+                ev.location = bounded2
+                        ? "字符串池命中但 xref 无代码引用（封顶/未扫描区）"
+                        : "字符串池子串命中但域名不在标签边界，"
+                            + "不算定位证据";
                 ev.attribution = "未落方法，归属不确定";
-                ev.confidence = "medium";
+                ev.confidence = bounded2 ? "medium" : "low";
                 r.evidence.add(ev);
             }
         }
@@ -751,7 +820,6 @@ public final class CaptureBlock {
                 fragBudget--;
                 DexIndex.SearchHits fh = idx.searchString(frag, 10);
                 if (fh.total == 0) continue;
-                fragmentHit = true;
                 for (String hit : fh.hits) {
                     String s = hit.replaceFirst(
                             "^\\[(code-referenced|pool)\\] ", "");
@@ -764,6 +832,7 @@ public final class CaptureBlock {
                                     : "（仅池中）");
                     ev.attribution = "碎片证据，归属不确定";
                     ev.confidence = "medium";
+                    fragmentHit = true;
                     r.evidence.add(ev);
                     break; // 每碎片只留一条代表证据防刷屏
                 }
@@ -787,8 +856,10 @@ public final class CaptureBlock {
             r.evidence.add(ev);
         }
         r.distinctMethods = distinctMethods.size();
+        /* 截断时未展开部分可能含更多引用方法：唯一性未确认，
+         * 绝不标 unique（插件门据此要求人工选方法）。 */
         for (Evidence ev : r.evidence)
-            ev.unique = distinctMethods.size() == 1
+            ev.unique = !r.truncated && distinctMethods.size() == 1
                     && ("exact-host".equals(ev.type)
                             || "url-contains-host".equals(ev.type));
         if (exactWithRefs) {
@@ -833,13 +904,55 @@ public final class CaptureBlock {
     }
 
     static boolean isExactHostString(String s, String host) {
+        String ls = s.trim().toLowerCase(Locale.US);
+        int scheme = ls.indexOf("://");
+        if (scheme >= 0) ls = ls.substring(scheme + 3);
+        else if (ls.startsWith("//")) ls = ls.substring(2);
+        int at = ls.lastIndexOf('@');
+        int slash = ls.indexOf('/');
+        if (at >= 0 && (slash < 0 || at < slash))
+            ls = ls.substring(at + 1);
+        int end = ls.length();
+        for (char sep : new char[]{'/', '?', '#', ':'}) {
+            int i = ls.indexOf(sep);
+            if (i >= 0 && i < end) end = i;
+        }
+        String h = ls.substring(0, end);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        return h.equals(host);
+    }
+
+    /** host 在字符串中是否落在标签边界：前邻 alnum/- 说明是更长
+     *  标签的一部分（fakeads.example.com），后邻 .标签 说明 host
+     *  只是别人子域（ads.example.com.evil.com），都不算命中该域名。
+     *  前邻 '.'（子域）与后邻 /:?#端口/串尾算边界。 */
+    static boolean hostBoundaryHit(String s, String host) {
         String ls = s.toLowerCase(Locale.US);
-        return ls.equals(host)
-                || ls.equals("https://" + host)
-                || ls.equals("http://" + host)
-                || ls.startsWith("https://" + host + "/")
-                || ls.startsWith("http://" + host + "/")
-                || ls.startsWith(host + "/");
+        int from = 0;
+        while (true) {
+            int i = ls.indexOf(host, from);
+            if (i < 0) return false;
+            boolean beforeOk = i == 0
+                    || !isHostChar(ls.charAt(i - 1));
+            int j = i + host.length();
+            boolean afterOk;
+            if (j >= ls.length()) afterOk = true;
+            else {
+                char c = ls.charAt(j);
+                if (isHostChar(c)) afterOk = false;
+                else if (c == '.')
+                    afterOk = j + 1 >= ls.length()
+                            || !isHostChar(ls.charAt(j + 1));
+                else afterOk = true;
+            }
+            if (beforeOk && afterOk) return true;
+            from = i + 1;
+        }
+    }
+
+    private static boolean isHostChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '-';
     }
 
     private static String distinctiveFragment(String path) {
@@ -1017,6 +1130,7 @@ public final class CaptureBlock {
         if (dexkitText.startsWith("ERROR"))
             return "DexKit find_usage 不可用（降级明示）：" + dexkitText;
         int methods = 0, classes = 0;
+        boolean sawMethods = false, sawClasses = false;
         boolean inMethods = false, inClasses = false;
         java.util.List<String> shown = new ArrayList<String>();
         for (String line : dexkitText.split("\n")) {
@@ -1024,12 +1138,14 @@ public final class CaptureBlock {
             if (s.contains("使用该字符串的方法")) { inMethods = true; inClasses = false; continue; }
             if (s.contains("使用该字符串的类")) { inClasses = true; inMethods = false; continue; }
             if (s.startsWith("共 ") && s.contains("个方法")) {
-                try { methods = Integer.parseInt(s.substring(2, s.indexOf(" 个"))); }
+                try { methods = Integer.parseInt(s.substring(2, s.indexOf(" 个")));
+                    sawMethods = true; }
                 catch (Exception ignored) {}
                 continue;
             }
             if (s.startsWith("共 ") && s.contains("个类")) {
-                try { classes = Integer.parseInt(s.substring(2, s.indexOf(" 个"))); }
+                try { classes = Integer.parseInt(s.substring(2, s.indexOf(" 个")));
+                    sawClasses = true; }
                 catch (Exception ignored) {}
                 continue;
             }
@@ -1037,9 +1153,13 @@ public final class CaptureBlock {
                     && shown.size() < 5) shown.add(s);
         }
         StringBuilder sb = new StringBuilder();
-        sb.append("DexKit find_usage 确认：使用「").append(host)
-          .append("」的方法 ").append(methods).append(" 个、类 ")
-          .append(classes).append(" 个");
+        if (!sawMethods && !sawClasses)
+            return "DexKit find_usage 返回未解析出计数（格式不符，"
+                    + "不报 0 命中；降级只靠字符串+xref）";
+        sb.append("DexKit find_usage 确认：字符串子串含「").append(host)
+          .append("」的方法 ").append(sawMethods ? methods : "?")
+          .append(" 个、类 ").append(sawClasses ? classes : "?")
+          .append(" 个");
         if (!shown.isEmpty()) sb.append("，示例 ").append(join(shown, "；"));
         sb.append("（DexKit usingStrings 语义，native 同进程、真机未验；"
                 + "与 xref 互证，不单独升置信）");
@@ -1082,7 +1202,8 @@ public final class CaptureBlock {
             return null;
         PluginConfig.Plugin p = new PluginConfig.Plugin();
         p.id = "capture_" + sha256Hex(lower(trim(host)) + "|"
-                + nz(targetPackage) + "|" + best.cls + "->" + best.method)
+                + nz(targetPackage) + "|" + best.cls + "->" + best.method
+                + nz(best.signature))
                 .substring(0, 12);
         p.enabled = false; // 默认禁用，预览全文后手动启用
         p.target = nz(targetPackage);
@@ -2103,8 +2224,22 @@ public final class CaptureBlock {
         return requireServerBase(base) + "/api/items";
     }
 
-    /** 下载 URL 只带条目 ID，令牌走 X-Capture-Token header，不进 URL。 */
+    /** 条目 ID 白名单：服务器条目 id 只允许字母/数字/._- 且不含
+     *  ..、不以 . 开头。防伪造条目 id 拼 URL 注入查询参数、拼路径
+     *  穿越、拼前端 onclick 注入 JS（H4）。 */
+    public static boolean validHubItemId(String id) {
+        String t = trim(id);
+        return t.length() >= 1 && t.length() <= 64
+                && t.matches("[A-Za-z0-9][A-Za-z0-9._-]*")
+                && !t.contains("..");
+    }
+
+    /** 下载 URL 只带条目 ID，令牌走 X-Capture-Token header，不进 URL。
+     *  ID 先过白名单再编码，双保险。 */
     public static String hubDownloadUrl(String base, String id) {
+        if (!validHubItemId(id))
+            throw new IllegalArgumentException(
+                    "条目 ID 不合法（只允许字母/数字/._-），已拒绝拼下载地址");
         return requireServerBase(base) + "/api/download?id="
                 + urlEncode(trim(id));
     }
@@ -2164,7 +2299,7 @@ public final class CaptureBlock {
             Object sz = m.get("size");
             it.size = sz instanceof Number ? ((Number) sz).longValue()
                     : parseLong(str(sz), -1);
-            if (!it.id.isEmpty()) out.add(it);
+            if (validHubItemId(it.id)) out.add(it);
         }
         return out;
     }
@@ -2513,6 +2648,11 @@ public final class CaptureBlock {
     static int intOf(Object o, int dflt) {
         if (o instanceof Number) return ((Number) o).intValue();
         try { return Integer.parseInt(str(o).trim()); }
+        catch (Exception e) { return dflt; }
+    }
+    static long longOf(Object o, long dflt) {
+        if (o instanceof Number) return Math.round(((Number) o).doubleValue());
+        try { return Math.round(Double.parseDouble(str(o).trim())); }
         catch (Exception e) { return dflt; }
     }
     static String join(List<String> list, String sep) {

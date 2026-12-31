@@ -170,15 +170,21 @@ public final class BundleBlock {
                 "$1***");
         s = s.replaceAll("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]{8,}",
                 "$1***");
+        /* Authorization: Basic/Digest <凭证>：通用键值打码只吃掉
+         * scheme 词、凭证留在后面，须整值打码（JSON 引号形同样）。 */
+        s = s.replaceAll("(?i)(\"?authorization\"?\\s*[:=]\\s*\"?)"
+                + "[^\\r\\n\"]+", "$1***");
         s = s.replaceAll("eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}"
                 + "\\.[A-Za-z0-9_-]{4,}", "***.***.***");
         s = s.replaceAll("(?i)sk-[A-Za-z0-9_-]{8,}", "sk-***");
-        s = s.replaceAll("(?i)(cookie|authorization|x-sign|x-sid|token|"
+        s = s.replaceAll("(?i)([?&](?:access_token|refresh_token|client_secret|accessToken|refreshToken|clientSecret|token|api[-_]?key|apikey|password|passwd|secret|session|x-sign|x-sid|authorization|cookie)=)[^&\\s\"']+",
+                "$1***");
+        s = s.replaceAll("(?i)(cookie|authorization|x-sign|x-sid|access_token|refresh_token|client_secret|accessToken|refreshToken|clientSecret|token|"
                 + "api[-_ ]?key|apikey|password|passwd|secret|session)"
                 + "(\"?)"
                 + "(\\s*[:=]\\s*)"
                 + "(\"?)"
-                + "[^\\s\"',;]+",
+                + "[^\\s\"',;&]+",
                 "$1$2$3$4***");
         s = s.replaceAll("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+"
                 + "\\.[A-Za-z]{2,}", "***@***");
@@ -196,20 +202,25 @@ public final class BundleBlock {
             int colon = host.indexOf(':');
             if (colon > 0) host = host.substring(0, colon);
             if (host.isEmpty() || host.indexOf('.') < 0) continue;
-            s = s.replaceAll("(?i)(?:[a-z0-9-]+\\.)*"
+            /* 左边界防 fake<host> 子串误伤公开域名，右边界防
+             * <host>.evil.com 把前缀打码成 ***.private.evil.com。 */
+            s = s.replaceAll("(?i)(?<![a-z0-9-])(?:[a-z0-9-]+\\.)*"
                     + java.util.regex.Pattern.quote(host)
-                    + "(?::\\d+)?\\b", "***.private");
+                    + "(?![a-z0-9-])(?!\\.[a-z0-9-])(?::\\d+)?",
+                    "***.private");
         }
-        s = s.replaceAll("(?i)\\b(?:[a-z0-9-]+\\.)+"
-                + "(?:local|lan|home|internal|intranet|corp)\\b"
-                + "(?::\\d+)?", "***.private");
+        s = s.replaceAll("(?i)(?<![a-z0-9-])(?:[a-z0-9-]+\\.)+"
+                + "(?:local|lan|home|internal|intranet|corp)"
+                + "(?![a-z0-9-])(?!\\.[a-z0-9-])(?::\\d+)?",
+                "***.private");
         s = s.replaceAll("(?i)\\blocalhost(?::\\d+)?\\b",
                 "***.private");
-        s = s.replaceAll("\\b(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}"
+        s = s.replaceAll("(?<![0-9.])(?:10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}"
                 + "|192\\.168\\.\\d{1,3}\\.\\d{1,3}"
                 + "|172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}"
                 + "|127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})"
-                + "(?::\\d+)?\\b", "***.***.***.***");
+                + "(?![0-9])(?!\\.[0-9])(?::\\d+)?",
+                "***.***.***.***");
         return s;
     }
 
@@ -255,6 +266,16 @@ public final class BundleBlock {
         b.expiresAtMillis = nowMillis + EXPIRY_MILLIS;
         b.createdAt = iso(nowMillis);
         b.expiresAt = iso(b.expiresAtMillis);
+        if (!personalBuild) {
+            /* taskType 是用户自由输入，会进 title/note/manifest/
+             * task.md：公开版先打码再拼各处，manifest 不再漏。 */
+            String scrubbedType = scrubPublicText(b.taskType,
+                    privateHosts);
+            if (!scrubbedType.equals(b.taskType))
+                b.warnings.add("公开版打包前已打码任务类型中的"
+                        + "token/Cookie/邮箱/手机号/私人域名（构建锁定）");
+            b.taskType = scrubbedType;
+        }
         String ts = stamp(nowMillis);
         b.fileName = "bundle-" + taskSlug(b.taskType) + "-" + ts
                 + "-" + nowMillis + ".zip";
@@ -340,7 +361,9 @@ public final class BundleBlock {
         manifest.put("createdAtMillis", b.createdAtMillis);
         manifest.put("expiresAtMillis", b.expiresAtMillis);
         manifest.put("entryCount", r.entries.size());
-        manifest.put("captureFile", ref == null ? "" : ref.relPath);
+        manifest.put("captureFile", ref == null ? ""
+                : personalBuild ? ref.relPath
+                : scrubPublicText(ref.relPath, privateHosts));
         List<Object> fileList = new ArrayList<Object>();
         for (Map.Entry<String, byte[]> e : parts.entrySet()) {
             if (!isWhitelisted(e.getKey()))
@@ -468,12 +491,22 @@ public final class BundleBlock {
         if (!"personal".equals(mode) && !"public".equals(mode))
             throw new IllegalArgumentException(
                     "manifest mode 不合法（" + mode + "），已拒绝");
+        Object bv = manifest.get("bundleVersion");
+        if (!(bv instanceof Number)
+                || ((Number) bv).intValue() != BUNDLE_VERSION)
+            throw new IllegalArgumentException(
+                    "manifest bundleVersion 不支持（" + bv
+                    + "，本版只认 " + BUNDLE_VERSION + "），已拒绝");
         List<String> listed = new ArrayList<String>();
         for (Object o : (List<Object>) files) {
             if (!(o instanceof Map))
                 throw new IllegalArgumentException("manifest files 项不合法");
             Map<String, Object> fm = (Map<String, Object>) o;
             String name = CaptureBlock.str(fm.get("name"));
+            if ("manifest.json".equals(name))
+                throw new IllegalArgumentException(
+                        "manifest files 不应列 manifest.json 自身"
+                        + "（自哈希不可能），已拒绝");
             if (listed.contains(name))
                 throw new IllegalArgumentException(
                         "manifest files 重复列名 " + name + "，已拒绝");
@@ -603,9 +636,9 @@ public final class BundleBlock {
         it.note = CaptureBlock.str(m.get("note"));
         Object sz = m.get("size");
         it.size = sz instanceof Number ? ((Number) sz).longValue() : -1;
-        if (it.id.isEmpty())
+        if (!CaptureBlock.validHubItemId(it.id))
             throw new IllegalArgumentException(
-                    "上传响应缺条目 id，未确认上传成功，不生成链接");
+                    "上传响应条目 id 不合法，未确认上传成功，不生成链接");
         if (it.sha256.length() != 64 || it.size < 0)
             throw new IllegalArgumentException(
                     "上传响应缺 sha256/size，未确认上传完整，不生成链接");
@@ -666,12 +699,30 @@ public final class BundleBlock {
         return m;
     }
 
+    /** 注册表上限 200：先丢 deleted-manual（已删无须再提示），
+     *  再丢最旧 active，expired-pending 最后才丢（待手动删提示
+     *  不能先被挤掉）。保序。 */
+    public static List<BundleRecord> cappedRecords(
+            List<BundleRecord> records) {
+        List<BundleRecord> out = records == null
+                ? new ArrayList<BundleRecord>()
+                : new ArrayList<BundleRecord>(records);
+        String[] dropOrder = {"deleted-manual", "active",
+                "expired-pending-manual-delete"};
+        for (String status : dropOrder) {
+            int i = 0;
+            while (out.size() > 200 && i < out.size()) {
+                if (status.equals(out.get(i).status)) out.remove(i);
+                else i++;
+            }
+        }
+        while (out.size() > 200) out.remove(0);
+        return out;
+    }
+
     public static String recordsToJson(List<BundleRecord> records) {
         List<Object> arr = new ArrayList<Object>();
-        List<BundleRecord> capped = records == null
-                ? new ArrayList<BundleRecord>()
-                : records.subList(Math.max(0, records.size() - 200),
-                        records.size());
+        List<BundleRecord> capped = cappedRecords(records);
         for (BundleRecord rec : capped) {
             Map<String, Object> m = new LinkedHashMap<String, Object>();
             m.put("itemId", rec.itemId);
