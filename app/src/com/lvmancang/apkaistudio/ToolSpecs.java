@@ -42,6 +42,8 @@ final class ToolSpecs {
         put("dex_xref", "apk", true, 300, false, false, "decompile");
         put("method_detail", "apk", true, 300, false, false, "decompile");
         put("compare_apk", "apk", true, 300, false, false, "analysis");
+        put("apk_deep_analysis", "apk", true, 300, false, false, "analysis");
+        put("modify_acceptance", "apk", true, 60, false, false, "patch");
         put("workspace_stats", "project", true, 120, false, false, "analysis");
         put("build_history", "project", true, 60, false, false, "analysis");
         put("screenshot", "android", false, 60, false, true, "device");
@@ -67,6 +69,15 @@ final class ToolSpecs {
         put("capture_stats", "capture", true, 60, false, false, "capture");
         put("capture_search", "capture", true, 60, false, false, "capture");
         put("capture_get", "capture", true, 60, false, false, "capture");
+        put("capture_report", "capture", true, 60, false, false, "capture");
+        put("hook_lifecycle", "plugin", true, 60, false, false, "plugin");
+        put("workbench_report", "project", true, 120, false, false, "agent");
+        put("final_acceptance", "project", true, 120, false, false, "agent");
+        put("task_state", "agent", false, 60, false, false, "agent");
+        put("heavy_isolation", "project", false, 120, false, false, "agent");
+        put("smali_editor", "apk", false, 300, true, true, "patch");
+        put("plugin_template", "plugin", false, 60, true, false, "plugin");
+        put("hook_debug", "plugin", true, 60, false, false, "plugin");
     }
     static boolean injectBlocked(String n){Spec s=ALL.get(n);return s!=null&&s.injectBlocked;}
     /** v5.2.0 工具分组（与 core.js TOOL_GROUPS 同口径，全部默认开；
@@ -115,6 +126,7 @@ final class ToolSpecs {
         bridge("smali_patch_method","smaliPatch");
         bridge("arsc_entry_edit","arscEntryEdit");
         bridge("arsc_replace_any_length","arscReplaceAnyLength");
+        bridge("smali_editor","smaliPatch");
         for (Spec spec : ALL.values()) {
             if (spec.injectBlocked
                     && !BRIDGE_METHODS.containsKey(spec.name)) {

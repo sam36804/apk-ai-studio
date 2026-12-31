@@ -91,7 +91,7 @@ function sendAgent(text,s,resumeToken){
   },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
-  statusEl.textContent='🤖 Agent '+(resumeCkpt?'断点恢复（接上第 '+resumeCkpt.step+' 步，不从头）':'执行中')+'…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+(taskPlanMode?'，计划模式：先计划再执行':'')+'，快照中，可点停止）';
+  statusEl.textContent='Agent '+(resumeCkpt?'断点恢复（接上第 '+resumeCkpt.step+' 步，不从头）':'执行中')+'…（'+(taskWorkMode==='inject'?'插件注入模式，不改包':'改包模式')+(taskPlanMode?'，计划模式：先计划再执行':'')+'，快照中，可点停止）';
   $('chatLog').appendChild(statusEl);
   run.statusEl=statusEl;
   function finishAgent(finalText){
@@ -108,7 +108,7 @@ function sendAgent(text,s,resumeToken){
        * Reviewer 半截不得覆盖它冒充/顶掉主回答 */
       setPartial(run,{kind:'agent',text:text,answer:String(finalText),at:Date.now()});
       persistPartialThrottled(true);
-      statusEl.textContent='🧑‍🤝‍🧑 Reviewer 独立审查中…（可点停止，停止则明示未审查）';
+      statusEl.textContent='Reviewer 独立审查中…（可点停止，停止则明示未审查）';
       runReviewer(run,text,finalText).then(function(review){
         run.reviewVerdict=review.ok?(review.verdict||'unparsed'):'failed';
         run.multi.reviewer={status:!review.ok?'failed'
@@ -119,9 +119,9 @@ function sendAgent(text,s,resumeToken){
         if(typeof saveMultiAgentState==='function')saveMultiAgentState(run.multi);
         var el=document.createElement('div');el.className='chat-ai md';
         el.innerHTML=review.ok
-          ?mdLite('🧑‍🤝‍🧑 **Reviewer 审查**（'+review.model+'，结论 '+
+          ?mdLite('**Reviewer 审查**（'+review.model+'，结论 '+
              (review.verdict||'未解析')+'）\n'+review.text)
-          :esc('🧑‍🤝‍🧑 Reviewer 未完成审查：'+review.error+'（不宣称已审查）');
+          :esc('Reviewer 未完成审查：'+review.error+'（不宣称已审查）');
         $('chatLog').appendChild(el);
         finishAgent(String(finalText)+(review.ok
           ?'\n【Reviewer 审查（'+review.model+'，结论 '+(review.verdict||'未解析')+'）】\n'+review.text
@@ -292,7 +292,7 @@ function sendAgent(text,s,resumeToken){
     run.phase='planner';run.modelStartedAt=Date.now();
     if(typeof recordTaskEvent==='function')recordTaskEvent(run,'planner','Planner 独立规划中');
     if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'planner');
-    statusEl.textContent='🧑‍🤝‍🧑 Planner 独立规划中…（可点停止）';
+    statusEl.textContent='Planner 独立规划中…（可点停止）';
     runPlanner(run,text,ctx,memoryText).then(function(plan){
       if(agentRun!==run||run.finished)return;
       if(run.stopped){finishAgent('(被用户停止，Planner 阶段已结束，未执行修改)');return}
@@ -313,7 +313,7 @@ function sendAgent(text,s,resumeToken){
         steps:plan.steps.length,saved:planSaved,at:Date.now()};
       if(plan.ok){
         var el=document.createElement('div');el.className='chat-ai md';
-        el.innerHTML=mdLite('🧑‍🤝‍🧑 **Planner 计划**（'+plan.model+'）\n'+plan.text);
+        el.innerHTML=mdLite('**Planner 计划**（'+plan.model+'）\n'+plan.text);
         $('chatLog').appendChild(el);
         if(plan.planError||(plan.steps.length&&!planSaved)){
           var note=document.createElement('div');note.className='queue-item queue-head';
@@ -382,7 +382,7 @@ function sendAgent(text,s,resumeToken){
         if(run.toolLog.length<100)run.toolLog.push('- 中途插入：'+x.slice(0,120));
       });
       updatePendingInjects(run);
-      statusEl.textContent='🤖 已带入 '+injects.length+' 条中途插入要求，继续执行…';
+      statusEl.textContent='已带入 '+injects.length+' 条中途插入要求，继续执行…';
     }
     if(run.step++>=agentMaxSteps()){
       run.paused=true;run.phase='paused';
@@ -402,7 +402,7 @@ function sendAgent(text,s,resumeToken){
     run.phaseDetail='等待模型（第 '+run.step+' 步）';
     if(typeof recordTaskEvent==='function')recordTaskEvent(run,'model',run.phaseDetail);
     if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'model');
-    statusEl.textContent='🤖 Agent 第 '+run.step+' 步：等待模型…';
+    statusEl.textContent='Agent 第 '+run.step+' 步：等待模型…';
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
     var streamEl=null;
     httpStreamTracked(aiChatUrl(s.baseUrl),
@@ -411,7 +411,7 @@ function sendAgent(text,s,resumeToken){
         tools:agentToolsAll(run),tool_choice:'auto'}),
       {onId:function(id){run.httpId=id},
        registerCancel:function(fn){run.httpCancelFn=fn},
-       onDelta:function(acc){statusEl.textContent='🤖 Agent 第 '+run.step+' 步：流式接收 思考 '+acc.reasoning.length+' 字 · 回答 '+acc.content.length+' 字'+(acc.toolCalls.length?' · 工具调用拼装中':'');
+       onDelta:function(acc){statusEl.textContent='Agent 第 '+run.step+' 步：流式接收 思考 '+acc.reasoning.length+' 字 · 回答 '+acc.content.length+' 字'+(acc.toolCalls.length?' · 工具调用拼装中':'');
          if(acc.content&&!run.discard){
            setPartial(run,{kind:'agent',text:text,answer:acc.content,at:Date.now()});
            persistPartialThrottled(false);}
@@ -421,7 +421,7 @@ function sendAgent(text,s,resumeToken){
            else streamEl.innerHTML=mdLite(acc.content)}}})
     .then(function(r){
       if((r.streamUnsupported||(!r.ok&&!r.gotChunk&&!r.cancelled&&[400,404,422].indexOf(r.status)>=0))&&!run.stopped){
-        statusEl.textContent='🤖 接口不支持流式，改非流式重试…';
+        statusEl.textContent='接口不支持流式，改非流式重试…';
         return httpPostTracked(aiChatUrl(s.baseUrl),
           {'Content-Type':'application/json','Authorization':'Bearer '+s.key},
           JSON.stringify({model:s.model,temperature:0,messages:compressMsgs(msgs),
@@ -465,7 +465,7 @@ function sendAgent(text,s,resumeToken){
       var emptyResp=!r.ok&&r.status===200&&/空响应|只有思考|无正文|不是合法 JSON/.test(String(r.body||''));
       if(!r.ok&&(r.status===408||r.status===429||r.status>=500||emptyResp||(!r.status&&!r.timedOut&&!r.cancelled&&!run.stopped))&&(run.retries||0)<retryLimit){
         run.retries=(run.retries||0)+1;run.step--;
-        statusEl.textContent='🤖 HTTP '+r.status+'，第 '+run.retries+'/'+retryLimit+
+        statusEl.textContent='HTTP '+r.status+'，第 '+run.retries+'/'+retryLimit+
           ' 次自动修复重试…（可点停止，等待期停止立即收尾）';
         run.retryTimer=setTimeout(function(){run.retryTimer=null;
           if(run.stopped){if(agentRun===run&&!run.finished)finishAgent('(被用户停止)');return}
@@ -488,7 +488,7 @@ function sendAgent(text,s,resumeToken){
       if(choice.error&&/空|无 choices/.test(choice.error)&&
          (run.emptyRetries||0)<(run.modeCfg?run.modeCfg.repairRounds:3)){
         run.emptyRetries=(run.emptyRetries||0)+1;run.step--;
-        statusEl.textContent='🤖 模型空响应，第 '+run.emptyRetries+' 次自动重试…';
+        statusEl.textContent='模型空响应，第 '+run.emptyRetries+' 次自动重试…';
         if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
           '模型空响应重试 '+run.emptyRetries);
         run.retryTimer=setTimeout(function(){run.retryTimer=null;
@@ -500,6 +500,10 @@ function sendAgent(text,s,resumeToken){
         finishAgent('(请求失败：'+choice.error.slice(0,200)+')');return}
       var msg=choice.msg||{};
       var contentText=aiTextOf(msg.content);
+      /* 有正文或工具调用即非空回复：空回复重试计数清零，
+       * 只数连续空回复，不全程累计提前放弃。 */
+      if(contentText.trim()||(Array.isArray(msg.tool_calls)&&msg.tool_calls.length))
+        run.emptyRetries=0;
       if(contentText){
         var msgEl=document.createElement('div');msgEl.className='chat-ai md';
         msgEl.innerHTML=mdLite(contentText);$('chatLog').appendChild(msgEl);
@@ -520,7 +524,7 @@ function sendAgent(text,s,resumeToken){
         if((run.emptyRetries||0)<(run.modeCfg?run.modeCfg.repairRounds:3)){
           run.emptyRetries=(run.emptyRetries||0)+1;
           msgs.push({role:'user',content:'【系统】你上一条回复为空且未调用工具，任务未完成。请从当前进度继续：需要信息就调用工具，已完成就给出完整结论，不要空回复。'});
-          statusEl.textContent='🤖 模型空回复，第 '+run.emptyRetries+' 次自动重试…';
+          statusEl.textContent='模型空回复，第 '+run.emptyRetries+' 次自动重试…';
           if(typeof recordTaskEvent==='function')recordTaskEvent(run,'retry',
             '模型空回复无工具重试 '+run.emptyRetries);
           loop();return;}
@@ -566,6 +570,24 @@ function sendAgent(text,s,resumeToken){
           call:{id:id,type:'function',
             function:{name:name||'invalid_tool_call',arguments:err?'{}':argsStr}}};
       });
+      /* 工具循环护栏：单批上限 20（与断点存档 tool_calls 封顶
+       * 对齐，超批执行了也存不进断点、恢复会重复写）；同批相同
+       * 写调用只执行第一条；相同调用连续第 4 次拦截（防模型
+       * 原地打转烧步数/重复副作用，换参数或先做别的即清零）。
+       * 被拦调用仍回 tool 结果配对，不执行明示。 */
+      var batchWriteSeen={};
+      norm.forEach(function(n,i){
+        if(n.error)return;
+        var sig=n.name+'\n'+n.call.function.arguments;
+        if(i>=20){n.blocked='单批工具调用超过 20 个上限，本条未执行；请分批调用';return}
+        if(toolIsWrite(n.name)&&batchWriteSeen[sig]){
+          n.blocked='同批重复写调用（与本批前一条相同），本条未重复执行';return}
+        if(toolIsWrite(n.name))batchWriteSeen[sig]=1;
+        if(run._lastToolSig===sig&&(run._toolSigRun||0)>=3){
+          n.blocked='相同工具调用已连续执行 3 次仍无进展，本条未执行；请换参数/换工具/先核查现状，不要原样重试';return}
+        if(run._lastToolSig===sig)run._toolSigRun=(run._toolSigRun||0)+1;
+        else{run._lastToolSig=sig;run._toolSigRun=1}
+      });
       msgs.push({role:'assistant',content:contentText,
         tool_calls:norm.map(function(n){return n.call})});
       if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'tool');
@@ -575,42 +597,48 @@ function sendAgent(text,s,resumeToken){
       function executeOne(n){
         if(agentRun!==run||run.finished||run.stopped)
           return Promise.resolve(null);
-        if(n.error){
+        if(n.error||n.blocked){
           var badCard=document.createElement('div');badCard.className='queue-item';
-          badCard.textContent='⚠️ 畸形 tool_call 已跳过未执行：'+n.error;
+          badCard.textContent=n.blocked
+            ?'⚠️ 工具调用已拦截未执行：'+n.blocked
+            :'⚠️ 畸形 tool_call 已跳过未执行：'+n.error;
           $('chatLog').appendChild(badCard);
           if(run.toolLog.length<100)
-            run.toolLog.push('- 畸形 tool_call 已跳过：'+n.error);
-          return Promise.resolve({n:n,content:'ERROR: 畸形 tool_call 已跳过、未执行：'+n.error+
+            run.toolLog.push(n.blocked
+              ?'- 工具调用已拦截：'+n.blocked
+              :'- 畸形 tool_call 已跳过：'+n.error);
+          return Promise.resolve({n:n,content:n.blocked
+            ?'ERROR: '+n.blocked
+            :'ERROR: 畸形 tool_call 已跳过、未执行：'+n.error+
             '。请重新以合法 tool_calls 调用（function.name 必填，arguments 须为合法 JSON 对象字符串），或直接文字回答。'});
         }
         run.phaseDetail='工具 '+n.name+' 执行中（第 '+run.step+' 步）';
         if(typeof recordTaskEvent==='function')recordTaskEvent(run,'tool',run.phaseDetail);
         var card=document.createElement('div');card.className='queue-item';
         var t0=Date.now();
-        card.textContent='🔧 '+n.name+' '+JSON.stringify(n.args).slice(0,120)+' · 执行中 0s';
+        card.textContent=''+n.name+' '+JSON.stringify(n.args).slice(0,120)+' · 执行中 0s';
         $('chatLog').appendChild(card);
         var timer=setInterval(function(){
-          card.textContent='🔧 '+n.name+' · 执行中 '+Math.round((Date.now()-t0)/1000)+'s（可点停止）';
+          card.textContent=''+n.name+' · 执行中 '+Math.round((Date.now()-t0)/1000)+'s（可点停止）';
         },500);
         run.toolPending++;
         return Promise.resolve().then(function(){return runToolAsync(n.name,n.args,run)})
         .then(function(result){
           run.toolPending--;clearInterval(timer);
-          card.textContent='🔧 '+n.name+' · '+Math.round((Date.now()-t0)/1000)+'s · '+String(result).slice(0,160);
+          card.textContent=''+n.name+' · '+Math.round((Date.now()-t0)/1000)+'s · '+String(result).slice(0,160);
           if(run.toolLog.length<100)run.toolLog.push('- '+n.name+'：'+
             String(result).replace(/\s+/g,' ').slice(0,160));
           return {n:n,content:toolResultForModel(n.name,result)};
         },function(e){
           run.toolPending--;clearInterval(timer);
           var errText='ERROR: 工具执行失败：'+((e&&e.message)||e);
-          card.textContent='🔧 '+n.name+' · '+errText.slice(0,160);
+          card.textContent=''+n.name+' · '+errText.slice(0,160);
           if(run.toolLog.length<100)run.toolLog.push('- '+n.name+'：'+errText.slice(0,160));
           return {n:n,content:toolResultForModel(n.name,errText)};
         });
       }
       function isParallelRead(n){
-        if(n.error||toolIsWrite(n.name))return false;
+        if(n.error||n.blocked||toolIsWrite(n.name))return false;
         if(typeof TaskEngine!=='undefined'&&TaskEngine.canRunParallelDetail){
           var d=TaskEngine.canRunParallelDetail(
             {id:'a',tool:n.name,readOnly:true},{id:'b',tool:n.name,readOnly:true});
