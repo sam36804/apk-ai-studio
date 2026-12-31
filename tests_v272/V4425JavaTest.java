@@ -84,11 +84,11 @@ public class V4425JavaTest{
    assertTrue(tpl.contains("闪退记录")&&tpl.contains("flightExportUi()"),
     "我的页导出卡");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='5.3.3'")
+   assertTrue(core.contains("APP_VERSION='7.6.0'")
     &&core.contains("flightLogJs"),"core版本+JS异常记录");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
-    &&bs.contains("VERSION_CODE:-128}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
+    &&bs.contains("VERSION_CODE:-152}"),"build.sh版本");
   });
   System.out.println("V4425JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

@@ -253,11 +253,11 @@ public class V532CaptureFileToolsTest {
    assertTrue(main.contains("buildPullPreview(it, text, pkg, byId)")
     &&main.contains("capturePullConfirm"),"两阶段预览确认保留");
   });
-  test("工具分组:58工具(55+3)/抓包组3只读/关组口径同表",()->{
-   assertTrue(ToolSpecs.ALL.size()==58,
-    "工具总数55+3=58 实得 "+ToolSpecs.ALL.size());
+  test("工具分组:69工具/抓包组4只读/关组口径同表",()->{
+   assertTrue(ToolSpecs.ALL.size()==69,
+    "工具总数69 实得 "+ToolSpecs.ALL.size());
    assertTrue(ToolSpecs.GROUPS.length==10,"10组");
-   assertTrue(ToolSpecs.toolsInGroup("capture").size()==3,"抓包组3工具");
+   assertTrue(ToolSpecs.toolsInGroup("capture").size()==4,"抓包组4工具");
    for(String n:new String[]{"capture_stats","capture_search","capture_get"}){
     ToolSpecs.Spec sp=ToolSpecs.ALL.get(n);
     assertTrue(sp!=null&&sp.readOnly&&!sp.confirm&&!sp.injectBlocked
@@ -312,14 +312,14 @@ public class V532CaptureFileToolsTest {
    assertTrue("Eva".equals(pv.author)&&!pv.rejectReason.isEmpty(),
     "author认条目/包名认schema不回归");
   });
-  test("版本5.3.3/code128/cap-17一致",()->{
+  test("版本6.6.0/code142/cap-17一致",()->{
    String core=src("app/web/core.js"),bs=src("build.sh");
-   assertTrue(core.contains("APP_VERSION='5.3.3'")
-    &&core.contains("CAPABILITY_VERSION='cap-18'"),"core版本/能力");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
-    &&bs.contains("VERSION_CODE:-128}"),"build版本");
+   assertTrue(core.contains("APP_VERSION='7.6.0'")
+    &&core.contains("CAPABILITY_VERSION='cap-37'"),"core版本/能力");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
+    &&bs.contains("VERSION_CODE:-152}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v5.3.3"),"飞行记录版本");
+    .contains("闪退记录 v7.6.0"),"飞行记录版本");
   });
   System.out.println("V532: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

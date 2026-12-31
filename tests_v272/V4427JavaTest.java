@@ -40,22 +40,22 @@ public class V4427JavaTest{
   return b.build();
  }
  public static void main(String[] a){
-  test("xref存储封顶500真实总数/truncated/聚合计数/stats不回归",()->{
+  test("xref存储封顶按需重扫真取回/真实总数/聚合计数/stats不回归",()->{
    DexIndex idx=new DexIndex(hotDex());
    DexIndex.XrefResult str=idx.xrefString("hot-string",1000);
-   assertTrue(str.totalCodeRefs==1200&&str.codeRefs.size()==500&&str.truncated,
+   assertTrue(str.totalCodeRefs==1200&&str.codeRefs.size()==1000&&str.truncated&&str.rescanned&&!str.storeTruncated,
     "string封顶 total="+str.totalCodeRefs+" shown="+str.codeRefs.size());
    DexIndex.XrefResult m=idx.xrefMethod("Lcom/example/Util;->log(Ljava/lang/String;)V",1000);
-   assertTrue(m.totalCodeRefs==700&&m.codeRefs.size()==500&&m.truncated,
+   assertTrue(m.totalCodeRefs==700&&m.codeRefs.size()==700&&!m.truncated&&m.rescanned,
     "method封顶 total="+m.totalCodeRefs+" shown="+m.codeRefs.size());
    DexIndex.XrefResult agg=idx.xrefMethod("log",1000);
-   assertTrue(agg.totalCodeRefs==1000&&agg.codeRefs.size()==800&&agg.truncated,
+   assertTrue(agg.totalCodeRefs==1000&&agg.codeRefs.size()==1000&&!agg.truncated,
     "method聚合 total="+agg.totalCodeRefs+" shown="+agg.codeRefs.size());
    DexIndex.XrefResult f=idx.xrefField("count",1000);
-   assertTrue(f.totalCodeRefs==600&&f.codeRefs.size()==500&&f.truncated,
+   assertTrue(f.totalCodeRefs==600&&f.codeRefs.size()==600&&!f.truncated&&f.rescanned,
     "field封顶 total="+f.totalCodeRefs+" shown="+f.codeRefs.size());
    DexIndex.XrefResult cls=idx.xrefClass("Lcom/example/Util;",1000);
-   assertTrue(cls.totalCodeRefs==1000&&cls.codeRefs.size()==500&&cls.truncated,
+   assertTrue(cls.totalCodeRefs==1000&&cls.codeRefs.size()==1000&&!cls.truncated&&cls.rescanned,
     "class via封顶 total="+cls.totalCodeRefs+" shown="+cls.codeRefs.size());
    DexIndex.XrefResult small=idx.xrefMethod("log",10);
    assertTrue(small.totalCodeRefs==1000&&small.codeRefs.size()==10&&small.truncated,
@@ -191,12 +191,12 @@ public class V4427JavaTest{
    assertTrue(src("tests_v272/run_all.sh")
     .contains("FIXTURE_APK=\"$FIXTURE_ABS\""),"run_all传FIXTURE_APK");
   });
-  test("版本5.3.3/code128三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),
+  test("版本6.6.0/code142三处一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='7.6.0'"),
     "core版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
-    &&bs.contains("VERSION_CODE:-128}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
+    &&bs.contains("VERSION_CODE:-152}"),"build.sh版本");
   });
   System.out.println("V4427JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

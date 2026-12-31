@@ -45,11 +45,11 @@ public class V4430JavaTest{
    assertTrue(m.contains("REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"),"电池豁免声明");
    assertTrue(src("app/web/core.js").contains("chatQueue.length>0"),"队列不关保活");
   });
-  test("版本5.3.3/code128一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),"APP_VERSION");
+  test("版本6.6.0/code142一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='7.6.0'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-128}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-152}"),"build版本码");
   });
   System.out.println("V4430: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

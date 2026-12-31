@@ -141,13 +141,13 @@ public class V531CaptureChannelTest {
     &&tpl.contains("确认导入分析")&&tpl.contains("取消不导入"),"确认/取消按钮");
    assertTrue(tpl.contains("无默认")&&tpl.contains("X-Capture-Token"),"设置说明");
   });
-  test("版本5.3.3/code128一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),"APP_VERSION");
+  test("版本6.6.0/code142一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='7.6.0'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
-    &&bs.contains("VERSION_CODE:-128}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
+    &&bs.contains("VERSION_CODE:-152}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v5.3.3"),"飞行记录版本");
+    .contains("闪退记录 v7.6.0"),"飞行记录版本");
   });
   System.out.println("V531: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

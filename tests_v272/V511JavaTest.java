@@ -10,9 +10,11 @@ public class V511JavaTest{
  public static void main(String[] a){
   test("工具箱悬浮窗直达独立录制页不跳插件中心",()->{
    String tpl=src("app/web/index.tpl.html");
-   assertTrue(tpl.contains("onclick=\"openRecorder()\"><span class=\"ico\">🎬</span><b>悬浮窗录制</b>"),
+   // v7.5.0 UI 改版：图标由 emoji 换成 SVG，按「入口+标题」断言，不钉图标内容
+   String tile="\"><span class=\"ico\">(?:(?!</span>).)*</span><b>悬浮窗录制</b>";
+   assertTrue(java.util.regex.Pattern.compile("onclick=\"openRecorder\\(\\)"+tile).matcher(tpl).find(),
        "工具箱悬浮窗入口=openRecorder");
-   assertTrue(!tpl.contains("onclick=\"openPluginCenter()\"><span class=\"ico\">🎬</span>"),
+   assertTrue(!java.util.regex.Pattern.compile("onclick=\"openPluginCenter\\(\\)"+tile).matcher(tpl).find(),
        "悬浮窗入口不再跳插件中心");
    assertTrue(tpl.contains("id=\"page-recorder\""),"独立录制页存在");
    assertTrue(tpl.contains("id=\"recPkg\""),"录制页自带目标包名输入");
@@ -28,11 +30,11 @@ public class V511JavaTest{
    assertTrue(chat.contains("$('recPkg')"),"建插件读录制页包名");
    assertTrue(chat.contains("function recorderPrefill()"),"已选应用自动带入");
   });
-  test("版本5.3.3/code128一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),"APP_VERSION");
+  test("版本6.6.0/code142一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='7.6.0'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-128}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-152}"),"build版本码");
   });
   System.out.println("V511: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

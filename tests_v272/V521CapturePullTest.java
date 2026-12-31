@@ -99,9 +99,13 @@ public class V521CapturePullTest {
     CaptureBlock.normalizeServerBase("capture.example.com")),"无scheme补https");
    assertTrue("https://capture.example.com/api/items".equals(
     CaptureBlock.hubItemsUrl("capture.example.com")),"items URL");
-   String dl=CaptureBlock.hubDownloadUrl("capture.example.com","id 1");
-   assertTrue("https://capture.example.com/api/download?id=id%201".equals(dl),
+   String dl=CaptureBlock.hubDownloadUrl("capture.example.com","id-1");
+   assertTrue("https://capture.example.com/api/download?id=id-1".equals(dl),
     "download URL 只带ID: "+dl);
+   boolean threwId=false;
+   try{CaptureBlock.hubDownloadUrl("capture.example.com","id 1&x=2");}
+   catch(IllegalArgumentException e){threwId=true;}
+   assertTrue(threwId,"非法条目ID拒绝拼URL(H4)");
    boolean threwEmpty=false;
    try{CaptureBlock.hubItemsUrl("");}
    catch(IllegalArgumentException e){threwEmpty=true;}
@@ -143,7 +147,7 @@ public class V521CapturePullTest {
     assertTrue(threw,"坏格式拒绝: "+bad);
    }
   });
-  test("UI/桥接线/令牌不硬编码与版本5.3.3/code128",()->{
+  test("UI/桥接线/令牌不硬编码与版本6.6.0/code142",()->{
    try{
     String tpl=src("app/web/index.tpl.html");
     assertTrue(tpl.contains("id=\"capServerUrl\"")
@@ -155,7 +159,7 @@ public class V521CapturePullTest {
     assertTrue(chat.contains("function capturePullUi")
      &&chat.contains("bridgeCall('capturePull'")
      &&chat.contains("bridgeCall('captureServerSave'"),"JS接线");
-    assertTrue(chat.contains("method==='capturePull'||method==='capturePullConfirm')return 180"),"桥超时");
+    assertTrue(chat.contains("method==='capturePull'||method==='capturePullConfirm')return 300"),"桥超时300(盖住列条目+下载两次网络超时)");
     String main=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
     assertTrue(main.contains("public String capturePull")
      &&main.contains("public String captureServerSave")
@@ -173,10 +177,10 @@ public class V521CapturePullTest {
     String mf=src("app/AndroidManifest.xml");
     assertTrue(mf.contains("android.permission.INTERNET"),"网络权限");
     String core=src("app/web/core.js");
-    assertTrue(core.contains("APP_VERSION='5.3.3'"),"APP_VERSION");
+    assertTrue(core.contains("APP_VERSION='7.6.0'"),"APP_VERSION");
     String bs=src("build.sh");
-    assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
-     &&bs.contains("VERSION_CODE:-128}"),"build版本");
+    assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
+     &&bs.contains("VERSION_CODE:-152}"),"build版本");
    }catch(Exception e){throw new AssertionError(e);}
   });
   System.out.println("V521: "+pass+" pass / "+fail+" fail");

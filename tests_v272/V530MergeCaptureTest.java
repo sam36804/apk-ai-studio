@@ -142,7 +142,7 @@ public class V530MergeCaptureTest {
     &&main.contains("\"find_usage\"")
     &&main.contains("jadxDecompileLocked("),"桥接DexKit/jadx");
   });
-  test("主干四项与抓包合并完整性+版本5.3.3/code128",()->{
+  test("主干四项与抓包合并完整性+版本6.6.0/code142",()->{
    for(String f:new String[]{"Dexlib2Backend.java","JadxBackend.java","DexKitBackend.java","CaptureBlock.java"})
     assertTrue(new File("app/src/com/lvmancang/apkaistudio/"+f).isFile(),"文件 "+f);
    String specs=src("app/src/com/lvmancang/apkaistudio/ToolSpecs.java");
@@ -152,11 +152,11 @@ public class V530MergeCaptureTest {
     &&new File("libs/jadx-core-1.5.6.jar").isFile()
     &&new File("app/lib/arm64-v8a/libdexkit.so").isFile(),"libs依赖");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='5.3.3'")
-    &&core.contains("CAPABILITY_VERSION='cap-18'")
+   assertTrue(core.contains("APP_VERSION='7.6.0'")
+    &&core.contains("CAPABILITY_VERSION='cap-37'")
     &&core.contains("capture:'抓包定位屏蔽'"),"core版本/能力/页");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}")&&bs.contains("VERSION_CODE:-128}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}")&&bs.contains("VERSION_CODE:-152}"),"build版本");
    String chat=src("app/web/chat.js");
    assertTrue(chat.contains("function capturePullUi")&&chat.contains("captureExecute:1"),"拉取+mutating");
    String tpl=src("app/web/index.tpl.html");

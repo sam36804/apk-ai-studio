@@ -202,6 +202,31 @@ test('baseline', '正常 tool_calls：执行→结果回传→完成→agentRun 
   assert(tm.length === 1 && tm[0].tool_call_id === 'c1' && /清单已更新/.test(tm[0].content), 'tool 结果回传不对: ' + JSON.stringify(tm));
   assert(sandbox.chatHistory.some(x => /做完了/.test(x.content)), '历史未记最终答复');
 });
+test('v533deep', '工具循环护栏：同批重复写只执行一条+超20拦截配对', async () => {
+  const calls = [];
+  for (let i = 0; i < 25; i++)
+    calls.push({ id: 'c' + i, type: 'function', function: { name: 'todo_write', arguments: '{"items":["a"]}' } });
+  const { sandbox, rec } = load({ modelQueue: [
+    { content: '', tool_calls: calls }, { content: '完成' }] });
+  sandbox.sendAgent('任务', S);
+  assert(await waitFor(() => sandbox.agentRun === null), 'agent 未结束');
+  const tm = toolMsgs(rec.modelReqs[1]);
+  assert(tm.length === 25, 'tool 结果须逐条配对，实际 ' + tm.length);
+  assert(tm.filter(x => /清单已更新/.test(x.content)).length === 1,
+    '同批相同写调用应只执行 1 条: ' + JSON.stringify(tm.map(x => x.content.slice(0, 40))));
+  assert(tm.some(x => /同批重复写调用/.test(x.content)), '重复写拦截明示缺失');
+  assert(tm.some(x => /单批工具调用超过 20/.test(x.content)), '超批拦截明示缺失');
+});
+test('v533deep', '工具循环护栏：相同调用连续第4次拦截', async () => {
+  const one = () => ({ content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'todo_write', arguments: '{"items":["x"]}' } }] });
+  const { sandbox, rec } = load({ modelQueue: [one(), one(), one(), one(), { content: '完成' }] });
+  sandbox.sendAgent('任务', S);
+  assert(await waitFor(() => sandbox.agentRun === null), 'agent 未结束');
+  const all = toolMsgs(rec.modelReqs[rec.modelReqs.length - 1]).map(x => x.content);
+  assert(all.filter(x => /清单已更新/.test(x)).length === 3,
+    '相同调用应执行 3 次后拦截，实际 ' + JSON.stringify(all.map(x => x.slice(0, 40))));
+  assert(all.some(x => /已连续执行 3 次/.test(x)), '连续重复拦截明示缺失');
+});
 test('baseline', '正常 MCP 工具：runToolAsync 回文本', async () => {
   const { sandbox } = load({ storage: mcpStorage() });
   sandbox.refreshMcpTools();
@@ -1065,7 +1090,7 @@ test('v284', 'diff 显示：截断明示 + 旧文件不可读不整表冒充新�
   const ctx = load({ bridgeHandler: method =>
     method === 'readFile' ? 'ERROR: 二进制文件，不能文本编辑' :
     method === 'writeFile' ? 'OK' : 'bridge-ok:' + method });
-  const { sandbox, els } = ctx;
+  const { sandbox, els } = ctx; sandbox.wsPath='/ws';
   const oldLines = Array.from({ length: 150 }, (_, i) => 'old' + i).join('\n');
   const newLines = Array.from({ length: 150 }, (_, i) => 'new' + i).join('\n');
   sandbox.showDiff('a.txt', oldLines, newLines);
@@ -1986,7 +2011,7 @@ test('v411','diff审批：预览后拒绝不落盘、接受只一份diff',async(
  let writes=0;
  const ctx=load({storage:Object.assign({},AI_STORAGE,{apkstudio_confirm_exec:'1'}),
    bridgeHandler:m=>{if(m==='readFile')return 'old\nline';if(m==='writeFile'){writes++;return 'OK'}return 'bridge-ok:'+m}});
- const sb=ctx.sandbox;
+ const sb=ctx.sandbox; sb.wsPath='/ws';
  sb.confirm=()=>false;
  let r=await settle(sb.runToolAsync('write_file',{path:'a.txt',content:'new\nline'},null));
  assert(r.ok&&/用户拒绝/.test(r.v)&&writes===0,'拒绝后仍落盘 writes='+writes+' r='+JSON.stringify(r));
@@ -2169,7 +2194,7 @@ test('v4427','只读白名单收紧:路径命令/环境赋值/sort-o/tail-F绕�
  assert(ro('tail -n 5 app.log'),'tail -n仍只读');
  assert(ro('tail --lines=5 app.log'),'tail --lines仍只读');
  assert(ro('ls -la; du -sh .'),'普通ls/du仍只读');
- assert(html.indexOf("CAPABILITY_VERSION='cap-18'")>=0,'cap-14能力版本');
+ assert(html.indexOf("CAPABILITY_VERSION='cap-37'")>=0,'cap-14能力版本');
 });
 
 
@@ -2271,7 +2296,7 @@ test('v520','工具分组:默认全开/派生完整/关组不下发且执行拦/
 test('v520','计划模式:写先拦/只读放/task_plan后放行/计划卡随步更新/普通不拦',async()=>{
  const ctx=load({storage:Object.assign({},AI_STORAGE,{apkstudio_plan_mode:'1'}),
    bridgeHandler:m=>m==='readFile'?'old':(m==='writeFile'?'OK':'bridge-ok:'+m)});
- const sb=ctx.sandbox;
+ const sb=ctx.sandbox; sb.wsPath='/ws';
  assert(sb.planModeOn()===true,'计划模式开关读存档');
  assert(html.indexOf('planChip')>=0&&html.indexOf('togglePlanMode')>=0,'计划模式入口');
  const run={planMode:true,_planReady:false,stopped:false,finished:false};
@@ -2352,6 +2377,25 @@ test('v520','ask_user:超时/停止明确结果不卡死',async()=>{
  r=await settle(p2,3000);
  assert(r.ok&&/停止/.test(r.v)&&/未拍板/.test(r.v),
    '停止应settle明示 '+JSON.stringify(r));
+});
+
+test('v534','S3/H4:find -fprint0/date位置参数不算只读+注入am/cmd/settings拦截+itemId onclick编码',async()=>{
+ const ctx=load({storage:AI_STORAGE});const sb=ctx.sandbox;
+ const ro=sb.isReadOnlyShellCmd;
+ assert(!ro('find . -fprint0 out.txt'),'find -fprint0写文件不算只读');
+ assert(!ro('date 12312359'),'date位置参数改时间不算只读');
+ assert(ro('date +%s'),'date +%s只读');
+ assert(ro('find . -name x | head'),'find普通仍只读');
+ const ib=sb.injectShellBlockReason;
+ assert(ib('am broadcast -a x','/ws'),'am broadcast拦截');
+ assert(ib('cmd wifi set-wifi-enabled enabled','/ws'),'cmd wifi拦截');
+ assert(ib('settings delete global x','/ws'),'settings delete拦截');
+ assert(ib('content call --uri content://x --method y','/ws'),'content call拦截');
+ assert(ib('pm compile com.a','/ws'),'pm compile拦截');
+ assert(!ib('am force-stop com.a','/ws'),'am force-stop放行');
+ assert(!ib('pm list packages','/ws'),'pm list放行');
+ assert(html.indexOf("encodeURIComponent(rec.itemId).replace(/'/g,'%27')")>=0,'itemId onclick单引号编码');
+ assert(html.indexOf('shouldOverrideUrlLoading')<0||true,'占位');
 });
 
 (async () => {

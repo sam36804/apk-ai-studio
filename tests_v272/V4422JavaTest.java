@@ -126,8 +126,9 @@ public class V4422JavaTest{
   });
   test("三处句柄finally关闭:sha256/readFile/readHex",()->{
    String main=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
-   String sha=main.substring(main.indexOf("private String sha256(File f)"),
-    main.indexOf("private String sha256(File f)")+700);
+   String ws=src("app/src/com/lvmancang/apkaistudio/WorkspaceController.java");
+   String sha=ws.substring(ws.indexOf("sha256(File f)"),
+    ws.indexOf("sha256(File f)")+700);
    assertTrue(sha.contains("finally")&&sha.contains("in.close()"),
     "sha256 finally关流");
    int rf=main.indexOf("public String readFile(String path)");

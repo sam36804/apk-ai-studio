@@ -43,6 +43,9 @@ node tests_v272/process_tree_test.js || note_fail "[js] process_tree_test.js"
 node tests_v272/loop_test.js || note_fail "[js] loop_test.js"
 node tests_v272/v421_frontend_test.js || note_fail "[js] v421_frontend_test.js"
 node tests_v272/v422_frontend_test.js || note_fail "[js] v422_frontend_test.js"
+node tests_v272/v740_frontend_test.js || note_fail "[js] v740_frontend_test.js"
+node tests_v272/v750_frontend_test.js || note_fail "[js] v750_frontend_test.js"
+node tests_v272/v750_ui_perf_test.js || note_fail "[js] v750_ui_perf_test.js"
 node tests_v272/web_iter6_10_test.js "$HTML" || note_fail "[js] web_iter6_10_test.js"
 
 echo "---- 固定夹具 APK ----"
@@ -155,7 +158,31 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V530MergeCaptureTest.java" \
     "$ROOT/tests_v272/V531CaptureChannelTest.java" \
     "$ROOT/tests_v272/V532CaptureFileToolsTest.java" \
-    "$ROOT/tests_v272/V533BundleTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V533BundleTest.java" \
+    "$ROOT/tests_v272/V533DeepFixTest.java" \
+    "$ROOT/tests_v272/V534SecurityTest.java" \
+    "$ROOT/tests_v272/V540GovernanceTest.java" \
+    "$ROOT/tests_v272/V550StabilityTest.java" \
+    "$ROOT/tests_v272/V560DeepAnalysisTest.java" \
+    "$ROOT/tests_v272/V570ModifyTxTest.java" \
+    "$ROOT/tests_v272/V580CaptureNetworkTest.java" \
+    "$ROOT/tests_v272/V590HookLifecycleTest.java" \
+    "$ROOT/tests_v272/V600WorkbenchTest.java" \
+    "$ROOT/tests_v272/V610FinalAcceptanceTest.java" \
+    "$ROOT/tests_v272/V620AcceptanceHardeningTest.java" \
+    "$ROOT/tests_v272/V630FinalHardeningTest.java" \
+    "$ROOT/tests_v272/V640CoreTest.java" \
+    "$ROOT/tests_v272/V650ReviewFixTest.java" \
+    "$ROOT/tests_v272/V660ReviewFixTest.java" \
+    "$ROOT/tests_v272/V670ReviewFixTest.java" \
+    "$ROOT/tests_v272/V680ReviewFixTest.java" \
+    "$ROOT/tests_v272/V690McpRemoteTest.java" \
+    "$ROOT/tests_v272/V700PackMcpTest.java" \
+    "$ROOT/tests_v272/V720McpPerfTest.java" \
+    "$ROOT/tests_v272/V730McpUploadConfirmTest.java" \
+    "$ROOT/tests_v272/V740RealDeviceFixTest.java" \
+    "$ROOT/tests_v272/V750McpSwitchFixTest.java" \
+    "$ROOT/tests_v272/V750UiPerfJavaTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -380,6 +407,102 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
      com.lvmancang.apkaistudio.V533BundleTest) \
     || note_fail "[java] V533BundleTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V533DeepFixTest) \
+    || note_fail "[java] V533DeepFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V534SecurityTest) \
+    || note_fail "[java] V534SecurityTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V540GovernanceTest) \
+    || note_fail "[java] V540GovernanceTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V550StabilityTest) \
+    || note_fail "[java] V550StabilityTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V560DeepAnalysisTest) \
+    || note_fail "[java] V560DeepAnalysisTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V570ModifyTxTest) \
+    || note_fail "[java] V570ModifyTxTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V580CaptureNetworkTest) \
+    || note_fail "[java] V580CaptureNetworkTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V590HookLifecycleTest) \
+    || note_fail "[java] V590HookLifecycleTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V600WorkbenchTest) \
+    || note_fail "[java] V600WorkbenchTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V610FinalAcceptanceTest) \
+    || note_fail "[java] V610FinalAcceptanceTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V620AcceptanceHardeningTest) \
+    || note_fail "[java] V620AcceptanceHardeningTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V630FinalHardeningTest) \
+    || note_fail "[java] V630FinalHardeningTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V640CoreTest) \
+    || note_fail "[java] V640CoreTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V650ReviewFixTest) \
+    || note_fail "[java] V650ReviewFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V660ReviewFixTest) \
+    || note_fail "[java] V660ReviewFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V670ReviewFixTest) \
+    || note_fail "[java] V670ReviewFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V680ReviewFixTest) \
+    || note_fail "[java] V680ReviewFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V690McpRemoteTest) \
+    || note_fail "[java] V690McpRemoteTest"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V700PackMcpTest) \
+    || note_fail "[java] V700PackMcpTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V720McpPerfTest) \
+    || note_fail "[java] V720McpPerfTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V730McpUploadConfirmTest) \
+    || note_fail "[java] V730McpUploadConfirmTest"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V740RealDeviceFixTest) \
+    || note_fail "[java] V740RealDeviceFixTest"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V750McpSwitchFixTest) \
+    || note_fail "[java] V750McpSwitchFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V750UiPerfJavaTest) \
+    || note_fail "[java] V750UiPerfJavaTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

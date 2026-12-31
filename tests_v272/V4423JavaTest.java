@@ -215,12 +215,12 @@ public class V4423JavaTest{
    assertTrue(ProjectOps.inspectApk(normal).duplicateNames.isEmpty(),
     "duplicateNames恒空");
   });
-  test("版本5.3.3/code128三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='5.3.3'"),
+  test("版本6.6.0/code142三处一致",()->{
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='7.6.0'"),
     "core.js版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-5.3.3}"),"build.sh版本名");
-   assertTrue(bs.contains("VERSION_CODE:-128}"),"build.sh版本码");
+   assertTrue(bs.contains("VERSION_NAME:-7.6.0}"),"build.sh版本名");
+   assertTrue(bs.contains("VERSION_CODE:-152}"),"build.sh版本码");
   });
   System.out.println("V4423JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

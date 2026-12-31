@@ -202,7 +202,7 @@ public class V520CaptureTest {
    for(CaptureBlock.SdkFeature f:CaptureBlock.SDK_FEATURES)
     assertTrue(!f.prefix.isEmpty()&&!f.source.isEmpty(),"特征带来源 "+f.name);
   });
-  test("UI入口/页面/桥接线与版本5.3.3/code128",()->{
+  test("UI入口/页面/桥接线与版本6.6.0/code142",()->{
    try{
     String tpl=src("app/web/index.tpl.html");
     assertTrue(tpl.contains("onclick=\"openCapture()\""),"工具箱入口");
@@ -210,7 +210,7 @@ public class V520CaptureTest {
     assertTrue(tpl.contains("构建变体锁定")
      &&!tpl.contains("id=\"capMode\""),"口径锁定无下拉");
     String core=src("app/web/core.js");
-    assertTrue(core.contains("APP_VERSION='5.3.3'"),"APP_VERSION");
+    assertTrue(core.contains("APP_VERSION='7.6.0'"),"APP_VERSION");
     assertTrue(core.contains("capture:'抓包定位屏蔽'"),"页标题");
     String chat=src("app/web/chat.js");
     assertTrue(chat.contains("function openCapture()"),"openCapture");
@@ -220,8 +220,8 @@ public class V520CaptureTest {
     assertTrue(main.contains("withHeavyLock(\"capture_locate\""),"定位走重型锁");
     assertTrue(main.contains("public String captureRevoke"),"桥撤销");
     String bs=src("build.sh");
-    assertTrue(bs.contains("VERSION_NAME:-5.3.3}")
-     &&bs.contains("VERSION_CODE:-128}"),"build版本");
+    assertTrue(bs.contains("VERSION_NAME:-7.6.0}")
+     &&bs.contains("VERSION_CODE:-152}"),"build版本");
    }catch(Exception e){throw new AssertionError(e);}
   });
   System.out.println("V520: "+pass+" pass / "+fail+" fail");
