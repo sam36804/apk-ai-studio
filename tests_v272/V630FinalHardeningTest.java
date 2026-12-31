@@ -54,10 +54,10 @@ public class V630FinalHardeningTest{
    ok(r2.contains("快照 0 个"),"empty snapshot "+r2);
   });
   test("版本6.6.0/code142/cap-28/69工具",()->{
-   ok(ToolSpecs.ALL.size()==69,"spec 69");
-   ok(src("app/web/core.js").contains("APP_VERSION='7.6.0'")&&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-37'"),"core");
-   ok(src("build.sh").contains("VERSION_NAME:-7.6.0}")&&src("build.sh").contains("VERSION_CODE:-152}"),"build");
-   ok(src("README.md").startsWith("## v7.5.0"),"readme");
+   ok(ToolSpecs.ALL.size()==70,"spec 70");
+   ok(src("app/web/core.js").contains("APP_VERSION='8.0.0'")&&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-38'"),"core");
+   ok(src("build.sh").contains("VERSION_NAME:-8.0.0}")&&src("build.sh").contains("VERSION_CODE:-156}"),"build");
+   ok(src("README.md").startsWith("## v8.0.0"),"readme");
   });
   System.out.println("V630 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

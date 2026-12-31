@@ -4,7 +4,6 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
 import java.util.Iterator;
 
 /** AI 请求桥辅助（请求头注入、响应头收集、SSE 判定、限长读流、
@@ -58,30 +57,58 @@ final class AiConfigController {
                 + JSONObject.quote(id) + ",'" + type + "'," + status + ","
                 + JSONObject.quote(data == null ? "" : data) + ")";
     }
-    /** AI 请求头注入：headersJson 逐项 setRequestProperty（原 httpPost/
-     *  httpPostStream 两处相同循环；含 Authorization 等配置头，原样透传）。 */
-    static void applyHeaders(HttpURLConnection c, String headersJson)
+
+    /** 传输元信息：阶段变化与最终结果。payload 须为合法 JS 字面量。 */
+    static String aiMetaJs(String id, String type, String payload) {
+        return "window.__aiMeta && window.__aiMeta(" + JSONObject.quote(id)
+                + ",'" + type + "'," + payload + ")";
+    }
+
+    static String resultMeta(AiHttpEngine.Result r) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("status", r.status).put("category", r.category)
+                    .put("complete", r.complete).put("sse", r.sse)
+                    .put("bytes", r.bytes).put("events", r.events)
+                    .put("firstByteMs", r.firstByteMs)
+                    .put("totalMs", r.totalMs)
+                    .put("phase", r.failedPhase == null ? ""
+                            : r.failedPhase.name());
+            for (String h : new String[]{"retry-after", "cf-ray", "server",
+                    "x-request-id"})
+                if (r.headers.containsKey(h)) o.put(h, r.headers.get(h));
+            return o.toString();
+        } catch (org.json.JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static java.util.Map<String, String> headerMap(String headersJson)
             throws Exception {
+        java.util.Map<String, String> m =
+                new java.util.LinkedHashMap<String, String>();
         JSONObject h = new JSONObject(headersJson);
         Iterator<String> keys = h.keys();
         while (keys.hasNext()) {
             String k = keys.next();
-            c.setRequestProperty(k, h.getString(k));
+            m.put(k, h.getString(k));
         }
+        return m;
     }
 
-    /** 响应头收集为小写键 JSON（每键取首值；异常返回 "{}"，原 httpPost 内联逻辑）。 */
-    static String responseHeadersJson(HttpURLConnection c) {
-        try {
-            JSONObject hj = new JSONObject();
-            for (java.util.Map.Entry<String, java.util.List<String>> e
-                    : c.getHeaderFields().entrySet()) {
-                if (e.getKey() != null && e.getValue() != null
-                        && !e.getValue().isEmpty())
-                    hj.put(e.getKey().toLowerCase(), e.getValue().get(0));
-            }
-            return hj.toString();
-        } catch (Exception ignored) { return "{}"; }
+    /** 未登记时沿用旧桥口径：流式读超时 180 秒，非流式 3600 秒（由 JS 控制总时长）。 */
+    static AiHttpEngine.Options httpOptions(String json, boolean stream)
+            throws Exception {
+        AiHttpEngine.Options o = new AiHttpEngine.Options();
+        if (!stream) o.firstByteMs = o.idleMs = 3600000;
+        if (json == null) return o;
+        JSONObject j = new JSONObject(json);
+        o.connectMs = j.optLong("connectMs", o.connectMs);
+        o.writeMs = j.optLong("writeMs", o.writeMs);
+        o.firstByteMs = j.optLong("firstByteMs", o.firstByteMs);
+        o.idleMs = j.optLong("idleMs", o.idleMs);
+        o.deadlineMs = j.optLong("deadlineMs", o.deadlineMs);
+        return o;
     }
 
     /** 是否 SSE 流式响应（原 httpPostStream 内联判定）。 */

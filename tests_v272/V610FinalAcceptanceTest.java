@@ -40,12 +40,12 @@ public class V610FinalAcceptanceTest{
    ok(HookLifecycle.manifest("com.example.my-plugin","1.0-beta.1",137,137).startsWith("OK"),"valid suffix");
   });
   test("工具接线+版本6.6.0/code142/cap-28/69工具",()->{
-   ok(ToolSpecs.ALL.size()==69&&ToolSpecs.ALL.containsKey("final_acceptance"),"spec 69");
-   ok(src("app/web/core.js").contains("final_acceptance")&&src("app/web/core.js").contains("APP_VERSION='7.6.0'")
-     &&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-37'"),"core");
+   ok(ToolSpecs.ALL.size()==70&&ToolSpecs.ALL.containsKey("final_acceptance"),"spec 70");
+   ok(src("app/web/core.js").contains("final_acceptance")&&src("app/web/core.js").contains("APP_VERSION='8.0.0'")
+     &&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-38'"),"core");
    ok(src("app/web/chat.js").contains("name:'final_acceptance'"),"chat");
-   ok(src("build.sh").contains("VERSION_NAME:-7.6.0}")&&src("build.sh").contains("VERSION_CODE:-152}"),"build");
-   ok(src("README.md").startsWith("## v7.5.0"),"readme top");
+   ok(src("build.sh").contains("VERSION_NAME:-8.0.0}")&&src("build.sh").contains("VERSION_CODE:-156}"),"build");
+   ok(src("README.md").startsWith("## v8.0.0"),"readme top");
   });
   System.out.println("V610 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

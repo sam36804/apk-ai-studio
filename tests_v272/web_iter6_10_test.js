@@ -446,7 +446,7 @@ test('iter9', 'Planner→主Agent→Reviewer 独立调用、共享计划、结�
 test('iter9', 'Planner 失败明示、主 Agent 继续且不宣称已规划', async () => {
   let n = 0;
   const { sandbox, els } = load({
-    storage: Object.assign({}, AI, { apkstudio_multi_agent: '1' }),
+    storage: Object.assign({}, AI, { apkstudio_multi_agent: '1', apkstudio_repair_rounds: '0' }),
     bridgeHandler: () => 'snap-test-1',
     httpHandler(body, url, parsed) {
       n++;
@@ -467,7 +467,7 @@ test('iter9', 'Planner 失败明示、主 Agent 继续且不宣称已规划', as
 test('iter9', 'Reviewer 失败明示未审查，不冒充通过', async () => {
   let n = 0;
   const { sandbox } = load({
-    storage: Object.assign({}, AI, { apkstudio_multi_agent: '1' }),
+    storage: Object.assign({}, AI, { apkstudio_multi_agent: '1', apkstudio_repair_rounds: '0' }),
     bridgeHandler: () => 'snap-test-1',
     httpHandler() {
       n++;
