@@ -158,6 +158,20 @@ public class JadxDexKitTest {
                     "com.example.Main$Inner", "ping", "", 0, 0, used, max);
             assertTrue(out.contains("ping"), "内部类方法: " + out);
         });
+        test("jadx 临时目录：清理死进程留下的，不动存活进程和无关目录", () -> {
+            File jtmp = new File(System.getProperty("java.io.tmpdir"));
+            String self = new File("/proc/self").getCanonicalFile().getName();
+            File dead = new File(jtmp, "jadx-999999999-1"), legacy = new File(jtmp, "jadx-123456");
+            File live = new File(jtmp, "jadx-" + self + "-1"), other = new File(jtmp, "jadx-keep");
+            for (File d : new File[]{dead, legacy, live, other}) {
+                new File(d, "sub").mkdirs();
+            }
+            JadxBackend.decompile(one, dex.length(), 1,
+                    "com.example.Main", "", "", 0, 0, used, max);
+            assertTrue(!dead.exists() && !legacy.exists(), "残留未清理");
+            assertTrue(live.exists() && other.exists(), "误删");
+            for (File d : new File[]{live, other}) { new File(d, "sub").delete(); d.delete(); }
+        });
         test("jadx 分页/归一化/降级文案", () -> {
             assertTrue(JadxBackend.normalizeClassName("Lcom/foo/Bar;")
                     .equals("com.foo.Bar"), "描述符归一化");
@@ -389,7 +403,7 @@ public class JadxDexKitTest {
             String core = src("app/web/core.js");
             assertTrue(core.contains("\"jadx_decompile\"")
                     && core.contains("\"dexkit_query\"")
-                    && core.contains("CAPABILITY_VERSION='cap-37'"),
+                    && core.contains("CAPABILITY_VERSION='cap-38'"),
                     "core.js 工具表+cap-14");
             String chat = src("app/web/chat.js");
             assertTrue(chat.contains("name:'jadx_decompile'")

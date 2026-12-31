@@ -65,8 +65,8 @@ public class V680ReviewFixTest{
   test("版本6.8.0/code144/cap-31",()->{
    String core=new String(Files.readAllBytes(new File("app/web/core.js").toPath()),"UTF-8");
    String bs=new String(Files.readAllBytes(new File("build.sh").toPath()),"UTF-8");
-   ok(core.contains("APP_VERSION='7.6.0'")&&core.contains("CAPABILITY_VERSION='cap-37'"),"core版本");
-   ok(bs.contains("VERSION_NAME:-7.6.0}")&&bs.contains("VERSION_CODE:-152}"),"build版本");
+   ok(core.contains("APP_VERSION='8.0.0'")&&core.contains("CAPABILITY_VERSION='cap-38'"),"core版本");
+   ok(bs.contains("VERSION_NAME:-8.0.0}")&&bs.contains("VERSION_CODE:-156}"),"build版本");
   });
   System.out.println("V680 "+pass+" PASS "+fail+" FAIL");
   if(fail>0)System.exit(1);

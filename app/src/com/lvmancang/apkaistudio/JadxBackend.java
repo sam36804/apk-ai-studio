@@ -168,14 +168,34 @@ final class JadxBackend {
         args.setThreadsCount(1);
         args.setDeobfuscationOn(false);
         args.setShowInconsistentCode(true);
+        final java.nio.file.Path work;
+        try {
+            File tmp = new File(System.getProperty("java.io.tmpdir"));
+            sweepDeadWork(tmp);
+            work = java.nio.file.Files.createTempDirectory(tmp.toPath(),
+                    "jadx-" + new File("/proc/self").getCanonicalFile().getName() + "-");
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("无法创建 jadx 临时目录：" + e.getMessage(), e);
+        }
+        // jadx 默认用 /tmp，Android 没有这个目录；应用进程的 java.io.tmpdir 是缓存目录
+        args.setFilesGetter(new jadx.core.plugins.files.IJadxFilesGetter() {
+            public java.nio.file.Path getConfigDir() { return work; }
+            public java.nio.file.Path getCacheDir() { return work; }
+            public java.nio.file.Path getTempDir() { return work; }
+        });
+        // load() 会清空已注册的插件再向加载器要，默认加载器靠 META-INF/services，
+        // 而 APK 里没有这个文件，registerPlugin 也会被清掉，所以直接给加载器
+        args.setPluginLoader(new jadx.api.plugins.loader.JadxPluginLoader() {
+            public List<jadx.api.plugins.JadxPlugin> load() {
+                return java.util.Collections.<jadx.api.plugins.JadxPlugin>singletonList(
+                        new jadx.plugins.input.dex.DexInputPlugin());
+            }
+            public void close() {}
+        });
+        // jadx 另有一个进程级临时根目录，默认留在缓存里；改到本次目录下一起删
+        jadx.core.utils.files.FileUtils.updateTempRootDir(work);
         JadxDecompiler decompiler = new JadxDecompiler(args);
         try {
-            // 显式注册 dex 输入插件：APK 内 d8 只打包类、jar 的
-            // META-INF/services 资源不随包，靠 ServiceLoader 在真机
-            // 可能找不到插件；显式注册不依赖资源发现。桌面探针同时
-            // 验证显式注册+ServiceLoader 并存不重复加载。
-            decompiler.registerPlugin(
-                    new jadx.plugins.input.dex.DexInputPlugin());
             decompiler.load();
             JavaClass jc = findClass(decompiler, cls);
             if (jc == null)
@@ -231,8 +251,27 @@ final class JadxBackend {
             return head.toString() + page(code, offset, maxChars);
         } finally {
             try { decompiler.close(); } catch (Throwable ignored) {}
+            Packer.deleteTree(work.toFile());
+            File[] roots = work.getParent().toFile().listFiles();
+            if (roots != null) for (File f : roots)
+                if (f.getName().startsWith("jadx-instance-")) f.delete(); // 只删得掉空目录
         }
     }
+
+    /** 进程被强杀时 finally 不执行；目录名带进程号，只清理进程已经不在的。 */
+    private static void sweepDeadWork(File tmp) {
+        File[] dirs = tmp.listFiles();
+        if (dirs == null) return;
+        for (File d : dirs) {
+            java.util.regex.Matcher m = WORK_DIR.matcher(d.getName());
+            if (m.matches() && (m.group(1) == null || !new File("/proc/" + m.group(1)).exists()))
+                Packer.deleteTree(d);
+        }
+    }
+
+    /** 不带进程号的是 v7.9 及以前留下的目录。 */
+    private static final java.util.regex.Pattern WORK_DIR =
+            java.util.regex.Pattern.compile("jadx-(?:(\\d+)-)?\\d+");
 
     private static JavaClass findClass(JadxDecompiler d, String cls) {
         JavaClass jc = d.searchJavaClassByOrigFullName(cls);

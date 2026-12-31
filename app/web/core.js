@@ -6,7 +6,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='7.6.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='8.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
@@ -41,7 +41,34 @@ return ''}
 function knownPkg(){return current&&current.pkgTrusted!==false?strOr(current.pkg):''}
 function aiConfig(){var s=lsJson('apkstudio_ai',{});
 if(!isObj(s))return {baseUrl:'',model:'',key:''};
-return {baseUrl:strOr(s.baseUrl).trim(),model:strOr(s.model).trim(),key:strOr(s.key).trim()}}
+return {baseUrl:strOr(s.baseUrl).trim(),model:strOr(s.model).trim(),key:(strOr(s.key)||secretGet('ai')).trim()}}
+/* API Key 和签名密码存 Android Keystore 加密区，不留在 localStorage */
+var _secrets={};
+function secretGet(name){
+  if(_secrets[name]!==undefined)return _secrets[name];
+  if(!B||!B.secretGet)return '';
+  var r=String(B.secretGet(name));
+  if(r.indexOf('OK:')!==0){setTimeout(function(){toast(r+'，请重新填写')},0);_secrets[name]='';return ''}
+  return _secrets[name]=r.slice(3)}
+/* 返回 true=已进加密区；false=没有加密桥；写入失败抛错，不退回明文 */
+function secretPut(name,value){
+  if(!B||!B.secretPut)return false;
+  var r=String(B.secretPut(name,value));
+  if(r!=='OK')throw new Error(r);
+  _secrets[name]=value;return true}
+function secretMigrate(){
+  if(!B||!B.secretPut)return;
+  try{
+    var s=lsJson('apkstudio_ai',null);
+    if(isObj(s)&&s.key){secretPut('ai',s.key);delete s.key;lsSet('apkstudio_ai',JSON.stringify(s))}
+    var ps=lsJson('apkstudio_profiles',null),moved=false;
+    if(Array.isArray(ps)){ps.forEach(function(p){
+      if(isObj(p)&&p.name&&p.key){secretPut('profile:'+p.name,p.key);delete p.key;moved=true}});
+      if(moved)lsSet('apkstudio_profiles',JSON.stringify(ps))}
+    ['ksPass','ksKeyPass'].forEach(function(id){var v=lsGet('apkstudio_'+id);
+      if(v){secretPut(id,v);lsDel('apkstudio_'+id)}});
+  }catch(e){setTimeout(function(){toast('密钥加密迁移失败，仍按原方式保存：'+e.message)},0)}}
+secretMigrate();
 function aiConfigOk(s){s=s||aiConfig();return!!(s.baseUrl&&s.model&&s.key)}
 var CHAT_QUEUE_MAX=50,_queuePersistFailAt=0;
 function persistQueue(){
@@ -108,12 +135,12 @@ function sanitizeCheckpointMsgs(msgs,toolCap){
   var lens=out.map(function(m){return JSON.stringify(m).length});
   var total=lens.reduce(function(n,x){return n+x},0);
   if(total>CHECKPOINT_MAX_CHARS&&out.length>4){
-    var head=out.slice(0,1),tail=out.slice(1),tailLens=lens.slice(1);
+    var head=out.slice(0,1),tail=out.slice(1),tailLens=lens.slice(1),dropped=[];
     var tailTotal=total-lens[0];
     while(tail.length>2&&lens[0]+tailTotal>CHECKPOINT_MAX_CHARS){
-      tailTotal-=tailLens.shift();tail.shift();}
+      tailTotal-=tailLens.shift();dropped.push(tail.shift());}
     out=head.concat([{role:'user',content:'【断点存档说明】中间较早的工具过程因存档上限已省略，'+
-      '已完成修改以工作区现状/快照/计划为准，继续前先核查，不要假设未做。'}],tail);
+      '已完成修改以工作区现状/快照/计划为准，继续前先核查，不要假设未做。\n'+digestMsgs(dropped,16000)}],tail);
   }
   return repairCheckpointPairing(out);
 }
@@ -150,6 +177,7 @@ function validCheckpoint(t){
     msgs:sanitizeCheckpointMsgs(c.msgs),updatedAt:+c.updatedAt||0};
 }
 function persistCheckpoint(run,msgs,phase){
+  ltCheckpoint(run,msgs,phase||run.phase||'');
   try{
     var pt=pendingTask();
     if(!pt||pt.kind!=='agent'||pt.text!==run.text)return false;
@@ -157,7 +185,7 @@ function persistCheckpoint(run,msgs,phase){
       detail:String(run.phaseDetail||'').slice(0,200),
       snapId:run.snapId||pt.snapId||'',
       toolLog:(run.toolLog||[]).slice(-100),
-      msgs:sanitizeCheckpointMsgs(msgs),updatedAt:Date.now()};
+      msgs:sanitizeCheckpointMsgs(msgs),cl:run.cl,updatedAt:Date.now()};
     pt.lastEvent={at:Date.now(),phase:phase||run.phase||'',
       step:run.step||0,detail:String(run.phaseDetail||'').slice(0,200)};
     if(lsSet('apkstudio_pending_task',JSON.stringify(pt)))return true;
@@ -235,6 +263,7 @@ function diagnoseSummaryText(){
       ', 工具记录 '+ck.toolLog.length+' 条, 更新 '+
       taskTimeText(ck.updatedAt));
     lines.push('工具过程:\n'+ck.toolLog.join('\n'));}
+  lines.push('最近模型请求:\n'+(aiLogText(40)||'(无)'));
   var h=taskHistory();
   if(h.length)lines.push('历史中断 '+h.length+' 条:\n'+h.map(function(x){
     return '- '+taskTimeText(x.startedAt||x.archivedAt)+
@@ -464,6 +493,7 @@ var TOOL_SPECS={};
 ["unified_search", "apk", 1, 300, 0, 0, "decompile"],
 ["write_file", "apk", 0, 60, 1, 1, "files"],
 ["replace_text", "apk", 0, 60, 1, 1, "files"],
+["apply_edits", "apk", 0, 120, 1, 1, "files"],
 ["run_command", "shell", 0, 60, 1, 0, "terminal"],
 ["grab_logcat", "android", 1, 60, 0, 0, "device"],
 ["analyze", "apk", 1, 300, 0, 0, "analysis"],
@@ -588,7 +618,7 @@ function planGateBlockReason(name,run){
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-37'; // cap-37: v7.6 OpenHands UI简洁改版+性能(增量渲染/防抖/启动瘦身)+20项丢数据/假成功/误判修复,三项全保留含MCP空闲降频; cap-36: v7.5 MCP总开关(工具箱/MCP页醒目一键开/关,关后立即停轮询不执行+持久化+状态明示,排队请求不执行)+read_hex length真生效(去Java256下限,1..2048校验)+dex_xref存储封顶按需重扫真取回引用(完整取回回存索引)+dexkit/jadx schema核对(未知参数Java侧拒绝); cap-35: v7.4真机MCP实测P1/P2全修(相对路径拼wsPath+list_dir不存在明示,select校正包名生成报告+analyze现场生成,run_command cwd工作区/沙箱副本,captureQuery120s限时+大小上限,dex_xref limit与存储封顶区分,resource_lookup条目表两路,isError exit/failed判定,jadx单dex定位不回退全量+清索引缓存,dexkit分批/dexName,search二进制跳过净化,list_projects大小缓存排除快照,arsc_strings分页,heavy status列表/task_state list,build_history列out产物/project.json自动迁移); cap-34: v7.3 MCP回传确认; cap-33: v7.0继续做满+MCP合并复核(重型执行器扩pack预检压缩未签名产物哈希明示,MCP过期/超限条目不灌seen防挤掉已执行ID重放,seen.add竞态拒绝,停启复用handler池防并发写); cap-32: v6.9 MCP中转站远程接入(手机轮询hub条目信封v2 HMAC鉴权恒开,JS工具分发复用runToolAsync确认开关/写锁,远程工具workshop_status/list_projects/select_workspace/list_apps,设置填地址令牌不回传明文); cap-31: v6.8复核定版(旧gen迟到结果不落盘不毁新产物+产物按gen分文件+pending缺失拒绝旧gen+search流式KMP不整读+dex_index表界校验+gen安全随机)+执行器扩smali导出; cap-30: v6.7复核修复(重型执行器gen防旧结果/超时不写OK/拒绝落盘FAILED/status失败不报OK/产物封顶流式哈希/参数标量校验)+执行器扩search/dex_index; cap-29: v6.6复核修复+重型执行器接入(见README); cap-28: v6.5复核修复(heavy_isolation参数tool/taskType对齐+请求校验接线,task_state同态/陈旧证据假done封堵,plugin_template generate不吞type/text不静默默认,SmaliEditor重载标签/wide参数/字符串与payload误判修复,HookDebug JSON脱敏,HeavyIsolation结果协议矛盾字段拒绝,PluginTemplate校验锚定); cap-27: 五工作区UI(AI开发/APK分析/APK修改/抓包分析/插件开发中心入口+面板,复用navTo/navTool/现有桥,无桥明示未验证)+Smali编辑器UI(高亮预览/方法跳转/校验结果,接smaliExport/Validate/Patch)+插件模板/调试UI(本地预览不等于保存启用,命中日志以BRIDGE_OK/INJECTED/HOOK_FAIL为准)+统一任务状态机UI(徽标/合法迁移表禁用,done须证据)+新工具task_state/heavy_isolation/smali_editor/plugin_template/hook_debug(heavy_isolation无桥明示未验证); cap-26: 第10版最终版验收证据残余修复(嵌套空目录/0字节APK不算证据,D/G直查不靠正文子串,清单严格JSON+inputSha256重复拒绝+schemaVersion溢出不崩,构建历史严格JSON+sha重复判损坏,中心证据只计非空文件,空快照不算回滚点); cap-25: 第9版验收证据加固(final_acceptance空文件/空目录不算证据,父目录符号链接拒绝,A-G任一缺证据抬头PARTIAL;workbench符号链接跳过/哈希失败/0字节APK抬头PARTIAL,APK路径控制字符净化,空构建历史/非对象清单fail-closed,空测试报告不计数); cap-24: 最终验收final_acceptance(A-G证据清单只读,真机恒未验证不以桌面替代)+工作台假OK修复(交付物超预算/未列出抬头PARTIAL,清单/历史/快照符号链接拒绝,构建历史sha须64hex,名称控制字符净化,字节饱和); cap-23: 统一工作台workbench_report(五大中心证据盘点/项目模型清单校验/构建历史与回滚点/交付物哈希,只读,文件证据不等于功能成功,无证据报未验证,截断损坏PARTIAL)+hook_lifecycle自报不报生效只报声明一致未独立验证+抓包重定向相对解析/非法状态码/敏感头最长匹配; cap-22: 插件Hook生命周期hook_lifecycle(六阶段不跳级/命中证据/manifest兼容)+抓包报告误判修复; cap-21: 抓包网络报告capture_report(耗时p50/p95未知明示/重定向链/重试嫌疑/敏感字段只计数不回值)+事务回滚假成功修复; cap-20: 修改事务分层验收modify_acceptance(A-G跳层拒绝/失败回滚)+深度分析假差异修复; cap-20: APK深度分析apk_deep_analysis(overview/duplicates/inheritance/call_path/candidates带证据置信)+compare_apk深度差异(权限/域名/类方法); // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-38'; // cap-38: v8.0 证据账本+有界自动修复+测试保护+交付报告+按任务类型选模型+截图输入; cap-37: v7.9 apply_edits 多文件事务+apk_deep_analysis staged/locate+heavy_isolation cancel; cap-36: v7.5 MCP总开关(工具箱/MCP页醒目一键开/关,关后立即停轮询不执行+持久化+状态明示,排队请求不执行)+read_hex length真生效(去Java256下限,1..2048校验)+dex_xref存储封顶按需重扫真取回引用(完整取回回存索引)+dexkit/jadx schema核对(未知参数Java侧拒绝); cap-35: v7.4真机MCP实测P1/P2全修(相对路径拼wsPath+list_dir不存在明示,select校正包名生成报告+analyze现场生成,run_command cwd工作区/沙箱副本,captureQuery120s限时+大小上限,dex_xref limit与存储封顶区分,resource_lookup条目表两路,isError exit/failed判定,jadx单dex定位不回退全量+清索引缓存,dexkit分批/dexName,search二进制跳过净化,list_projects大小缓存排除快照,arsc_strings分页,heavy status列表/task_state list,build_history列out产物/project.json自动迁移); cap-34: v7.3 MCP回传确认; cap-33: v7.0继续做满+MCP合并复核(重型执行器扩pack预检压缩未签名产物哈希明示,MCP过期/超限条目不灌seen防挤掉已执行ID重放,seen.add竞态拒绝,停启复用handler池防并发写); cap-32: v6.9 MCP中转站远程接入(手机轮询hub条目信封v2 HMAC鉴权恒开,JS工具分发复用runToolAsync确认开关/写锁,远程工具workshop_status/list_projects/select_workspace/list_apps,设置填地址令牌不回传明文); cap-31: v6.8复核定版(旧gen迟到结果不落盘不毁新产物+产物按gen分文件+pending缺失拒绝旧gen+search流式KMP不整读+dex_index表界校验+gen安全随机)+执行器扩smali导出; cap-30: v6.7复核修复(重型执行器gen防旧结果/超时不写OK/拒绝落盘FAILED/status失败不报OK/产物封顶流式哈希/参数标量校验)+执行器扩search/dex_index; cap-29: v6.6复核修复+重型执行器接入(见README); cap-28: v6.5复核修复(heavy_isolation参数tool/taskType对齐+请求校验接线,task_state同态/陈旧证据假done封堵,plugin_template generate不吞type/text不静默默认,SmaliEditor重载标签/wide参数/字符串与payload误判修复,HookDebug JSON脱敏,HeavyIsolation结果协议矛盾字段拒绝,PluginTemplate校验锚定); cap-27: 五工作区UI(AI开发/APK分析/APK修改/抓包分析/插件开发中心入口+面板,复用navTo/navTool/现有桥,无桥明示未验证)+Smali编辑器UI(高亮预览/方法跳转/校验结果,接smaliExport/Validate/Patch)+插件模板/调试UI(本地预览不等于保存启用,命中日志以BRIDGE_OK/INJECTED/HOOK_FAIL为准)+统一任务状态机UI(徽标/合法迁移表禁用,done须证据)+新工具task_state/heavy_isolation/smali_editor/plugin_template/hook_debug(heavy_isolation无桥明示未验证); cap-26: 第10版最终版验收证据残余修复(嵌套空目录/0字节APK不算证据,D/G直查不靠正文子串,清单严格JSON+inputSha256重复拒绝+schemaVersion溢出不崩,构建历史严格JSON+sha重复判损坏,中心证据只计非空文件,空快照不算回滚点); cap-25: 第9版验收证据加固(final_acceptance空文件/空目录不算证据,父目录符号链接拒绝,A-G任一缺证据抬头PARTIAL;workbench符号链接跳过/哈希失败/0字节APK抬头PARTIAL,APK路径控制字符净化,空构建历史/非对象清单fail-closed,空测试报告不计数); cap-24: 最终验收final_acceptance(A-G证据清单只读,真机恒未验证不以桌面替代)+工作台假OK修复(交付物超预算/未列出抬头PARTIAL,清单/历史/快照符号链接拒绝,构建历史sha须64hex,名称控制字符净化,字节饱和); cap-23: 统一工作台workbench_report(五大中心证据盘点/项目模型清单校验/构建历史与回滚点/交付物哈希,只读,文件证据不等于功能成功,无证据报未验证,截断损坏PARTIAL)+hook_lifecycle自报不报生效只报声明一致未独立验证+抓包重定向相对解析/非法状态码/敏感头最长匹配; cap-22: 插件Hook生命周期hook_lifecycle(六阶段不跳级/命中证据/manifest兼容)+抓包报告误判修复; cap-21: 抓包网络报告capture_report(耗时p50/p95未知明示/重定向链/重试嫌疑/敏感字段只计数不回值)+事务回滚假成功修复; cap-20: 修改事务分层验收modify_acceptance(A-G跳层拒绝/失败回滚)+深度分析假差异修复; cap-20: APK深度分析apk_deep_analysis(overview/duplicates/inheritance/call_path/candidates带证据置信)+compare_apk深度差异(权限/域名/类方法); // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -1873,7 +1903,7 @@ function switchPage(p){
   if((p==='mcp'||p==='tools')&&typeof mcpRemoteRefresh==='function')mcpRemoteRefresh();
   if(typeof mcpWatchStatus==='function')mcpWatchStatus(p==='mcp');
   if(p==='chat'&&typeof renderRecentTasks==='function')renderRecentTasks();
-  if(p==='task'&&typeof renderTaskCenter==='function')renderTaskCenter();
+  if(p==='task'&&typeof renderTaskCenter==='function'){renderTaskCenter();ltRenderList()}
   if(p==='diagnose'&&typeof renderDiagnose==='function')renderDiagnose();
   if(p==='plugin'&&typeof lsposedList==='function')lsposedList();
   if(p==='recorder'&&typeof recorderPrefill==='function')recorderPrefill();
@@ -2030,8 +2060,10 @@ function closeEditor(){
   else{fileGen++;$('editorCard').style.display='none';editPath='';editorDirty=false;setEditMode('none')}}
 function kv(k,v){return '<div class="kv"><span>'+k+'</span><b>'+esc(v)+'</b></div>'}
 function saveAi(){
-var ok=lsSet('apkstudio_ai',JSON.stringify({
-baseUrl:$('aiBaseUrl').value.trim(),model:$('aiModel').value.trim(),key:$('aiKey').value.trim()}));
+var cfg={baseUrl:$('aiBaseUrl').value.trim(),model:$('aiModel').value.trim()},key=$('aiKey').value.trim();
+try{if(!secretPut('ai',key))cfg.key=key}
+catch(e){$('aiStatus').textContent='保存失败：'+e.message;return false}
+var ok=lsSet('apkstudio_ai',JSON.stringify(cfg));
 $('aiStatus').textContent=ok?'已保存':'保存失败：本地存储不可用/已满';
 if(ok&&typeof pumpQueue==='function')pumpQueue();
 return ok;
@@ -2258,7 +2290,7 @@ if(pt&&pt.kind==='chat'&&pt.text===r.text)persistPendingTask(null);
   if(activeReq===r)activeReq=null;
   setChatBusy(false);
   if(how==='ok'){
-    r.doneLabel='✅ 已完成';
+    r.doneLabel=r.incomplete?'⚠️ 已接收完，但没有收到结束标记，回答可能不完整':'✅ 已完成';
     if(!r.discard){chatHistory.push({role:'user',content:r.text});
     chatHistory.push({role:'assistant',content:r.answer});}
   }else if(how==='stopped'){
@@ -2350,7 +2382,8 @@ var content=aiTextOf(msg.content);
 }
 function streamDispatch(r,payload){
 payload=String(payload||'').trim();
-if(!payload||payload==='[DONE]')return;
+if(payload==='[DONE]')r.sawDone=true;
+if(!payload||r.sawDone)return;
 var d;try{d=JSON.parse(payload)}catch(e){r.sseBad=(r.sseBad||0)+1;return}
 var err=aiErrorOf(d);
 if(err){r.streamError=err;return}
@@ -2378,7 +2411,7 @@ if(line.indexOf('data:')===0){
 if(!r.sseData)r.sseData=[];
 r.sseData.push(line.slice(5).replace(/^ /,''));
 var joined=r.sseData.join('\n').trim();
-if(joined==='[DONE]'){r.sseData=[];return}
+if(joined==='[DONE]'){r.sawDone=true;r.sseData=[];return}
 if(/[}\]]$/.test(joined))
   try{JSON.parse(joined);streamDispatch(r,joined);r.sseData=[]}catch(e){/* 多行未拼完，等下一行/空行 */}
 return}
@@ -2400,11 +2433,13 @@ if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData
 }
 /* v4.1 Agent 流式：增量拼 content/reasoning/tool_calls（按 index 拼 arguments） */
 var streamHandlers={};
-function newStreamAcc(){return {content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[],sawChoice:false,badPayload:''}}
+function newStreamAcc(){return {sawDone:false,usage:null,content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[],sawChoice:false,badPayload:''}}
 function streamAccDispatch(acc,payload){
-  payload=String(payload||'').trim(); if(!payload||payload==='[DONE]')return;
+  payload=String(payload||'').trim(); if(!payload)return;
+  if(payload==='[DONE]'){acc.sawDone=true;return}
   var d;try{d=JSON.parse(payload)}catch(e){if(!acc.badPayload)acc.badPayload=payload.slice(0,500);return}
   var err=aiErrorOf(d); if(err){acc.error=err;return}
+  if(isObj(d.usage))acc.usage=d.usage;
   if(!Array.isArray(d.choices)||!d.choices.length)return;
   acc.sawChoice=true;
   var ch=isObj(d.choices[0])?d.choices[0]:{};
@@ -2453,7 +2488,7 @@ function streamAccFeed(acc,data,flush){
     if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}return}
     if(line.charAt(0)===':')return;
     if(line.indexOf('data:')===0){acc.sseData.push(line.slice(5).replace(/^ /,''));
-      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){acc.sseData=[];return}
+      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){acc.sawDone=true;acc.sseData=[];return}
       if(/[}\]]$/.test(j))try{JSON.parse(j);streamAccDispatch(acc,j);acc.sseData=[]}catch(e){} return}
     if(/^(event|id|retry):/.test(line))return;
     if(acc.sseData.length){acc.sseData[acc.sseData.length-1]+=line;
@@ -2483,22 +2518,16 @@ renderReq(r);return;
 if(type==='cancelled'){
 /* 用户已停止：cancelled 只收尾，绝不因看门狗先触发就 fallback 再发请求 */
 if(r.stopping){finishReq(r,'stopped');return}
-if(r.watchdogFired&&!r.gotChunk&&!r.fellBack){fallbackNonStream(r,'流式超时无响应，改非流式重试…');return}
-if(r.watchdogFired){finishReq(r,'error','流式响应超时（Java 已确认终止，保留已答部分）');return}
+if(r.watchdogFired){chatFailed(r,status,data);return}
 finishReq(r,'stopped');return}
 if(r.stopping&&(type==='done'||type==='error')){finishReq(r,'stopped');return}
 if(type==='error'){
-if(!r.gotChunk&&!r.answer&&!r.fellBack){fallbackNonStream(r,'流式连接失败，改非流式重试…');return}
-finishReq(r,'error','请求失败：'+String(data||'').slice(0,500));return;
+chatFailed(r,status,data);return;
 }
 if(type==='done'){
 streamFeed(r,'',true);
 if(status<200||status>=300){
-if(!r.answer&&!r.fellBack&&(status===400||status===404||status===422)){
-fallbackNonStream(r,'接口不支持流式（HTTP '+status+'），改非流式重试…');return;
-}
-var out=data;try{out=aiErrorOf(JSON.parse(data))||out}catch(e){}
-finishReq(r,'error','请求失败（HTTP '+status+'）：'+String(out).slice(0,500));return;
+chatFailed(r,status,data);return;
 }
 if(r.streamError){finishReq(r,'error','请求失败：'+r.streamError.slice(0,500));return}
 if(data){ // 非流式完整响应
@@ -2511,53 +2540,57 @@ if(c.finishReason)r.finishReason=c.finishReason;
 }else if(!r.answer)splitThink(r,String(data));
 }
 if(!r.answer&&!r.reasoning){
-if(!r.fellBack&&!r.gotChunk){fallbackNonStream(r,'流式空响应，改非流式重试…');return}
+if(!r.gotChunk){chatFailed(r,status,'');return}
 finishReq(r,'error','空响应：接口未返回任何内容（不报成功）');return}
+r.incomplete=!data&&!r.finishReason&&!r.sawDone;
+aiRecordEnd(r.rec,{status:status,meta:aiTakeMeta(r.id),acc:{content:r.answer}},r.incomplete?'STREAM_INCOMPLETE':'');
 if(!r.answer&&r.reasoning)r.answer='（只有思考过程，无正文回答）';
 if(r.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
 finishReq(r,'ok');
 }
 };
-function fallbackNonStream(r,note){
+/* 首次流式请求失败：记录原因，再按统一策略重试 */
+function chatFailed(r,status,body){
+  var res={ok:false,status:status,body:body,gotChunk:r.gotChunk,timedOut:!!r.watchdogFired,meta:aiTakeMeta(r.id),acc:{content:r.answer}};
+  var cat=aiCategorize(res),limit=agentModeCfg().repairRounds;
+  aiRecordEnd(r.rec,res,cat);aiModelNote(r.cfg,{error:cat});
+  var noStream=!r.gotChunk&&[400,404,422].indexOf(status)>=0;
+  if(noStream||(aiErrorInfo(cat)[1]&&(limit>0||!r.gotChunk))){
+    chatRecover(r,aiErrorText(cat,res),!r.gotChunk);return}
+  var out=body;try{out=aiErrorOf(JSON.parse(body))||out}catch(e){}
+  finishReq(r,'error','请求失败：'+aiErrorText(cat,res)+'。'+aiRedact(String(out||'').slice(0,500)))}
+function chatShow(r,acc){
+  r.answer='';r.rawAnswer='';r.embeddedThink='';r._inThink=false;r._thinkPending='';
+  r.baseReasoning=acc.reasoning;splitThink(r,acc.content);renderReq(r)}
+function chatRecover(r,note,plain){
   if(r.done)return;
-  if(r.stopping){finishReq(r,'stopped');return} /* 停止后不 fallback 再发 */
-  /* C1: fallback 是新请求，看门狗宽限计时器必须清，否则 15s 后
-   * 把本可成功的非流式回答误杀并假称未确认终止 */
+  if(r.stopping){finishReq(r,'stopped');return} /* 停止后不再发请求 */
+  /* 看门狗宽限计时器必须清，否则会误杀重试并假称未确认终止 */
   if(r.watchdogGraceTimer){clearTimeout(r.watchdogGraceTimer);r.watchdogGraceTimer=null}
   if(r.watchdogTimer){clearInterval(r.watchdogTimer);r.watchdogTimer=null}
-  r.fellBack=true;
-  r.el.querySelector('.chat-status').textContent=note;
-  var payload=JSON.parse(JSON.stringify(r.payload));delete payload.stream;
+  var before=r.answer,st=r.el.querySelector('.chat-status');
+  r.fellBack=true;r.id='';r.watchdogFired=false;st.textContent=note+'，正在重试…';
   if(!B||!B.httpPost){finishReq(r,'error','无网络桥');return}
-  if(typeof httpPostTracked==='function'){
-    var attemptFallback=function(){
-    httpPostTracked(r.url,r.headers,JSON.stringify(payload),{
-      onId:function(id){r.id=id},
-      registerCancel:function(fn){r.httpCancelFn=fn}}).then(function(res){
-      r.httpCancelFn=null;
-      if(r.done)return;
-      if(r.stopping||res.cancelled){
-        if(res.unconfirmed)r.unconfirmedStop=true;
-        finishReq(r,'stopped');return}
-       if(!res.ok&&(res.status===429||res.status>=500||(!res.status&&!res.timedOut))&&(r.fallbackRetries||0)<2){
-         r.fallbackRetries=(r.fallbackRetries||0)+1;
-         r.el.querySelector('.chat-status').textContent='HTTP '+res.status+'，第 '+r.fallbackRetries+' 次重试…（可点停止）';
-         r.retryTimer=setTimeout(function(){r.retryTimer=null;
-           if(r.done)return;
-           if(r.stopping){finishReq(r,'stopped');return}
-           attemptFallback()},2000*r.fallbackRetries);return}
-       if(!res.ok){finishReq(r,'error','请求失败（HTTP '+res.status+'）：'+String(res.body).slice(0,500));return}
-var d=null;try{d=JSON.parse(res.body)}catch(e){}
-if(d){
-var c=aiChoiceOf(d);
-if(c.error){finishReq(r,'error','请求失败：'+c.error.slice(0,500));return}
-applyDelta(r,c.msg);
-if(c.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
-}else splitThink(r,String(res.body));
-if(!r.answer&&!r.reasoning){finishReq(r,'error','空响应：接口未返回任何内容（不报成功）');return}
-if(!r.answer)r.answer='（只有思考过程，无正文回答）';
-finishReq(r,'ok');
-    });};
-    attemptFallback();
-  }else finishReq(r,'error','无网络桥');
-}
+  clearInterval(r.timer); /* 重试期间状态行由下面的 onStatus 写 */
+  aiRequest({cfg:r.cfg,plain:plain,partial:before,limit:agentModeCfg().repairRounds,taskId:'chat',
+    messages:function(){return r.payload.messages},
+    stopped:function(){return !!r.stopping||r.done},
+    onId:function(id){r.id=id},registerCancel:function(fn){r.httpCancelFn=fn},
+    wait:function(fn,ms){r.httpCancelFn=null;r.retryTimer=setTimeout(function(){r.retryTimer=null;if(!r.done)fn()},ms)},
+    onStatus:function(t){st.textContent=t+'…（可点停止）'},
+    onDelta:function(acc){chatShow(r,acc)}
+  }).then(function(res){
+    r.httpCancelFn=null;
+    if(r.done)return;
+    if(res.category==='USER_CANCELLED'){
+      if(res.unconfirmed)r.unconfirmedStop=true;
+      finishReq(r,'stopped');return}
+    if(!res.ok){
+      if(!r.answer)r.answer=before;
+      finishReq(r,'error','请求失败，共重试 '+res.attempts+' 次：'+res.text+'。'+aiRedact(String(res.body||'').slice(0,300)));return}
+    var c=aiChoiceOf(JSON.parse(res.body)),m=c.msg;
+    chatShow(r,{content:aiTextOf(m.content),
+      reasoning:aiTextOf(m.reasoning_content)||aiTextOf(m.reasoning)||aiTextOf(m.thinking)});
+    if(!r.answer)r.answer='（只有思考过程，无正文回答）';
+    if(c.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
+    finishReq(r,'ok')})}

@@ -28,9 +28,9 @@ public class V590HookLifecycleTest{
   });
   test("工具接线+版本（v6.6.0/code142 起）",()->{
    ok(src("app/src/com/lvmancang/apkaistudio/ToolSpecs.java").contains("hook_lifecycle"),"spec");
-   ok(src("app/web/core.js").contains("hook_lifecycle")&&src("app/web/core.js").contains("APP_VERSION='7.6.0'"),"core");
+   ok(src("app/web/core.js").contains("hook_lifecycle")&&src("app/web/core.js").contains("APP_VERSION='8.0.0'"),"core");
    ok(src("app/web/chat.js").contains("name:'hook_lifecycle'"),"chat");
-   ok(src("build.sh").contains("VERSION_NAME:-7.6.0}")&&src("build.sh").contains("VERSION_CODE:-152}"),"build");
+   ok(src("build.sh").contains("VERSION_NAME:-8.0.0}")&&src("build.sh").contains("VERSION_CODE:-156}"),"build");
   });
   System.out.println("V590 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

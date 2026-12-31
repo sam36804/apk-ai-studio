@@ -290,13 +290,13 @@ public class V533BundleTest {
     ||chat.contains("captureBundleListUi()"),"打开抓包页标记过期");
   });
   test("版本全处一致v6.6.0/code142/cap-28",()->{
-   assertTrue(src("build.sh").contains(":-7.6.0}")
-    &&src("build.sh").contains(":-152}"),"build.sh版本");
+   assertTrue(src("build.sh").contains(":-8.0.0}")
+    &&src("build.sh").contains(":-156}"),"build.sh版本");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='7.6.0'")
-    &&core.contains("CAPABILITY_VERSION='cap-37'"),"core版本/cap");
+   assertTrue(core.contains("APP_VERSION='8.0.0'")
+    &&core.contains("CAPABILITY_VERSION='cap-38'"),"core版本/cap");
    String main=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
-   assertTrue(main.contains("闪退记录 v7.6.0")
+   assertTrue(main.contains("闪退记录 v8.0.0")
     &&!main.contains("闪退记录 v5.3.2"),"MainActivity版本串");
   });
   test("大包上限20MB常量+验包超限拒绝",()->{
