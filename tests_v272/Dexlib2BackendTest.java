@@ -459,7 +459,8 @@ public class Dexlib2BackendTest {
                     + " elapsedMs=" + r.elapsedMs
                     + " heapDeltaMB=" + (used1 - used0) / 1048576);
             // 写出产物供外部 dexdump 复核（/tmp，不进工程）
-            Files.write(new File("/tmp/dexlib2-probe-real.dex").toPath(),
+            Files.write(new File(System.getProperty("java.io.tmpdir"), "dexlib2-probe-real-"
+                    + System.getProperty("user.name") + ".dex").toPath(),
                     r.newDex);
         });
 

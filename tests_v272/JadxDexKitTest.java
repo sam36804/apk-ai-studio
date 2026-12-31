@@ -389,7 +389,7 @@ public class JadxDexKitTest {
             String core = src("app/web/core.js");
             assertTrue(core.contains("\"jadx_decompile\"")
                     && core.contains("\"dexkit_query\"")
-                    && core.contains("CAPABILITY_VERSION='cap-18'"),
+                    && core.contains("CAPABILITY_VERSION='cap-37'"),
                     "core.js 工具表+cap-14");
             String chat = src("app/web/chat.js");
             assertTrue(chat.contains("name:'jadx_decompile'")

@@ -4,11 +4,10 @@ cd "$(dirname "$0")"
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 die(){ echo "ERROR: $*" >&2; exit 1; }
 warn(){ echo "WARNING: $*" >&2; }
-python3 "$PWD/tools/fetch_libs.py" || die "依赖下载/校验失败"
 
 # ---- 版本（单一来源；界面 APP_VERSION 在 app/web/core.js，必须同步）----
-VERSION_NAME="${VERSION_NAME:-5.3.3}"
-VERSION_CODE="${VERSION_CODE:-128}"
+VERSION_NAME="${VERSION_NAME:-7.6.0}"
+VERSION_CODE="${VERSION_CODE:-152}"
 # 环境变量覆盖必须校验：防路径穿越（../、/）与畸形版本写进产物名/Manifest
 if ! printf '%s' "$VERSION_NAME" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([.-][0-9A-Za-z]+)*$'; then
   die "VERSION_NAME 非法: '$VERSION_NAME'（只允许 x.y、x.y.z 或带后缀，不许 / 与 ..）"
@@ -155,6 +154,14 @@ fi
 # 同版不覆盖已有好包（重打同版须显式 ALLOW_OVERWRITE=1）
 if [ -e "$OUT" ] && [ "${ALLOW_OVERWRITE:-}" != "1" ]; then
   die "产物已存在，拒绝同版覆盖: $OUT（确认要重打同版请 ALLOW_OVERWRITE=1 bash build.sh）"
+fi
+# v5.5.0 debug.p12 隔离闸门：随包测试钥匙只供 Packer 重打包测试签名，
+# 绝不参与工坊自身正式签名。签名钥匙路径/别名一旦指向 debug 资产直接失败。
+case "$KS_FILE" in
+  *debug.p12|*/assets/*) die "签名钥匙指向测试资产 $KS_FILE，拒绝构建（debug.p12 不参与正式签名）" ;;
+esac
+if grep -E 'apksigner" sign' build.sh | grep -v 'grep -q' | grep -q 'debug'; then
+  die "build.sh 引用 debug.p12 作签名钥匙，拒绝构建"
 fi
 echo "SIGN_MODE=$SIGN_MODE VERSION_NAME=$VERSION_NAME VERSION_CODE=$VERSION_CODE"
 

@@ -1,0 +1,44 @@
+module,path,bytes,lines,role,entry,test_coverage
+Arsc,app/src/com/lvmancang/apkaistudio/Arsc.java,144215,2927,resources.arsc解析/编辑,内部调用,tests_v272探针(见run_all.sh)
+Axml,app/src/com/lvmancang/apkaistudio/Axml.java,99212,2055,二进制XML解析/编辑,内部调用,tests_v272探针(见run_all.sh)
+BundleBlock,app/src/com/lvmancang/apkaistudio/BundleBlock.java,40870,808,抓包资料包打包/脱敏/上传回读,内部调用,tests_v272探针(见run_all.sh)
+CaptureBlock,app/src/com/lvmancang/apkaistudio/CaptureBlock.java,138524,2873,抓包导入/定位屏蔽/通道拉取,内部调用,tests_v272探针(见run_all.sh)
+CrashLog,app/src/com/lvmancang/apkaistudio/CrashLog.java,6876,126,崩溃日志/启动判定,内部调用,tests_v272探针(见run_all.sh)
+DexIndex,app/src/com/lvmancang/apkaistudio/DexIndex.java,122584,2615,DEX索引/xref,内部调用,tests_v272探针(见run_all.sh)
+DexIndexCache,app/src/com/lvmancang/apkaistudio/DexIndexCache.java,9135,221,DEX索引单条目缓存,内部调用,tests_v272探针(见run_all.sh)
+DexKitBackend,app/src/com/lvmancang/apkaistudio/DexKitBackend.java,17015,359,DexKit混淆定位后端,内部调用,tests_v272探针(见run_all.sh)
+DexRebuild,app/src/com/lvmancang/apkaistudio/DexRebuild.java,23708,569,DEX data区重建,内部调用,tests_v272探针(见run_all.sh)
+DexTools,app/src/com/lvmancang/apkaistudio/DexTools.java,123576,2552,DEX结构解析/校验/搜索,内部调用,tests_v272探针(见run_all.sh)
+Dexlib2Backend,app/src/com/lvmancang/apkaistudio/Dexlib2Backend.java,84514,1774,dexlib2结构级DEX修改,内部调用,tests_v272探针(见run_all.sh)
+FlightRecorder,app/src/com/lvmancang/apkaistudio/FlightRecorder.java,16199,403,飞行记录/脱敏/导出,内部调用,tests_v272探针(见run_all.sh)
+HookEntry,app/src/com/lvmancang/apkaistudio/HookEntry.java,41588,864,LSPosed注入入口(XposedModule),LSPosed java_init.list,tests_v272探针(见run_all.sh)
+InjectGuard,app/src/com/lvmancang/apkaistudio/InjectGuard.java,85551,1772,注入模式桥层拦截,内部调用,tests_v272探针(见run_all.sh)
+InstallPlan,app/src/com/lvmancang/apkaistudio/InstallPlan.java,5283,112,安装计划/split扫描,内部调用,tests_v272探针(见run_all.sh)
+JadxBackend,app/src/com/lvmancang/apkaistudio/JadxBackend.java,14001,279,jadx只读反编译后端,内部调用,tests_v272探针(见run_all.sh)
+KeepAliveService,app/src/com/lvmancang/apkaistudio/KeepAliveService.java,3958,104,保活前台Service,Manifest组件,tests_v272探针(见run_all.sh)
+MainActivity,app/src/com/lvmancang/apkaistudio/MainActivity.java,683316,12536,Activity+WebView桥(117桥方法)+业务编排,MainActivity桥,tests_v272探针(见run_all.sh)
+MemoryGuard,app/src/com/lvmancang/apkaistudio/MemoryGuard.java,7400,123,内存守卫/有界线程池,内部调用,tests_v272探针(见run_all.sh)
+Packer,app/src/com/lvmancang/apkaistudio/Packer.java,60893,1288,重打包/签名(含debug测试签),内部调用,tests_v272探针(见run_all.sh)
+PermissionCoordinator,app/src/com/lvmancang/apkaistudio/PermissionCoordinator.java,1705,38,权限请求判定(v5.4.0拆分),内部调用,tests_v272探针(见run_all.sh)
+PluginConfig,app/src/com/lvmancang/apkaistudio/PluginConfig.java,34867,679,插件配置存储/规格,内部调用,tests_v272探针(见run_all.sh)
+PluginConfigProvider,app/src/com/lvmancang/apkaistudio/PluginConfigProvider.java,4849,119,插件配置只读Provider,Manifest组件,tests_v272探针(见run_all.sh)
+ProcessManager,app/src/com/lvmancang/apkaistudio/ProcessManager.java,10232,213,调用/HTTP/进程闸门,内部调用,tests_v272探针(见run_all.sh)
+ProjectOps,app/src/com/lvmancang/apkaistudio/ProjectOps.java,99385,2289,工作区/项目文件操作,内部调用,tests_v272探针(见run_all.sh)
+RecordEngine,app/src/com/lvmancang/apkaistudio/RecordEngine.java,30856,664,录制规则生成纯逻辑,内部调用,tests_v272探针(见run_all.sh)
+RecorderRuntime,app/src/com/lvmancang/apkaistudio/RecorderRuntime.java,34486,780,悬浮窗录制运行时,内部调用,tests_v272探针(见run_all.sh)
+RuntimeProbe,app/src/com/lvmancang/apkaistudio/RuntimeProbe.java,4363,103,运行时探针清洗/格式化,内部调用,tests_v272探针(见run_all.sh)
+Sandbox,app/src/com/lvmancang/apkaistudio/Sandbox.java,85119,1681,命令沙箱隔离副本+commit,内部调用,tests_v272探针(见run_all.sh)
+SmaliEngine,app/src/com/lvmancang/apkaistudio/SmaliEngine.java,169482,3643,smali汇编/反汇编/补丁,内部调用,tests_v272探针(见run_all.sh)
+Snapshot,app/src/com/lvmancang/apkaistudio/Snapshot.java,86909,1857,工作区快照/回滚,内部调用,tests_v272探针(见run_all.sh)
+SplitMerge,app/src/com/lvmancang/apkaistudio/SplitMerge.java,28226,625,split APK合并,内部调用,tests_v272探针(见run_all.sh)
+ToolSpecs,app/src/com/lvmancang/apkaistudio/ToolSpecs.java,8651,141,AI工具规格表(与core.js同表),内部调用,tests_v272探针(见run_all.sh)
+UnifiedSearch,app/src/com/lvmancang/apkaistudio/UnifiedSearch.java,25653,555,跨DEX/assets统一搜索,内部调用,tests_v272探针(见run_all.sh)
+Verify,app/src/com/lvmancang/apkaistudio/Verify.java,42910,866,产物验证/假成功防线,内部调用,tests_v272探针(见run_all.sh)
+ZipGuard,app/src/com/lvmancang/apkaistudio/ZipGuard.java,8883,173,解包条目/压缩比闸门,内部调用,tests_v272探针(见run_all.sh)
+web/agent.js,app/web/agent.js,57080,882,前端(assemble拼index.html),WebView asset,JS探针
+web/chat.js,app/web/chat.js,350333,5313,前端(assemble拼index.html),WebView asset,JS探针
+web/core.js,app/web/core.js,144745,2469,前端(assemble拼index.html),WebView asset,JS探针
+web/index.tpl.html,app/web/index.tpl.html,59981,591,前端(assemble拼index.html),WebView asset,JS探针
+web/loop.js,app/web/loop.js,2271,33,前端(assemble拼index.html),WebView asset,JS探针
+web/style.css,app/web/style.css,27661,313,前端(assemble拼index.html),WebView asset,JS探针
+web/task.js,app/web/task.js,72982,1387,前端(assemble拼index.html),WebView asset,JS探针
