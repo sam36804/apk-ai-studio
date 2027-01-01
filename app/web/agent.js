@@ -238,7 +238,8 @@ function sendAgent(text,s,resumeToken){
     var snapId=snapLines[0]||'';
     var snapScope=snapLines.slice(1).join('\n');
     var snapParsed=parseResult(snapRaw);
-    var snapOk=!!snapId&&snapParsed.status!=='failed'
+    /* 快照 id 存在即已建证据；档位显式允许列表，不报任务成功 */
+    var snapOk=!!snapId&&['verified','partial','unverified'].indexOf(snapParsed.status)>=0
       &&String(snapId).indexOf('ERROR')!==0;
     if(agentRun!==run||run.finished){
       // begin 迟到且本 run 已结束：按 (ws,id,owner) 清自己的 active，
@@ -463,6 +464,8 @@ function sendAgent(text,s,resumeToken){
       run.phase='tool';run.cfg=r.cfg;
       if(run.stopped||r.category==='USER_CANCELLED'){
         var partialText=(r.acc&&r.acc.content)?r.acc.content:'';
+        if(partialText){run.partialOutput=partialText;
+          if(typeof persistCheckpoint==='function')persistCheckpoint(run,msgs,'partial-output')}
         if(partialText&&!run.discard){
           var keepEl=document.createElement('div');keepEl.className='chat-ai md';
           keepEl.innerHTML=mdLite(partialText+'\n\n⏹（已停止，以上为停止前已收到的半截回答，未答完）');

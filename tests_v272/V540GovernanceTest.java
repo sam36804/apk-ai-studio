@@ -8,7 +8,13 @@ public class V540GovernanceTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v540] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  public static void main(String[] a){
   test("PermissionCoordinator:通知优先/各问一次/旧SDK跳通知",()->{
    assertTrue(PermissionCoordinator.nextKeepAliveRequest(
@@ -75,17 +81,17 @@ public class V540GovernanceTest {
     "沙箱超时+清理残留明示");
   });
   test("版本6.6.0/code142与治理文档齐全",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-    &&bs.contains("VERSION_CODE:-168}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+    &&bs.contains("VERSION_CODE:-177}"),"build版本");
    for(String d:new String[]{"docs/architecture/current-architecture.md",
      "docs/architecture/module-inventory.csv",
      "docs/architecture/dependency-inventory.md",
      "docs/architecture/known-risks.md",
      "docs/security/permission-audit.md"})
     assertTrue(new File(d).length()>500,"文档存在且非空壳 "+d);
-   assertTrue(src("README.md").startsWith("## v9.0.11"),"README顶部当前版");
+   assertTrue(src("README.md").startsWith("## v9.1.1"),"README顶部当前版");
   });
   System.out.println("V540GovernanceTest: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

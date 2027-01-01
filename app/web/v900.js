@@ -169,7 +169,7 @@ function v9MigrateCheckpoint(old){
  try{
   var next=JSON.parse(JSON.stringify(old));
   next.schemaVersion=V9_SCHEMA;next.migratedFrom=old.schemaVersion||8;
-  next.status=V9_STATES.indexOf(old.status)>=0?old.status:(old.status==='done'?'SUCCEEDED':old.status==='failed'?'FAILED':'PAUSED');
+  next.status=(typeof v9014MigrateTaskStatus==='function')?v9014MigrateTaskStatus(old.status):(old.status==='failed'?'FAILED':(old.status==='done'||old.status==='SUCCEEDED')?'UNVERIFIED':'NEEDS_RECOVERY'); /* 9.0.14: done/SUCCEEDED 无证据->UNVERIFIED，未知->NEEDS_RECOVERY */
   next.nodes=old.nodes||[];next.evidence=old.evidence||[];next.history=old.history||[];
   next.autonomy=old.autonomy||'auto';
   if(JSON.stringify(next).length<2)throw new Error('迁移结果异常');

@@ -54,9 +54,14 @@ public class Dexlib2BackendTest {
     static void assertTrue(boolean c, String m) {
         if (!c) throw new AssertionError(m);
     }
-    static String src(String p) throws Exception {
-        return new String(Files.readAllBytes(new File(p).toPath()), "UTF-8");
-    }
+    static String src(String p)throws Exception{
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
 
     /** 基础 dex：Lcom/example/Main; greet()String/calc(I)I/count 字段/ctor。 */
     static byte[] baseDex() throws Exception {

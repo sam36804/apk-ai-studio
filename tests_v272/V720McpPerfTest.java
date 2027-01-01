@@ -4,7 +4,14 @@ public class V720McpPerfTest{
  static int pass=0,fail=0;interface Body{void run()throws Exception;}
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v720] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v720] "+n+" :: "+e);}}
  static void ok(boolean c,String m){if(!c)throw new AssertionError(m);}
- static String read(String p)throws Exception{return new String(Files.readAllBytes(Paths.get(p)),"UTF-8");}
+ static String read(String p)throws Exception{
+  String s=new String(Files.readAllBytes(Paths.get(p)),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){java.io.File f=new java.io.File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  public static void main(String[] a)throws Exception{
   String relay=read("app/src/com/lvmancang/apkaistudio/McpRemoteRelay.java");
   String main=read("app/src/com/lvmancang/apkaistudio/MainActivity.java");

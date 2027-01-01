@@ -77,10 +77,11 @@ function clStages(s,ctx){
     return {name:d[0],input:d[1],output:d[2],accept:d[3],state:states[i][0],evidence:states[i][1]}})}
 /* failed：有未解决错误；readonly：没有改动、打包和安装；unverified：有阶段缺证据；verified */
 function clResult(s,stages){
+  if(s.mods.some(function(m){return m.tier==='partial'}))return 'partial';
   if(clOpenFailures(s).length)return 'failed';
   if(!s.mods.length&&!clLatest(s,'build')&&!clLatest(s,'install'))return 'readonly';
   return stages.some(function(x){return x.state==='未通过'||x.state==='未执行'&&x.name!=='项目盘点'})?'unverified':'verified'}
-var CL_RESULT_TEXT={verified:'已验证完成',unverified:'未完全验证',failed:'有未解决的错误',readonly:'只读任务，没有可验证的改动'};
+var CL_RESULT_TEXT={verified:'已验证完成',partial:'部分完成',unverified:'未完全验证',failed:'有未解决的错误',readonly:'只读任务，没有可验证的改动'};
 
 /* ---- 交付报告（任务书 5.5 的全部字段） ---- */
 function clReport(s,ctx){
@@ -102,6 +103,14 @@ function clReport(s,ctx){
     :'没有快照，改动不能自动回滚');
   if(s.mods.some(function(m){return m.apk}))risk.push('改过的 APK 用当前签名重新签名；与原版签名不同时须先卸载原版，应用数据会丢失');
   if(s.checks.some(function(c){return c.kind==='install'&&c.ok}))risk.push('已安装过产物：回滚工作区不会回滚设备上的应用');
+  var buildLoop=(typeof v9018BuildReport==='function'&&s.buildLoop)?v9018BuildReport({
+    sourceVersion:(typeof APP_VERSION!=='undefined'?APP_VERSION:'unknown'),
+    log:(s.buildLoop.diagnoses[s.buildLoop.diagnoses.length-1]||{}).detail||'',
+    exitCode:(s.buildLoop.diagnoses[s.buildLoop.diagnoses.length-1]||{}).exitCode,
+    diagnosis:s.buildLoop.diagnoses[s.buildLoop.diagnoses.length-1],
+    artifact:s.buildLoop.artifacts.length?{path:s.buildLoop.artifacts[s.buildLoop.artifacts.length-1].path,
+      sha256:s.buildLoop.artifacts[s.buildLoop.artifacts.length-1].sha256}:{},
+    tests:{artifact:s.artifacts.length?{state:'UNVERIFIED',evidence:'产物已记录，ZIP/签名/包名待 fingerprint 复核'}:null}}):null;
   return ['# 交付报告：'+CL_RESULT_TEXT[result],
     '生成时间 '+time(Date.now())+'，用时 '+Math.round((Date.now()-s.startedAt)/1000)+' 秒。以下内容由工具返回记录生成，不采用模型的自述。',
     '## 用户目标\n'+s.goal,
@@ -116,6 +125,11 @@ function clReport(s,ctx){
     '## 未完成事项\n'+list(missing),
     '## 风险与回滚方式\n'+list(risk),
     '## 使用的模型及切换记录\n'+list(s.models.map(function(m){return time(m.at)+' '+m.text}).concat(models)),
+    ...(buildLoop?['## 自主编译闭环（9.1.0）\n'+buildLoop.markdown]:[]),
+    ...(typeof v910IntegrationReport==='function'
+      ?['## 全系统集成（9.1.0）\n'+v910IntegrationReport({
+        gate:{regression:'UNVERIFIED',special:'UNVERIFIED',
+          buildable:'UNVERIFIED',credentialScan:'UNVERIFIED'}}).markdown]:[]),
     '## 失败和恢复记录\n'+list(s.modelFails.map(function(f){return time(f.at)+' '+f.model+' '+f.what})
       .concat(s.rounds.map(function(r){return '修复第 '+r.n+' 轮，目标 '+r.target+'，结果 '+r.outcome+
         (r.diffs.length?'\n  改动 '+r.diffs.join('\n  改动 '):'')}),s.recoveries))

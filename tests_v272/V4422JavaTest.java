@@ -8,7 +8,13 @@ public class V4422JavaTest{
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v4422] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v4422] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static void expectIo(Body b,String needle)throws Exception{
   try{b.run();}catch(IOException e){
    assertTrue(e.getMessage()!=null&&e.getMessage().contains(needle),
@@ -42,7 +48,7 @@ public class V4422JavaTest{
   });
   test("guarded读取覆盖arsc/dex路径且拒绝文案带数字",()->{
    String main=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
-   assertTrue(main.contains("private byte[] readGuardedFile"),"抽统一方法");
+   assertTrue(main.contains("byte[] readGuardedFile"),"抽统一方法");
    int uses=main.split("readGuardedFile\\(", -1).length-1;
    assertTrue(uses>=12,"guarded 用处>=12(含定义) 实际"+uses);
    assertTrue(main.contains("readGuardedFile(arsc, \"resources.arsc"),

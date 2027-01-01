@@ -4,7 +4,7 @@ function v9SeqToolGate(run,name,args){
  var perm=v9SeqPerm(),write=(typeof toolIsWrite==='function')?toolIsWrite(name):true;
  if(perm==='observe'&&write)return{allow:false,reason:'观察模式禁止写工具 '+name};
  if(name==='install_apk'&&args&&args.uninstall_first)return{allow:false,needConfirm:true,reason:'卸载重装清数据须确认'};
- if(name==='run_command'&&/rm\s+-rf|mkfs|dd\s+if=/.test(String(args&&args.command||'')))return{allow:false,needConfirm:true,reason:'危险命令须确认'};
+ if(name==='run_command'&&/rm\s+-rf|mkfs|dd\s+if=/.test(String(args&&(args.cmd||args.command)||'')))return{allow:false,needConfirm:true,reason:'危险命令须确认'};
  if(name==='delete_file'&&perm!=='autonomous')return{allow:true,needConfirm:true,reason:'删除文件须确认'};
  return{allow:true,perm:perm}}
 function v9SeqHash(s){var h=0x811c9dc5;s=String(s||'');for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return ('0000000'+h.toString(16)).slice(-8)}

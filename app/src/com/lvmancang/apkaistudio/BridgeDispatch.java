@@ -22,7 +22,7 @@ final class BridgeDispatch {
             "manifestInfo", "manifestEdit", "arscStrings", "arscReplace",
             "dexReplace", "dexReplaceForce", "dexContext", "replaceIcon",
             "installApk", "launchApp", "snapshotBegin", "snapshotChanges",
-            "snapshotRollback", "snapshotList", "snapshotScope", "snapshotClean",
+            "snapshotRollback", "snapshotList", "activeSnapshotInfo", "snapshotScope", "snapshotClean",
             "snapshotCleanLimits", "mergeSplits", "readHex", "rootCheck",
             "listApps", "listAppsPage", "listProjects", "checkUpdate", "downloadUpdate",
             "installUpdate", "dexIndex", "unifiedSearch", "dexXref",
@@ -36,7 +36,7 @@ final class BridgeDispatch {
             "captureRecords", "captureRevoke", "captureClearImport", "captureServerGet",
             "captureServerSave", "capturePull", "capturePullConfirm", "captureQuery",
             "captureBundleCreate", "captureBundleList", "captureBundleMarkDeleted", "captureBundleTemplateGet",
-            "captureBundleTemplateSave"
+            "captureBundleTemplateSave", "evidenceFingerprint", "evidenceDeviceQuery", "buildLoopProfile"
     ));
 
     static boolean isKnown(String m) {

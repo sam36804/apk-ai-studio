@@ -5,7 +5,14 @@ public class V4428JavaTest{
  static int pass=0,fail=0;interface Body{void run()throws Exception;}
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v4428] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v4428] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
- static String src(String p)throws Exception{return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+ static String src(String p)throws Exception{
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  public static void main(String[] a){
   test("dexContext进重型锁/guarded/字段方法封顶200",()->{
    String s=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
@@ -23,7 +30,7 @@ public class V4428JavaTest{
   });
   test("断点恢复前端接线/版本一致",()->{
    String core=src("app/web/core.js"),agent=src("app/web/agent.js"),chat=src("app/web/chat.js");
-   assertTrue(core.contains("APP_VERSION='9.0.11'"),"APP_VERSION 5.1.1");
+   assertTrue(core.contains("APP_VERSION='9.1.1'"),"APP_VERSION 5.1.1");
    assertTrue(core.contains("CAPABILITY_VERSION='cap-48'"),"cap-14");
    assertTrue(core.contains("function persistCheckpoint"),"persistCheckpoint");
    assertTrue(core.contains("if(m.role==='system')return;"),"system不落盘");
@@ -35,7 +42,7 @@ public class V4428JavaTest{
    assertTrue(main.contains("中断任务/断点摘要"),"合并导出摘要");
    assertTrue(core.contains("function renderDiagnose"),"renderDiagnose");
    String build=src("build.sh");
-   assertTrue(build.contains("VERSION_NAME:-9.0.11")&&build.contains("VERSION_CODE:-168"),"build版本118");
+   assertTrue(build.contains("VERSION_NAME:-9.1.1")&&build.contains("VERSION_CODE:-177"),"build版本118");
   });
   System.out.println("V4428: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

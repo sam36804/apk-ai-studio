@@ -8,7 +8,13 @@ public class V534SecurityTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v534] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  public static void main(String[] a){
   test("S1:外部导航拦截+openBrowser只放http/https",()->{
    String m=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
@@ -23,8 +29,8 @@ public class V534SecurityTest {
    assertTrue(m.contains("isSafeInstallConfirm"),"确认目标校验");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/InstallController.java").contains("com.android.packageinstaller"),"安装器白名单");
    assertTrue(m.contains("installPendingFresh()"),"待确认窗口");
-   assertTrue(m.contains("markInstallPending(apkPkg)"),"commit前登记");
-   assertTrue(m.contains("markInstallPending(getPackageName())"),
+   assertTrue(m.contains("host.markInstallPending(apkPkg)"),"commit前登记");
+   assertTrue(m.contains("host.markInstallPending(host.getPackageName())"),
     "更新commit前登记");
   });
   test("S3:注入模式am/cmd/settings/content/pm写命令拦截",()->{

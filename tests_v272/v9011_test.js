@@ -35,5 +35,14 @@ vm.createContext(sb);
  // TLS 瞬时握手失败可自动重试（真机 137/138 步 connection closed 后手动重试即通）
  const pol=fs.readFileSync(__dirname+'/../app/web/policy.js','utf8');
  assert(/NETWORK_TLS:\[[^\]]*,1,0\]/.test(pol),'NETWORK_TLS 须可重试不换模型');
- console.log('V9011_PASS 9');
+ // 方案B：Java strict 落盘点齐全、无静默放行、桥登记
+ const _bd=__dirname+'/../app/src/com/lvmancang/apkaistudio/';const mj=['MainActivity','ActivityProcessBase','BridgeCore','BridgeMcpHttp','BridgeDevice','BridgeWorkspaceOpen','BridgeWorkspaceFiles','BridgePack','BridgeSearchFiles','BridgePlugin','BridgeCapture','BridgeBundle','BridgeShellSandbox','BridgeManifestDexEdit','BridgeInstall','BridgeSnapshot','BridgeDexTools','BridgeAnalysis','BridgeMiscUpdate','Bridge'].map(n=>{let t=fs.readFileSync(_bd+n+'.java','utf8');const c=t.indexOf('// ---- 各职责层方法抽象声明');return c>=0?t.slice(0,c):t;}).join('\n');
+ assert((mj.match(/captureCheckedStrict\(ws,/g)||[]).length>=11,'strict 落盘点>=11');
+ assert(mj.includes('改包前自动快照（方案B）')&&mj.includes('自动建快照失败，改包未落盘'));
+ assert(mj.includes('不在 active 快照工作区内，不可回滚，未落盘'));
+ const bd=fs.readFileSync(__dirname+'/../app/src/com/lvmancang/apkaistudio/BridgeDispatch.java','utf8');
+ assert(bd.includes('"activeSnapshotInfo"'));
+ const cj=fs.readFileSync(__dirname+'/../app/web/chat.js','utf8');
+ assert(cj.includes("bridgeCall('activeSnapshotInfo'")&&cj.includes('改包已进快照'));
+ console.log('V9011_PASS 14');
 })().catch(e=>{console.error(e);process.exit(1)});

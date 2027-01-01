@@ -5,7 +5,14 @@ public class V4430JavaTest{
  static int pass=0,fail=0;interface Body{void run()throws Exception;}
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v4430] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v4430] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
- static String src(String p)throws Exception{return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+ static String src(String p)throws Exception{
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static final String WS="/sdcard/APK工坊/projects/tech.pingx.watchface";
  static boolean blocked(String cmd){return !InjectGuard.shellBlockReason(cmd,WS).isEmpty();}
  public static void main(String[] a){
@@ -46,10 +53,10 @@ public class V4430JavaTest{
    assertTrue(src("app/web/core.js").contains("chatQueue.length>0"),"队列不关保活");
   });
   test("版本6.6.0/code142一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-168}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-177}"),"build版本码");
   });
   System.out.println("V4430: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

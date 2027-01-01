@@ -44,13 +44,13 @@ assert(plan.nodes.every(n=>n.acceptance&&n.executor&&n.failurePolicy&&n.input&&n
  // 正常备份+写后哈希+回滚
  assert.strictEqual(await sb.v9SeqToolPre(run,{name:'write_file',args:{path:'/ws/a.txt'}}),null);
  files['/ws/a.txt']='new';
- await sb.v9SeqToolPost(run,{name:'write_file',args:{path:'/ws/a.txt'}},true);
+ await sb.v9SeqToolPost(run,{name:'write_file',args:{path:'/ws/a.txt'}},'verified');
  let rb=await sb.v9SeqRollback(run);
  assert(rb.includes('✓'),rb);assert.strictEqual(files['/ws/a.txt'],'old');
  // 外部修改冲突拒绝
  let run2={v9taskId:'t1'};
  await sb.v9SeqToolPre(run2,{name:'write_file',args:{path:'/ws/b.txt'}});
- files['/ws/b.txt']='mine';await sb.v9SeqToolPost(run2,{name:'write_file',args:{path:'/ws/b.txt'}},true);
+ files['/ws/b.txt']='mine';await sb.v9SeqToolPost(run2,{name:'write_file',args:{path:'/ws/b.txt'}},'verified');
  files['/ws/b.txt']='external';
  let rb2=await sb.v9SeqRollback(run2);
  assert(rb2.includes('冲突')&&rb2.includes('NEEDS_RECOVERY'),rb2);
@@ -72,12 +72,12 @@ assert(plan.nodes.every(n=>n.acceptance&&n.executor&&n.failurePolicy&&n.input&&n
  // P0-6 闭环：未编译就安装被拦截记录，正常流转
  store.apkstudio_v9_tasks=JSON.stringify([{id:'b1',status:'RUNNING',evidence:[],build:{}}]);
  let brun={v9taskId:'b1'};
- sb.v9SeqBuildObserve(brun,'install_apk',true,'ok');
+ sb.v9SeqBuildObserve(brun,'install_apk','verified','ok');
  assert(sb.v9SeqGet('b1').build.blocked.includes('未编译'));
- sb.v9SeqBuildObserve(brun,'pack_apk',true,'产物路径: /o.apk');
+ sb.v9SeqBuildObserve(brun,'pack_apk','verified','产物路径: /o.apk');
  assert.strictEqual(sb.v9SeqGet('b1').build.state,'BUILD_PASSED');
- sb.v9SeqBuildObserve(brun,'install_apk',true,'ok');
- sb.v9SeqBuildObserve(brun,'launch_app',true,'ok');
+ sb.v9SeqBuildObserve(brun,'install_apk','verified','ok');
+ sb.v9SeqBuildObserve(brun,'launch_app','verified','ok');
  assert.strictEqual(sb.v9SeqGet('b1').build.state,'LAUNCH_PASSED');
  // 接线静态证据
  const lt=fs.readFileSync(__dirname+'/../app/web/longtask.js','utf8');

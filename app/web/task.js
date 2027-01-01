@@ -479,7 +479,7 @@ var TaskEngine = (function () {
       expectedArtifacts: arr(raw.expectedArtifacts || raw.artifacts).map(function (a) { return String(a); }),
       resources: arr(raw.resources || raw.targets || raw.files).map(function (r) { return String(r); }),
       optional: raw.optional === true,
-      status: STEP_STATES.indexOf(raw.status) >= 0 ? raw.status : 'queued'
+      status: STEP_STATES.indexOf(raw.status) >= 0 ? raw.status : (!raw.status||raw.status==='pending') ? 'queued' : 'needs_recovery' /* 9.0.14 未知旧状态不回 queued 盲目重跑 */
     };
     if (!step.risk) step.risk = inferRisk(step);
     return step;
@@ -650,16 +650,21 @@ var TaskEngine = (function () {
   }
 
   /* ---------------- 2. TaskScheduler / 状态机 ---------------- */
-  var STEP_STATES = ['queued', 'running', 'paused', 'done', 'failed', 'skipped', 'cancelled', 'interrupted'];
+  var STEP_STATES = ['queued', 'running', 'paused', 'done', 'partial', 'unverified', 'failed', 'skipped', 'cancelled', 'interrupted', 'needs_recovery'];
+  /* 9.0.14 与 chat.js TASK_STATE_TRANSITIONS 同表（queued 直达 done 须 complete 收到 verified，
+   * done 仅 retry 回 queued；partial/unverified/needs_recovery 独立态） */
   var TRANSITIONS = {
-    queued: ['running', 'paused', 'skipped', 'cancelled'],
-    running: ['paused', 'done', 'failed', 'cancelled', 'interrupted'],
-    paused: ['queued', 'running', 'skipped', 'cancelled', 'failed'],
-    done: ['queued'],               /* 仅经 retry 重做 */
-    failed: ['queued', 'skipped'],  /* retry / 放弃 */
+    queued: ['running', 'paused', 'skipped', 'cancelled', 'done', 'partial', 'unverified', 'failed', 'needs_recovery'],
+    running: ['paused', 'done', 'partial', 'unverified', 'failed', 'cancelled', 'interrupted', 'needs_recovery'],
+    paused: ['queued', 'running', 'skipped', 'cancelled', 'failed', 'needs_recovery'],
+    done: ['queued'],
+    partial: ['queued', 'skipped', 'needs_recovery'],
+    unverified: ['queued', 'skipped', 'needs_recovery'],
+    failed: ['queued', 'skipped'],
     skipped: ['queued'],
     cancelled: ['queued'],
-    interrupted: ['queued', 'skipped', 'cancelled']
+    interrupted: ['queued', 'skipped', 'cancelled', 'needs_recovery'],
+    needs_recovery: ['queued', 'skipped', 'cancelled']
   };
   function resolveReadOnly(stepOrTool, registry) {
     if (typeof stepOrTool === 'string') return isReadOnlyTool(stepOrTool, registry);
@@ -774,8 +779,8 @@ var TaskEngine = (function () {
         if (to === 'running') { step.attempts++; step.startedAt = iso(nowMs(opts)); step.error = null; }
         if (to === 'paused') step.pausedFrom = from;
         if (to === 'queued') { step.pausedFrom = null; step.finishedAt = null; }
-        if (['done', 'failed', 'skipped', 'cancelled'].indexOf(to) >= 0) step.finishedAt = iso(nowMs(opts));
-        events.push({ at: iso(nowMs(opts)), stepId: id, from: from, to: to, reason: str(opts.reason) });
+        if (['done', 'partial', 'unverified', 'failed', 'skipped', 'cancelled', 'needs_recovery'].indexOf(to) >= 0) step.finishedAt = iso(nowMs(opts));
+        events.push({ at: iso(nowMs(opts)), stepId: id, from: from, to: to, reason: str(opts.reason), evidenceRef: str(opts.evidenceRef) });
         return clone(step);
       },
       start: function (id, opts) {
@@ -789,22 +794,22 @@ var TaskEngine = (function () {
         }
         return scheduler.transition(id, 'running', opts);
       },
-      /* result 可为信封/结构化结果/文本。partial/failed 不落 done（落 failed 并记录）；
-       * unverified 或无结果落 done 但 verified=false，明示未验证。 */
+      /* 9.0.14: 只有 verified 落 done；partial->partial、unverified/无结果
+       * ->unverified、failed->failed。partial/unverified 不满足依赖、不计进度。 */
       complete: function (id, result, opts) {
         var step = mustStep(id);
         var status = null;
         if (isObj(result) && STATUS_TIERS.indexOf(result.status) >= 0) status = result.status;
         else if (typeof result === 'string') status = wrapToolResult(step.tool || id, result).status;
-        if (status === 'partial' || status === 'failed') {
-          step.resultStatus = status;
-          step.error = { message: status === 'partial' ? '结果为 partial 部分完成，不算完成' : '结果为 failed',
-                         category: 'unclear', code: null };
-          return scheduler.transition(id, 'failed', assign({}, opts, { reason: 'complete 收到 ' + status }));
-        }
-        step.resultStatus = status || 'unverified';
+        status = status || 'unverified';
+        step.resultStatus = status;
         step.verified = status === 'verified';
-        return scheduler.transition(id, 'done', opts);
+        if (status !== 'verified')
+          step.error = { message: '结果为 ' + status + '，不算完成',
+                         category: 'unclear', code: null };
+        return scheduler.transition(id,
+          status === 'verified' ? 'done' : status,
+          assign({}, opts, { reason: 'complete 收到 ' + status }));
       },
       fail: function (id, error, opts) {
         var step = mustStep(id);
@@ -852,7 +857,7 @@ var TaskEngine = (function () {
       },
       retry: function (id, opts) {
         var step = mustStep(id);
-        if (['failed', 'interrupted', 'cancelled', 'done', 'skipped'].indexOf(step.status) < 0)
+        if (['failed', 'partial', 'unverified', 'needs_recovery', 'interrupted', 'cancelled', 'done', 'skipped'].indexOf(step.status) < 0)
           throw makeError('INVALID_TRANSITION', '步骤 ' + id + ' 状态为 ' + step.status + '，不能重试',
             { stepId: id, from: step.status, to: 'queued' });
         step.retryCount++;

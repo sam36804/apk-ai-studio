@@ -21,6 +21,10 @@ function aiLogSave(){aiLog=aiLogAll().slice(-AI_LOG_MAX);lsSet('apkstudio_ai_log
 function aiRecordStart(o){
   var r={requestId:'rq'+Date.now().toString(36)+(++seq),taskId:o.taskId||'',stepId:o.stepId||'',
     gateway:String(o.cfg.baseUrl).replace(/^(https?:\/\/)[^\/@]*@/,'$1').split('?')[0],
+    endpointId:(typeof v9016EndpointId==='function')?v9016EndpointId(o.cfg.baseUrl):'',
+    authRef:(typeof v9016AuthRef==='function')?v9016AuthRef(o.cfg):'ai',
+    keyMask:(typeof v9016KeyMask==='function')?v9016KeyMask(o.cfg.key):'****',
+    logicalId:o.logicalId||'',idempotencyKey:o.idempotencyKey||o.logicalId||'',
     model:o.cfg.model,mode:o.mode,attempt:o.attempt,status:'SENDING',createdAt:Date.now(),
     timeouts:o.timeouts,inputSummary:o.inputSummary||''};
   aiLogAll().push(r);aiLogSave();return r}
@@ -30,6 +34,9 @@ function aiRecordEnd(rec,r,cat){
   rec.status=!cat?'SUCCEEDED':cat==='USER_CANCELLED'?(r.unconfirmed?'UNKNOWN':'CANCELLED')
     :/TIMEOUT|IDLE|DEADLINE/.test(cat)?'TIMED_OUT':'FAILED';
   rec.category=cat;rec.httpStatus=r.status||0;rec.retryable=!!(cat&&aiErrorInfo(cat)[1]);
+  if(cat&&typeof v9016ClassifyFault==='function'){
+    var _f=v9016ClassifyFault(cat,r.status,!!(r.acc&&(r.acc.content||(r.acc.toolCalls||[]).filter(Boolean).length)));
+    rec.faultDomain=_f.domain;rec.faultAction=_f.action}
   rec.complete=!cat;rec.phase=m.phase||'';rec.ttfbMs=m.firstByteMs;
   rec.bytes=m.bytes;rec.events=m.events;rec.traceId=m['x-request-id']||m['cf-ray']||'';
   rec.outputSummary='正文 '+(acc.content||'').length+' 字，工具调用 '+(acc.toolCalls||[]).filter(Boolean).length+' 个';
@@ -42,6 +49,7 @@ function aiLogText(n){
       ' 第'+r.attempt+'次 '+r.status+(r.category?' '+r.category:'')+' HTTP '+(r.httpStatus||0)+
       ' '+(r.ms||0)+'ms'+(r.ttfbMs>=0?' 首字节 '+r.ttfbMs+'ms':'')+(r.bytes>=0?' '+r.bytes+'B/'+r.events+'事件':'')+
       (r.phase?' 断在 '+r.phase:'')+(r.traceId?' trace='+r.traceId:'')+(r.switchedTo?' 切到 '+r.switchedTo:'')+
+      (r.keyMask?' Key '+r.keyMask:'')+(r.faultDomain?' 故障域 '+r.faultDomain:'')+
       (r.taskId?' 任务 '+r.taskId+'/'+r.stepId:'')+(r.detail?'\n    '+r.detail:'')}).join('\n')}
 
 function aiLogUi(){showPre('aiLogOut',aiLogText(40)||'还没有请求记录')}
@@ -66,6 +74,10 @@ function v9SeqAiRequest(o){var o2={};for(var k in o)if(k.indexOf('_v9')!==0)o2[k
 function aiRequest(o){
   var cfg=o.cfg,t=aiTimeouts(),t0=Date.now(),tries=0,attempts=0,incomplete=0,partial=o.partial||'';
   var tried=[cfg.model],plainBecause='',plain=!!o.plain||startPlain();
+  /* 9.0.16: 逻辑请求幂等键跨重试/切换不变；已试通道集合防来回切 */
+  var logicalId=o.idempotencyKey||('lr'+Date.now().toString(36)+(++seq));
+  var triedChannels={keys:{},models:{},endpoints:{}};
+  if(typeof v9016BreakerId==='function')triedChannels.keys[v9016BreakerId(cfg)]=1;
   function startPlain(){return !B.httpPostStream||!!aiNoEndMark[aiStatKey(cfg)]||aiModelCan(cfg,'stream')===false}
   function finish(r,cat){
     r.category=cat;r.cfg=cfg;r.attempts=attempts;r.ok=!cat;
@@ -79,7 +91,7 @@ function aiRequest(o){
     if(o.tools){p.tools=o.tools;p.tool_choice='auto'}
     if(!plain)p.stream=true;
     var body=JSON.stringify(p);
-    var rec=aiRecordStart({cfg:cfg,mode:plain?'NON_STREAM':'STREAM',attempt:attempts,taskId:o.taskId,stepId:o.stepId,
+    var rec=aiRecordStart({cfg:cfg,mode:plain?'NON_STREAM':'STREAM',attempt:attempts,taskId:o.taskId,stepId:o.stepId,logicalId:logicalId,
       timeouts:t,inputSummary:msgs.length+' 条消息，'+body.length+' 字'});
     if(o.onRecord)o.onRecord(rec);
     var opts={timeouts:t,registerCancel:o.registerCancel,onId:o.onId,
@@ -90,6 +102,8 @@ function aiRequest(o){
   function settle(r,rec){
     var cat=aiCategorize(r),info=aiErrorInfo(cat);
     aiRecordEnd(rec,r,cat);
+    if(typeof v9016BreakerNote==='function'&&cat!=='USER_CANCELLED')
+      v9016BreakerNote(cfg,!cat,cat,rec.ms);
     if(o.onRecord)o.onRecord(rec);
     if(!cat){
       var caps={};
@@ -107,6 +121,30 @@ function aiRequest(o){
       plain=true;plainBecause='incomplete';o.onStatus('流式两次没有结束标记，改非流式核对');return send()}
     /* 非流式更容易撞上网关时限；是为核对而切过来的就切回流式 */
     if(plainBecause==='incomplete'&&(cat==='CF_52X'||/TIMEOUT|DEADLINE/.test(cat))){plain=false;plainBecause=''}
+    /* 9.0.16 故障归因切换：Key 故障立即切 Key（不等退避），
+     * 已输出内容/工具调用不切换；limit=0 尊重用户不重试不切换。 */
+    var partialOut=!!(r.acc&&(r.acc.content||(r.acc.toolCalls||[]).filter(Boolean).length));
+    function doSwitch(pick,catForText){
+      aiModelNote(cfg,{cooldownMs:300000});
+      rec.switchedTo=pick.cfg.model;rec.switchedKind=pick.kind;
+      rec.switchedKeyMask=(typeof v9016KeyMask==='function')?v9016KeyMask(pick.cfg.key):'';
+      aiLogSave();
+      if(o.beforeSwitch)o.beforeSwitch(cfg.model,pick.cfg.model,catForText);
+      o.onStatus(pick.reason+'（'+pick.cfg.model+'）');
+      cfg=pick.cfg;tried.push(cfg.model);
+      if(typeof v9016BreakerId==='function')triedChannels.keys[v9016BreakerId(cfg)]=1;
+      tries=0;incomplete=0;plainBecause='';plain=startPlain();
+      return pause(500)}
+    if(o.limit>0&&!partialOut&&typeof v9016PickSwitch==='function'){
+      var fault16=v9016ClassifyFault(cat,r.status,false);
+      if(fault16.action==='switch_key'){
+        var needK=o.tools?['tools']:[];
+        var pickK=v9016PickSwitch(cfg,cat,r.status,triedChannels,needK,0);
+        if(pickK)return doSwitch(pickK,cat);
+        /* 无备用 Key：401/403 停下明示，429 走原退避重试 */
+        if(cat==='HTTP_401'||cat==='HTTP_403')return finish(r,cat);
+      }
+    }
     tries++;
     var ra=aiRetryAfterMs((r.meta||{})['retry-after'],Date.now());
     var d=aiRetryDelay(cat,tries,o.limit,ra,Date.now()-t0,Math.random());
@@ -124,11 +162,34 @@ function aiRequest(o){
         cfg=next;tried.push(cfg.model);tries=0;incomplete=0;
         plainBecause='';plain=startPlain();
         return pause(500)}}
+    /* 同网关无备用模型时，端点/模型故障切到已保存配置的其它端点 */
+    if(o.limit>0&&!partialOut&&typeof v9016PickSwitch==='function'&&
+       (tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
+      var pickE=v9016PickSwitch(cfg,cat,r.status,triedChannels,o.tools?['tools']:[],0);
+      if(pickE&&(pickE.kind==='endpoint'||pickE.kind==='model'))return doSwitch(pickE,cat);
+    }
     if(d<0)return finish(r,cat);
     o.onStatus(aiErrorText(cat,r)+'，'+(d/1000).toFixed(1)+' 秒后第 '+tries+'/'+o.limit+' 次重试');
     return pause(d)}
   function pause(ms){return new Promise(function(res){
     o.wait(function(){res(o.stopped()?finish({cancelled:true,status:0,body:''},'USER_CANCELLED'):send())},ms)})}
+  /* 熔断开路：有备用通道直接切，无备用 fail-fast 不打故障端点（防重试风暴）。
+   * limit=0 或用户显式单次请求不拦截，尊重用户当次选择。 */
+  if(o.limit>0&&typeof v9016BreakerState==='function'&&
+     v9016BreakerState(cfg).state==='open'){
+    var pickC=(typeof v9016PickAlternate==='function')
+      ?v9016PickAlternate(cfg,triedChannels,o.tools?['tools']:[],0):null;
+    if(pickC){
+      o.onStatus('当前通道熔断中，切换到 '+pickC.cfg.model);
+      cfg=pickC.cfg;tried.push(cfg.model);
+      if(typeof v9016BreakerId==='function')triedChannels.keys[v9016BreakerId(cfg)]=1;
+      plain=startPlain();
+    }else{
+      return Promise.resolve(finish({ok:false,status:0,body:'当前通道熔断中（最近错误 '+
+        (v9016BreakerState(cfg).lastError||'未知')+'），冷却后自动半开探针；可在设置里看连接诊断或换配置'},
+        'CIRCUIT_OPEN'));
+    }
+  }
   return send()}
 
 /* ---- 模型列表与能力实测 ---- */

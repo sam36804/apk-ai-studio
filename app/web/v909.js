@@ -1,7 +1,7 @@
 /* 9.0.9 全面修复与加固：统一调度接线、文件事务 fail-closed、回滚校验、
  * 分层证据、编译闭环状态机、幂等恢复。覆盖 v903/v906/v907 的宽松实现，
  * 接口保持兼容；不删除旧功能。 */
-var V909_VERSION='9.0.11';
+var V909_VERSION='9.1.1';
 
 /* ---- P0-1/P0-2 模型调度：分类 + 统一入口 ---- */
 function v9SeqClassifyError(cat,status,partialOut){
@@ -46,7 +46,7 @@ function v9SeqAiRequest(o){
 
 /* ---- P0-3 文件事务：备份失败禁止写入（覆盖 v903 宽松版） ---- */
 var V909_DESTRUCTIVE={write_file:1,replace_text:1,delete_file:1,move_file:1,copy_file:1,apply_edits:1};
-/* 9.0.11 事务名单 A：改包工具不走文本备份（二进制必假），靠任务快照回滚；
+/* 9.0.12 事务名单 A：改包工具不走文本备份（二进制必假），靠任务快照回滚；
  * 无快照 fail-closed，成功登记 evidence，回滚先整快照。 */
 var V909_APK_DESTRUCTIVE={manifest_edit:'AndroidManifest.xml',dex_replace_string:'classes*.dex（Java 命中）',
  arsc_replace_string:'resources.arsc',arsc_entry_edit:'resources.arsc',arsc_replace_any_length:'resources.arsc',
@@ -55,10 +55,29 @@ function v9SeqApkTarget(n){var a=n.args||{};
  if(n.name==='smali_editor')return a.action==='patch'?(a.dexName||'classes*.dex（Java 命中）'):null;
  if(n.name==='smali_patch_method')return a.dexName||'classes*.dex（Java 命中）';
  return V909_APK_DESTRUCTIVE[n.name]||null}
+/* v9.0.12 写入口登记表（入口矩阵 docs/v9.0.12-入口矩阵.md 同步）：
+ * 文本/改包走上面两名单；其余写工具靠 Java mutationGuard/Strict/
+ * 覆盖前备份兜底，登记在此防漏审。 */
+var V9012_WRITE_TOOLS={write_file:'text',replace_text:'text',delete_file:'text',
+ move_file:'text',copy_file:'text',apply_edits:'text',manifest_edit:'apk',
+ dex_replace_string:'apk',arsc_replace_string:'apk',arsc_entry_edit:'apk',
+ arsc_replace_any_length:'apk',smali_patch_method:'apk',smali_editor:'apk',
+ merge_splits:'apk',run_command:'shell',pack_apk:'out',install_apk:'device',
+ launch_app:'device',force_stop:'device',screenshot:'out',test_script:'device',
+ ai_memory_rebuild:'workspace',lsposed_plugin_save:'config',
+ recorder_import:'config',plugin_template:'config',heavy_isolation:'exec',
+ todo_write:'internal',task_plan:'internal',task_step:'internal',
+ task_state:'internal',project_memory_write:'internal'};
+/* MCP 远程无真人确认：需确认/观察模式写工具远程直接拒绝未执行。 */
+function v9SeqRemoteGate(name,args){
+ var g=v9SeqToolGate(null,name,args||{});
+ if(g.needConfirm)return 'ERROR: '+g.reason+'，远程调用无真人确认已拒绝未执行';
+ if(!g.allow)return 'ERROR: '+g.reason+'，远程调用已拒绝未执行';
+ return ''}
 function v9SeqTxPaths(n){
   var a=n.args||{},out=[];
   if(n.name==='apply_edits')(a.edits||[]).forEach(function(e){if(e&&e.path)out.push(e.path)});
-  else{if(a.path)out.push(a.path);if((n.name==='move_file'||n.name==='copy_file')&&a.to)out.push(a.to)}
+  else{if(a.from)out.push(a.from);if(a.path)out.push(a.path);if((n.name==='move_file'||n.name==='copy_file')&&a.to)out.push(a.to)}
   return out.filter(function(p,i){return out.indexOf(p)===i})}
 function v9SeqNotExist(s){return /不存在|ENOENT|No such file|not found/i.test(String(s||''))}
 /* 9.0.10 P1-5：备份落盘 localStorage，进程被杀后可恢复回滚。落盘失败 fail-closed。 */
@@ -124,9 +143,11 @@ function v9SeqToolPre(run,n){
     return 'ERROR: '+String(e&&e.message||e)})}
 /* 工具成功后记录写后哈希，供回滚冲突检测；释放锁 */
 function v9SeqToolPost(run,n,ok){
+  var tier=(typeof v9014ToolTier==='function')?v9014ToolTier(ok):(typeof ok==='string'?ok:ok===true?'unverified':'failed');
   var apkTarget=v9SeqApkTarget(n);
-  if(apkTarget){(run.v9apkTx||[]).forEach(function(r){if(r.tool===n.name&&r.state==='pending')r.state=ok?'committed':'failed'});
-    if(ok){var t=run.v9taskId&&v9SeqGet(run.v9taskId);
+  if(apkTarget){(run.v9apkTx||[]).forEach(function(r){if(r.tool===n.name&&r.state==='pending')
+      r.state=tier==='verified'||tier==='unverified'?'committed':tier==='partial'?'needs_recovery':'failed'});
+    if(tier!=='failed'){var t=run.v9taskId&&v9SeqGet(run.v9taskId);
       if(t){t.evidence=t.evidence||[];t.evidence.push({kind:'modified',layer:'result',
         summary:'改包修改 '+n.name+' → '+apkTarget+'（快照 '+run.snapId+' 可回滚）',snapshotId:run.snapId,at:Date.now()});v9SeqPut(t)}}
     return Promise.resolve()}
@@ -134,11 +155,19 @@ function v9SeqToolPost(run,n,ok){
   var chain=Promise.resolve();
   paths.forEach(function(path){chain=chain.then(function(){
     if(run.v9locks&&run.v9locks[path])delete run.v9locks[path];
-    if(!ok)return;
+    if(tier==='failed'){
+      /* 工具报错但文件可能已变：记录写后哈希，事务转 needs_recovery 不假装无事 */
+      return bridgeCall('readFile',[path],run).then(function(cur){
+        cur=String(cur==null?'':cur);var exists=cur.indexOf('ERROR')!==0;
+        (run.v9backups||[]).forEach(function(b){if(b.path===path&&b.state==='backed_up'){
+          b.postHash=v9SeqHash(exists?cur:'');b.postExists=exists;
+          b.state=(exists!==b.exists||b.postHash!==b.hash)?'needs_recovery':'failed'}});
+        try{v9SeqBackupPersist(run)}catch(e){}},function(){})}
     return bridgeCall('readFile',[path],run).then(function(cur){
       cur=String(cur==null?'':cur);var exists=cur.indexOf('ERROR')!==0;
       (run.v9backups||[]).forEach(function(b){if(b.path===path&&b.state==='backed_up'){
-        b.postHash=v9SeqHash(exists?cur:'');b.postExists=exists;b.state='committed'}});try{v9SeqBackupPersist(run)}catch(e){}
+        b.postHash=v9SeqHash(exists?cur:'');b.postExists=exists;
+        b.state=tier==='partial'?'needs_recovery':'committed'}});try{v9SeqBackupPersist(run)}catch(e){}
     },function(){})})});
   return chain}
 
@@ -190,7 +219,8 @@ function v9SeqRollbackFiles(run,list){
       results.map(function(r){return r.path+(r.ok?' ✓':' ✗ '+r.reason)}).join('；')})}
 
 /* ---- P0-6 编译闭环状态机（覆盖 v906 观察） ---- */
-var V909_BUILD_FLOW={QUEUED:['BUILDING'],BUILDING:['BUILD_PASSED','BUILD_FAILED'],
+var V909_BUILD_FLOW={QUEUED:['BUILDING'],BUILDING:['BUILD_PASSED','BUILD_FAILED','BUILD_PARTIAL','BUILD_UNVERIFIED'],
+  BUILD_PARTIAL:['ANALYZING','BUILDING','BLOCKED'],BUILD_UNVERIFIED:['ANALYZING','BUILDING','BLOCKED'],
   BUILD_PASSED:['INSTALLING'],BUILD_FAILED:['ANALYZING','BLOCKED'],
   INSTALLING:['INSTALL_PASSED','INSTALL_FAILED'],INSTALL_PASSED:['LAUNCHING'],
   INSTALL_FAILED:['ANALYZING','BLOCKED'],LAUNCHING:['LAUNCH_PASSED','LAUNCH_FAILED'],
@@ -206,21 +236,24 @@ function v9SeqBuildMove(b,to){
   b.history=b.history||[];b.history.push({from:b.state,to:to,at:Date.now()});b.state=to;return true}
 var _v909BuildObserve=v9SeqBuildObserve;
 v9SeqBuildObserve=function(run,name,ok,text){
+  var tier=(typeof v9014ToolTier==='function')?v9014ToolTier(ok):(typeof ok==='string'?ok:ok===true?'unverified':'failed');
+  var verified=tier==='verified';
   var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return;
   var b=v9SeqBuildState(t);b.state=b.state||'QUEUED';['packs','installs','launches','crashes','repairs'].forEach(function(k){b[k]=b[k]||0});text=String(text||'');
   if(name==='pack_apk'){if(b.state==='QUEUED'||b.state==='REPAIRING')v9SeqBuildMove(b,b.state==='REPAIRING'?'REBUILDING':'BUILDING');
-    else if(['BUILD_PASSED','BUILD_FAILED','TEST_PASSED'].indexOf(b.state)>=0){b.state='BUILDING'}
-    v9SeqBuildMove(b,ok?'BUILD_PASSED':'BUILD_FAILED');
-    if(!ok){b.repairs=(b.repairs||0);v9SeqBuildMove(b,'ANALYZING')}}
+    else if(['BUILD_PASSED','BUILD_FAILED','BUILD_PARTIAL','BUILD_UNVERIFIED','TEST_PASSED'].indexOf(b.state)>=0){b.state='BUILDING'}
+    v9SeqBuildMove(b,verified?'BUILD_PASSED':tier==='partial'?'BUILD_PARTIAL':
+      tier==='unverified'?'BUILD_UNVERIFIED':'BUILD_FAILED');
+    if(tier==='failed'){b.repairs=(b.repairs||0);v9SeqBuildMove(b,'ANALYZING')}}
   if(name==='install_apk'){if(b.state!=='BUILD_PASSED'){b.blocked='未编译通过就安装，已拦截记录';}
-    else{v9SeqBuildMove(b,'INSTALLING');v9SeqBuildMove(b,ok?'INSTALL_PASSED':'INSTALL_FAILED');
-      if(!ok)v9SeqBuildMove(b,'ANALYZING')}}
+    else{v9SeqBuildMove(b,'INSTALLING');v9SeqBuildMove(b,verified?'INSTALL_PASSED':'INSTALL_FAILED');
+      if(!verified)v9SeqBuildMove(b,'ANALYZING')}}
   if(name==='launch_app'){if(b.state!=='INSTALL_PASSED'){b.blocked='未安装通过就启动，已拦截记录';}
-    else{v9SeqBuildMove(b,'LAUNCHING');v9SeqBuildMove(b,ok?'LAUNCH_PASSED':'LAUNCH_FAILED');
-      if(!ok)v9SeqBuildMove(b,'ANALYZING')}}
+    else{v9SeqBuildMove(b,'LAUNCHING');v9SeqBuildMove(b,verified?'LAUNCH_PASSED':'LAUNCH_FAILED');
+      if(!verified)v9SeqBuildMove(b,'ANALYZING')}}
   if(name==='grab_logcat'&&/FATAL EXCEPTION/.test(text)&&['LAUNCH_PASSED','TESTING'].indexOf(b.state)>=0){b.state='ANALYZING';b.lastError=text.slice(0,500)}
   v9SeqPut(t);
-  return _v909BuildObserve(run,name,ok,text)};
+  return _v909BuildObserve(run,name,tier,text)};
 var _v909Repair=v9SeqRepairDecision;
 v9SeqRepairDecision=function(task,limit){
   var b=v9SeqBuildState(task||{});limit=limit||5;

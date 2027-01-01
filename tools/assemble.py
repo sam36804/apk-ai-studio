@@ -16,7 +16,7 @@ import tempfile
 
 EXPECTED = ["style.css", "core.js", "task.js", "policy.js", "request.js",
             "chat.js", "agent.js", "closedloop.js", "delivery.js",
-            "longtask.js", "v900.js", "v901.js", "v902.js", "v903.js", "v904.js", "v905.js", "v906.js", "v907.js", "v908.js", "v909.js", "loop.js"]
+            "longtask.js", "v900.js", "v901.js", "v902.js", "v903.js", "v904.js", "v905.js", "v906.js", "v907.js", "v908.js", "v909.js", "v9015.js", "v9013.js", "v9014.js", "v9016.js", "v9017.js", "v9018.js", "v910.js", "loop.js"]
 PLACEHOLDER = re.compile(r"/\*@([\w.]+)\*/")
 
 

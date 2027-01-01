@@ -62,7 +62,40 @@ function load(opt) {
     secretPut: (n, v) => { secrets[n] = v; return 'OK'; }, secretGet: n => 'OK:' + (secrets[n] || ''),
     callAsyncMode(id, m, a) {
       const args = JSON.parse(a); calls.push([m, args]);
-      const r = opt.bridge && opt.bridge(m, args);
+      let r = opt.bridge && opt.bridge(m, args);
+      /* v9.0.15 Java 文件级备份模拟：真读文件算 SHA-256、正文存夹具内存，
+       * 回滚真恢复；与 FileBackupStore 同口径（桌面 Java 测试另覆盖） */
+      if (r === undefined && m.indexOf('backup') === 0) {
+        const crypto = require('crypto');
+        const sha = p => fs.existsSync(p) && fs.statSync(p).isFile()
+          ? crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex') : '';
+        const line = (task, tx, p, state) => {
+          const ex = fs.existsSync(p) || p.indexOf('/ws/') === 0; /* 假工作区文件视为存在 */
+          return ['0', task, tx, ex ? 'file' : 'absent', p, ex ? '1' : '0',
+            ex ? String(fs.existsSync(p) ? fs.statSync(p).size : 2) : '0', ex ? (sha(p) || 'a'.repeat(64)) : '',
+            String(Date.now()), state, state === 'backed_up' ? '0' : (ex ? '1' : '0'),
+            state === 'backed_up' ? '' : sha(p), 'write_file', ''].join('\t');
+        };
+        sb.__backups = sb.__backups || {};
+        if (m === 'backupCapture') {
+          const [task, tx, p] = args;
+          sb.__backups[tx + '|' + p] = fs.existsSync(p) ? fs.readFileSync(p) : null;
+          r = 'OK\t' + line(task, tx, p, 'backed_up');
+        } else if (m === 'backupMark') {
+          const [task, tx, p, state] = args;
+          r = 'OK\t' + line(task, tx, p, state);
+        } else if (m === 'backupList') {
+          r = '';
+        } else if (m === 'backupRollback') {
+          const [task, tx] = args; const out = [];
+          Object.keys(sb.__backups).filter(k => k.indexOf(tx + '|') === 0)
+            .forEach(k => { const p = k.slice(tx.length + 1);
+              if (sb.__backups[k] === null) { try { fs.unlinkSync(p); } catch (e) {} }
+              else fs.writeFileSync(p, sb.__backups[k]);
+              out.push(p + ' \u2713'); });
+          r = out.length ? '已回滚 ' + out.join('；') : '无备份可回滚';
+        } else r = 'OK';
+      }
       if (r === 'never') return;
       setTimeout(() => sb.__bridgeCallback(id, r !== undefined ? r : m === 'rootCheck' ? '可用' : m === 'snapshotBegin' ? 'snap1' : m.indexOf('list') === 0 ? '[]' : 'OK'), 0);
     } }, opt.sync);

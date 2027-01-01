@@ -1,0 +1,809 @@
+package com.lvmancang.apkaistudio;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.util.Base64;
+import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.Iterator;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.security.MessageDigest;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import io.github.libxposed.service.XposedService;
+import io.github.libxposed.service.XposedServiceHelper;
+
+
+/**
+ * v9.1.1 巨石拆分（纯重构，行为零变化）：自 MainActivity.Bridge 逐字搬移。
+ * host 为所属 MainActivity；原内类对外部类的引用改走 host.，桥接口语义不变。
+ */
+abstract class BridgeInstall extends BridgeManifestDexEdit {
+    BridgeInstall(MainActivity host) { super(host); }
+    String shellQuote(String s) { return InstallController.shellQuote(s); }
+    boolean isValidPkg(String pkg) { return InstallController.isValidPkg(pkg); }
+    /** 文本中是否含包名完整 token（com.example 不匹配 com.example2）。 */
+    boolean containsPkgToken(String text, String pkg) {
+        return MainActivity.containsPkgToken(text, pkg);
+    }
+    // 存活判断扫所有行，取第一行纯数字 pid（警告行在前也不误判/漏判）
+    String parsePidFirstLine(String out) { return InstallController.parsePidFirstLine(out); }
+    String pidOf(String pkg) { return pidOf(pkg, true); }
+    /**
+     * allowProbe=false 时不探测 su（logcat 轮询用，无 root 不阻塞）：
+     * 只用已确认的 su，否则普通 sh pidof。
+     */
+    String pidOf(String pkg, boolean allowProbe) {
+        if (!isValidPkg(pkg)) return "";
+        try {
+            MainActivity.CmdResult r;
+            String su = allowProbe ? null : host.peekSu();
+            try {
+                r = allowProbe ? host.runSu("pidof " + pkg, 10000)
+                        : su != null
+                            ? host.runCmd(new String[]{su, "-c", "pidof " + pkg}, 10000)
+                            : host.runCmd(new String[]{"sh", "-c", "pidof " + pkg}, 10000);
+            } catch (Exception e) {
+                r = host.runCmd(new String[]{"sh", "-c", "pidof " + pkg}, 10000);
+            }
+            if ((r.timeout || r.cancelled) && r.out.trim().isEmpty()) {
+                try {
+                    r = host.runCmd(new String[]{"sh", "-c", "pidof " + pkg}, 5000);
+                } catch (Exception ignored) {}
+            }
+            return parsePidFirstLine(r.out);
+        } catch (Exception e) { return ""; }
+    }
+    String crashSegment(String pkg) {
+        return crashSegment(pkg, System.currentTimeMillis() - 600000L);
+    }
+    /**
+     * 只取 sinceMs 之后、且段内含目标包名的 FATAL 段，避免拿旧崩溃/
+     * 别的应用崩溃冒充。返回崩溃段；可靠取得 logcat 且无新崩溃段
+     * 返回 ""；logcat 取不到/不可靠（无 root 只能看本应用、超时、
+     * 取消、空输出、异常）返回 null——没取到不当无崩溃，探活降
+     * partial，不报 verified。
+     */
+    String crashSegment(String pkg, long sinceMs) {
+        try {
+            String cmd = "logcat -d -v epoch -t 4000";
+            MainActivity.CmdResult r;
+            boolean reliable = true;
+            try { r = host.runSu(cmd, 30000); }
+            catch (Exception e) {
+                // 无 root 普通 logcat 只能看本应用日志，目标应用崩溃
+                // 段可能根本不在里面：找到段可信，找不到不算无崩溃
+                r = host.runCmd(new String[]{"sh", "-c", cmd}, 30000);
+                reliable = false;
+            }
+            String seg = host.findCrashSegment(r.out, pkg, sinceMs);
+            if (seg != null) return seg;
+            // 输出截断（超上限只留头部）或 -t 4000 窗口满且最早
+            // 日志晚于启动时刻（崩溃段可能已被刷出窗口）：
+            // 没找到不当无崩溃，降 partial
+            if (!reliable || r.cancelled || r.timeout || r.exit != 0
+                    || r.truncated
+                    || !host.logcatWindowCovers(r.out, sinceMs, 4000)
+                    || r.out == null || r.out.trim().isEmpty())
+                return null;
+            return "";
+        } catch (Exception e) { return null; }
+    }
+    String installErrorExplain(String out) { return InstallController.installErrorExplain(out); }
+
+
+
+
+    @JavascriptInterface
+    public void keepAlive(boolean on) {
+        try {
+            Intent i = new Intent(host, KeepAliveService.class);
+            if (on) {
+                if (keepAliveStopTask != null) {
+                    keepAliveHandler.removeCallbacks(keepAliveStopTask);
+                    keepAliveStopTask = null;
+                }
+                KeepAliveService running = KeepAliveService.setWanted(true);
+                if (running != null) running.renew();
+                else host.startForegroundService(i);
+                requestKeepAlivePermissionsOnce();
+            } else {
+                /* v4.4.30:延迟 90 秒再停。任务结束紧接队列下一条
+                 * 时旧版先停后启，切后台后 startForegroundService
+                 * 被系统拒(后台启动限制)，新任务无保活被回收；
+                 * 宽限内 keepAlive(true) 取消停止直接续用。 */
+                if (keepAliveStopTask != null)
+                    keepAliveHandler.removeCallbacks(keepAliveStopTask);
+                keepAliveStopTask = new Runnable() {
+                    public void run() {
+                        keepAliveStopTask = null;
+                        if (KeepAliveService.isWanted()) return;
+                        KeepAliveService running =
+                                KeepAliveService.setWanted(false);
+                        if (running != null) running.stopSelf();
+                        try {
+                            host.stopService(new Intent(host,
+                                    KeepAliveService.class));
+                        } catch (Exception ignored) {}
+                        host.flightLog("KEEPALIVE", "前台保活 关(宽限到期)");
+                    }
+                };
+                KeepAliveService.setWanted(false);
+                keepAliveHandler.postDelayed(keepAliveStopTask, 90000);
+            }
+            host.flightLog("KEEPALIVE", "前台保活 " + (on ? "开" : "关(90秒宽限)"));
+        } catch (Exception e) {
+            // 保活起不来长任务易被系统回收：记录原因不静默吞
+            host.flightLogSync("KEEPALIVE", "前台保活"
+                    + (on ? "启动" : "停止") + "失败: " + e);
+        }
+    }
+
+    /** 通知权限+电池优化豁免各请求一次：无通知权限时前台服务
+     * 通知被系统隐藏、MIUI 更易回收；电池优化未豁免时后台
+     * 冻结/断网。只请求一次不反复弹窗，拒绝后靠用户在系统
+     * 设置手动开(应用信息→省电策略→无限制/自启动)。 */
+    void requestKeepAlivePermissionsOnce() {
+        try {
+            android.content.SharedPreferences sp =
+                    host.getSharedPreferences("keepalive", host.MODE_PRIVATE);
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    host.getSystemService(host.POWER_SERVICE);
+            // v5.5.0 拆分：判定迁 PermissionCoordinator 纯逻辑，
+            // 本处只读状态/落标记/执行请求，行为与旧版一致。
+            PermissionCoordinator.Next next =
+                    PermissionCoordinator.nextKeepAliveRequest(
+                        android.os.Build.VERSION.SDK_INT,
+                        host.checkSelfPermission(
+                            "android.permission.POST_NOTIFICATIONS")
+                            == android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED,
+                        sp.getBoolean("notifAsked", false),
+                        pm == null || pm.isIgnoringBatteryOptimizations(
+                            host.getPackageName()),
+                        sp.getBoolean("batteryAsked", false));
+            if (next == PermissionCoordinator.Next.NOTIFICATION) {
+                sp.edit().putBoolean("notifAsked", true).apply();
+                host.requestPermissions(new String[]{
+                        "android.permission.POST_NOTIFICATIONS"},
+                        PermissionCoordinator.REQ_POST_NOTIFICATIONS);
+                return;
+            }
+            if (next == PermissionCoordinator.Next.BATTERY) {
+                sp.edit().putBoolean("batteryAsked", true).apply();
+                Intent bi = new Intent(
+                        android.provider.Settings
+                                .ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        android.net.Uri.parse("package:" + host.getPackageName()));
+                host.startActivity(bi);
+            }
+        } catch (Exception e) {
+            host.flightLog("KEEPALIVE", "保活权限请求失败: " + e);
+        }
+    }
+
+    @JavascriptInterface
+    public String installApk(String path, String pkg, boolean uninstallFirst) {
+        return installApk(path, pkg, uninstallFirst, false);
+    }
+
+    /**
+     * 安装（P2-2）：root pm install/install-multiple 优先；
+     * 输出 split（同目录 split*.apk、输出/_splits 目录 *.apk）
+     * 与 base 一起 install-multiple；无输出 split 时沿用已装
+     * split 重签暂存。临时目录 try/finally 清理，清理失败列
+     * 残留路径并降档。root 不可用（暂存失败）时改走非 root
+     * PackageInstaller Session 兜底提交（异步等系统弹窗确认，
+     * 不冒充已装上；uninstall_first 需 root 卸载，Session
+     * 兜底不可用明示）。secondProbe=true 时首次探活后约
+     * 10 秒二次探活，单独标注不覆盖首次结论。
+     */
+    public String installApk(String path, String pkg,
+                             boolean uninstallFirst,
+                             boolean secondProbe) {
+        // 外层统一 try/finally 清理临时目录：内层任何 return
+        // 路径都先过这里，清理失败标注拼进结果并降档
+        String[] tmpHolder = new String[1];
+        String result = Verify.failed("安装未完成");
+        try {
+            result = installApkInner(path, pkg, uninstallFirst,
+                    secondProbe, tmpHolder);
+        } catch (Exception e) {
+            result = Verify.failed("" + e.getMessage());
+        } finally {
+            if (tmpHolder[0] != null) {
+                String cleanupFail = null;
+                try {
+                    MainActivity.CmdResult cl = host.runSu("rm -rf " + tmpHolder[0],
+                            30000);
+                    if (cl.exit != 0 || cl.timeout || cl.cancelled)
+                        cleanupFail = (cl.out + " " + cl.err).trim()
+                                + (cl.timeout ? "（清理超时）" : "")
+                                + (cl.cancelled ? "（清理被取消）" : "");
+                } catch (Exception e) {
+                    cleanupFail = e.getMessage();
+                }
+                if (cleanupFail != null)
+                    result = Verify.appendNote(result,
+                            InstallPlan.cleanupFailureNote(
+                                    tmpHolder[0], cleanupFail), true);
+            }
+        }
+        return result;
+    }
+
+    String installApkInner(String path, String pkg,
+                             boolean uninstallFirst,
+                             boolean secondProbe,
+                             String[] tmpHolder) {
+        String tmp = null;
+        try {
+            host.checkInterrupted();
+            if (path == null || path.contains("\n"))
+                return Verify.failed("路径不合法");
+            File apkFile = new File(path);
+            if (!apkFile.isFile())
+                return Verify.failed("APK 不存在: " + path);
+            // 重复条目同口径拒绝安装（P2-3），不装歧义包
+            String dup = ZipGuard.findDuplicate(apkFile);
+            if (dup != null)
+                return Verify.failed(ZipGuard.duplicateError(dup)
+                        + "，未卸载、未安装");
+            // 先核对 APK 本身包名，防 pkg 传错把别的应用卸载掉
+            PackageInfo pi = host.getPackageManager()
+                    .getPackageArchiveInfo(apkFile.getAbsolutePath(), 0);
+            if (pi == null || pi.packageName == null)
+                return Verify.failed("不是有效的 APK（读不到包名），未卸载任何应用: " + path);
+            String apkPkg = pi.packageName;
+            if (pkg != null && !pkg.trim().isEmpty() && !pkg.trim().equals(apkPkg))
+                return Verify.failed("包名不一致：传入 " + pkg + "，APK 实际是 " + apkPkg
+                        + "。已拒绝，未卸载任何应用。");
+            StringBuilder notes = new StringBuilder();
+            int beforeCode = -1;
+            long beforeUpdate = -1;
+            try {
+                PackageInfo before = host.getPackageManager()
+                        .getPackageInfo(apkPkg, 0);
+                beforeCode = before.versionCode;
+                beforeUpdate = before.lastUpdateTime;
+            } catch (Exception ignored) {}
+            // 输出 split 扫描（InstallPlan 口径）+ 一致性核对：
+            // 包名/versionCode 不一致明确拒绝，不静默跳过漏装
+            java.util.List<File> outputSplits =
+                    InstallPlan.scanOutputSplits(apkFile);
+            for (File sp : outputSplits) {
+                String spDup = ZipGuard.findDuplicate(sp);
+                if (spDup != null)
+                    return Verify.failed("split " + sp.getName()
+                            + "：" + ZipGuard.duplicateError(spDup)
+                            + "，未卸载、未安装");
+                PackageInfo spi = host.getPackageManager()
+                        .getPackageArchiveInfo(sp.getAbsolutePath(), 0);
+                if (spi == null || !apkPkg.equals(spi.packageName))
+                    return Verify.failed("输出 split 包名不一致："
+                            + sp.getAbsolutePath() + " 实际 "
+                            + (spi == null ? "读不到包名" : spi.packageName)
+                            + "，base 为 " + apkPkg
+                            + "。已拒绝，未卸载、未安装（不静默跳过该 split）");
+                if (spi.versionCode != pi.versionCode)
+                    return Verify.failed("输出 split versionCode 不一致："
+                            + sp.getAbsolutePath() + " 为 "
+                            + spi.versionCode + "，base 为 "
+                            + pi.versionCode
+                            + "。已拒绝，未卸载、未安装");
+            }
+            // 本地待装文件清单（base 第一位）：Session 兜底也用它
+            java.util.List<File> localFiles =
+                    new ArrayList<File>();
+            java.util.List<String> stagedNames =
+                    new ArrayList<String>();
+            if (!outputSplits.isEmpty()) {
+                localFiles.add(apkFile);
+                stagedNames.add("base.apk");
+                for (int i = 0; i < outputSplits.size(); i++) {
+                    localFiles.add(outputSplits.get(i));
+                    stagedNames.add("split" + i + ".apk");
+                }
+                notes.append("输出 split ").append(outputSplits.size())
+                     .append(" 个与 base 一起 install-multiple：");
+                for (File sp : outputSplits)
+                    notes.append("\n  ").append(sp.getAbsolutePath());
+                notes.append("\n");
+            } else {
+                String[] splits = null;
+                try { splits = host.getPackageManager().getApplicationInfo(apkPkg, 0).splitSourceDirs; }
+                catch (Exception ignored) {}
+                if (splits != null && splits.length > 0) {
+                    if (beforeCode != pi.versionCode)
+                        return Verify.failed("Split 应用不能改 versionCode（与已装 split 不一致），未卸载、未安装");
+                    File base = new File(host.getExternalCacheDir(), "base_signed.apk");
+                    Packer.signWithResult(host, apkFile, base);
+                    localFiles.add(base);
+                    stagedNames.add("base.apk");
+                    for (int i = 0; i < splits.length; i++) {
+                        File signed = new File(host.getExternalCacheDir(), "split" + i + ".apk");
+                        Packer.signWithResult(host, new File(splits[i]), signed);
+                        localFiles.add(signed);
+                        stagedNames.add("split" + i + ".apk");
+                    }
+                    notes.append("Split 应用：base 与已装 split 已用内置密钥重签。\n");
+                } else {
+                    localFiles.add(apkFile);
+                    stagedNames.add("base.apk");
+                }
+            }
+            tmp = "/data/local/tmp/apkai_" + System.currentTimeMillis();
+            tmpHolder[0] = tmp;
+            StringBuilder stage = new StringBuilder("mkdir -p " + tmp);
+            java.util.List<String> stagedPaths =
+                    new ArrayList<String>();
+            for (int i = 0; i < localFiles.size(); i++) {
+                stage.append(" && cp ")
+                     .append(shellQuote(localFiles.get(i).getAbsolutePath()))
+                     .append(" ").append(tmp).append("/")
+                     .append(stagedNames.get(i));
+                stagedPaths.add(tmp + "/" + stagedNames.get(i));
+            }
+            String stageFail = null;
+            try {
+                MainActivity.CmdResult st = host.runSu(stage.toString(), 120000);
+                if (st.exit != 0)
+                    stageFail = "暂存 APK 失败，未卸载: "
+                            + (st.err == null ? "" : st.err.trim());
+            } catch (Exception e) {
+                stageFail = "暂存 APK 失败（无 root？）: " + e.getMessage();
+            }
+            if (stageFail != null) {
+                // root 不可用：非 root Session 兜底（uninstall_first
+                // 需 root 卸载清数据，Session 做不到，明示不可用）
+                if (uninstallFirst)
+                    return Verify.failed(stageFail
+                            + "\n非 root Session 兜底不可用："
+                            + "uninstall_first 需 root 卸载清数据，"
+                            + "Session 只能覆盖安装不清数据，未提交");
+                return installViaSession(apkPkg, localFiles,
+                        stageFail, notes.toString());
+            }
+            if (uninstallFirst) {
+                MainActivity.CmdResult un;
+                try { un = host.runSu("pm uninstall " + apkPkg, 60000); }
+                catch (Exception e) {
+                    return Verify.failed("卸载失败（无 root？）: " + e.getMessage());
+                }
+                String unOut = (un.out + un.err).trim();
+                if (un.timeout || un.cancelled)
+                    notes.append("卸载命令")
+                            .append(un.timeout ? "超时" : "被取消")
+                            .append("，已复查安装状态。\n");
+                boolean stillInstalled;
+                try {
+                    host.getPackageManager().getPackageInfo(apkPkg, 0);
+                    stillInstalled = true;
+                } catch (Exception e) { stillInstalled = false; }
+                if (stillInstalled)
+                    return Verify.failed("卸载 " + apkPkg + " 失败，已中止安装。\n" + unOut);
+                notes.append(unOut.contains("Success")
+                        ? "已卸载旧版 " + apkPkg + "（数据已清）。\n"
+                        : "旧版未安装或已卸载。\n");
+            }
+            host.checkInterrupted();
+            MainActivity.CmdResult r;
+            try {
+                r = host.runSu(InstallPlan.pmInstallCommand(stagedPaths),
+                        300000);
+            } catch (Exception e) {
+                return Verify.failed("安装失败（无 root？）: " + e.getMessage());
+            }
+            String out = (r.out + (r.err.trim().isEmpty() ? "" : "\n" + r.err)).trim();
+            boolean success = false;
+            for (String line : out.split("\n"))
+                if (line.trim().equals("Success")) success = true;
+            if (success)
+                return installSuccessResult(apkPkg,
+                        "安装成功 " + apkPkg + "\n" + notes + out,
+                        secondProbe);
+            if (r.timeout || r.cancelled) {
+                try {
+                    PackageInfo after = host.getPackageManager()
+                            .getPackageInfo(apkPkg, 0);
+                    boolean changed = after.lastUpdateTime != beforeUpdate
+                            || after.versionCode != beforeCode;
+                    if (after.versionCode == pi.versionCode && changed)
+                        return installSuccessResult(apkPkg,
+                                "安装成功 " + apkPkg
+                                + "（pm 命令" + (r.timeout ? "超时" : "被取消")
+                                + "，复查已安装 versionCode="
+                                + after.versionCode + "）\n" + notes + out,
+                                secondProbe);
+                    return Verify.partial("pm 命令" + (r.timeout ? "超时" : "被取消")
+                            + "，复查已安装 versionCode=" + after.versionCode
+                            + "（APK 为 " + pi.versionCode
+                            + "），无法确认本次是否装上，请启动验证\n"
+                            + notes + out, null);
+                } catch (Exception notInstalled) {
+                    return Verify.failed("安装未完成（pm 命令"
+                            + (r.timeout ? "超时" : "被取消")
+                            + "，复查未安装）" + apkPkg + "\n" + notes + out);
+                }
+            }
+            String explain = installErrorExplain(out);
+            return Verify.failed("安装失败 " + apkPkg + "\n" + notes + out
+                    + (explain.isEmpty() ? "" : "\n" + explain)
+                    + "\n非 root Session 兜底未执行：root pm 已执行"
+                    + "并明确失败（见上），Session 覆盖安装大概率"
+                    + "同样失败，不重复提交冒充兜底");
+        } catch (InterruptedException e) {
+            return Verify.failed("已取消");
+        } catch (Exception e) {
+            return Verify.failed("" + e.getMessage());
+        }
+    }
+
+    /**
+     * 非 root PackageInstaller Session 兜底：base+split 一起
+     * 写入同一 Session 提交，系统弹窗确认后才真正安装。
+     * 本方法只确认"已提交"，返回 partial 明示尚未确认装上、
+     * 探活未做；最终结果经 INSTALL_STATUS 回调页面。
+     */
+    String installViaSession(String apkPkg,
+            java.util.List<File> localFiles, String rootFail,
+            String notes) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 26
+                    && !host.getPackageManager().canRequestPackageInstalls()) {
+                Intent i = new Intent(
+                        android.provider.Settings
+                                .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + host.getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                host.startActivity(i);
+                return Verify.partial(rootFail
+                        + "\n非 root Session 兜底未提交：工坊未获"
+                        + "「安装未知应用」授权，已打开授权页，允许后"
+                        + "回来再点一次安装。尚未安装、探活未做。\n"
+                        + notes,
+                        Verify.list("root 安装不可用",
+                                "Session 兜底未提交（缺安装授权）"));
+            }
+            android.content.pm.PackageInstaller installer =
+                    host.getPackageManager().getPackageInstaller();
+            android.content.pm.PackageInstaller.SessionParams params =
+                    new android.content.pm.PackageInstaller.SessionParams(
+                        android.content.pm.PackageInstaller.SessionParams
+                            .MODE_FULL_INSTALL);
+            params.setAppPackageName(apkPkg);
+            int sid = installer.createSession(params);
+            android.content.pm.PackageInstaller.Session session = null;
+            boolean committed = false;
+            try {
+                session = installer.openSession(sid);
+                for (int i = 0; i < localFiles.size(); i++) {
+                    File f = localFiles.get(i);
+                    OutputStream out = session.openWrite(
+                            i == 0 ? "base.apk" : "split" + i + ".apk",
+                            0, f.length());
+                    FileInputStream in = new FileInputStream(f);
+                    try {
+                        byte[] buf = new byte[65536]; int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        session.fsync(out);
+                    } finally {
+                        try { in.close(); } catch (Exception ignored) {}
+                        try { out.close(); } catch (Exception ignored) {}
+                    }
+                }
+                Intent status = new Intent(
+                        "com.lvmancang.apkaistudio.INSTALL_STATUS");
+                status.setClass(host, MainActivity.class);
+                status.putExtra("apkai_pkg", apkPkg);
+                int piFlags = android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                        | (android.os.Build.VERSION.SDK_INT >= 31
+                            ? android.app.PendingIntent.FLAG_MUTABLE : 0);
+                android.app.PendingIntent pending =
+                        android.app.PendingIntent.getActivity(
+                            host, sid, status, piFlags);
+                host.markInstallPending(apkPkg);
+                session.commit(pending.getIntentSender());
+                committed = true;
+            } finally {
+                if (session != null) {
+                    if (!committed) {
+                        try { session.abandon(); }
+                        catch (Exception ignored) {}
+                    }
+                    try { session.close(); } catch (Exception ignored) {}
+                } else if (!committed) {
+                    try { installer.abandonSession(sid); }
+                    catch (Exception ignored) {}
+                }
+            }
+            return Verify.partial(rootFail
+                    + "\n已改走非 root PackageInstaller Session 兜底："
+                    + localFiles.size() + " 个 APK（base"
+                    + (localFiles.size() > 1
+                            ? "+split " + (localFiles.size() - 1) + " 个" : "")
+                    + "）已提交，等待系统弹窗确认；尚未确认装上，"
+                    + "启动探活未做（确认安装后请手动启动验证）。\n"
+                    + notes,
+                    Verify.list("root 安装不可用（见上）",
+                            "Session 已提交，未确认安装结果",
+                            "启动探活未做"));
+        } catch (Exception e) {
+            return Verify.failed(rootFail
+                    + "\n非 root Session 兜底提交失败: "
+                    + e.getMessage() + "。尚未安装。\n" + notes);
+        }
+    }
+
+
+
+    /**
+     * 启动探活（第4步）：返回 {status, message, check}。新 pid 存活
+     * 且启动后无新崩溃段=verified；旧 pid/未检出/存活但有崩溃段=
+     * partial；崩溃且无新进程=failed；无启动入口=unverified
+     * （安装探活时不冒充已验证，单独 launch 时由调用方转 failed）。
+     * check 标注探活窗口范围（InstallPlan.PROBE_WINDOW_NOTE）。
+     */
+    String[] launchProbe(String pkg) throws Exception {
+        Intent i = host.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i == null)
+            return new String[]{Verify.UNVERIFIED,
+                    "无启动入口（未安装或无 LAUNCHER），无法探活",
+                    "启动探活未做：无启动入口；"
+                            + InstallPlan.PROBE_WINDOW_NOTE};
+        String pidBefore = pidOf(pkg); // 旧 pid 不算本次启动存活
+        long startMs = System.currentTimeMillis();
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        host.startActivity(i);
+        // 轮询存活：至少等 4 秒（防刚起就崩误判存活），慢启动
+        // 最长等 15 秒（v4.4.24 并入 Sam v4.4.23 探活窗口）；
+        // 只认与启动前不同的新 pid
+        String pid = "";
+        long deadline = startMs + InstallPlan.PROBE_MAX_WAIT_MS;
+        while (System.currentTimeMillis() < deadline) {
+            host.checkInterrupted();
+            Thread.sleep(700);
+            pid = pidOf(pkg);
+            if (!pid.isEmpty() && !pid.equals(pidBefore)
+                    && System.currentTimeMillis() - startMs
+                            >= InstallPlan.PROBE_MIN_ALIVE_MS) break;
+        }
+        String crash = crashSegment(pkg, startMs);
+        String status = Verify.launchStatus(pidBefore, pid, crash, true);
+        String verdict = host.launchVerdict(pkg, pidBefore, pid, crash);
+        // verdict 是人读文案（带旧前缀），档位以 status 字段为准
+        String msg = verdict.replaceFirst("^(OK|PARTIAL|ERROR:)\\s*", "");
+        String check = (Verify.VERIFIED.equals(status)
+                ? "启动探活：新进程存活 pid=" + pid + "，启动后无新崩溃段"
+                : "启动探活未确认存活（pidBefore=" + pidBefore
+                        + "，pidAfter=" + pid + "，崩溃段"
+                        + (crash == null ? "未知（logcat 取不到/不可靠）"
+                            : crash.isEmpty() ? "无" : "有")
+                        + "）")
+                + "；" + InstallPlan.PROBE_WINDOW_NOTE;
+        return new String[]{status, msg, check, pid,
+                String.valueOf(startMs)};
+    }
+
+    /**
+     * 二次探活：首次探活后约 10 秒再查 pid 存活+崩溃段。
+     * 返回 {ok, note}；单独标注，不覆盖首次结论。pid 为空
+     * （首次未确认存活）时只查崩溃段并明示。
+     */
+    String[] secondProbe(String pkg, String pid,
+                                 long startMs) throws Exception {
+        long waitUntil = System.currentTimeMillis()
+                + InstallPlan.SECOND_PROBE_DELAY_MS;
+        while (System.currentTimeMillis() < waitUntil) {
+            host.checkInterrupted();
+            Thread.sleep(500);
+        }
+        String pidNow = pidOf(pkg);
+        String crash = crashSegment(pkg, startMs);
+        boolean alive = !pidNow.isEmpty()
+                && (pid == null || pid.isEmpty() || pidNow.equals(pid));
+        boolean ok = alive && crash != null && crash.isEmpty();
+        String note = "二次探活（首次探活后约 "
+                + (InstallPlan.SECOND_PROBE_DELAY_MS / 1000)
+                + " 秒）：pid=" + (pidNow.isEmpty() ? "未检出" : pidNow)
+                + (pid != null && !pid.isEmpty()
+                        ? (pidNow.equals(pid) ? "（与首次同一进程）"
+                                : "（与首次 pid=" + pid + " 不同）")
+                        : "")
+                + "，崩溃段" + (crash == null
+                        ? "未知（logcat 取不到/不可靠）"
+                        : crash.isEmpty() ? "无" : "有")
+                + (ok ? "，二次探活通过" : "，二次探活未通过/未确认")
+                + "；二次结果单独标注，不覆盖首次探活结论，更晚的"
+                + " ANR/原生崩溃仍不在探活范围";
+        return new String[]{ok ? "ok" : "bad", note};
+    }
+
+    /**
+     * 安装成功后自动启动探活，结果进档位：探活 verified 才报
+     * verified；探活 partial/failed 降 partial（装上但启动未确认/
+     * 崩溃）；无入口探不了报 unverified。探活被取消不推翻安装成功。
+     * secondProbe 时追加二次探活，二次未通过降 partial。
+     */
+    String installSuccessResult(String apkPkg, String msg,
+                                        boolean secondProbe) {
+        // v9.0.13 证据：设备实查已装包名/versionCode 结构化行，
+        // JS 证据只认此行，不从任意文本抓 dotted token。
+        try {
+            android.content.pm.PackageInfo installed =
+                    host.getPackageManager().getPackageInfo(apkPkg, 0);
+            msg = "设备安装结果: SUCCESS 包名=" + installed.packageName
+                    + " versionCode=" + installed.versionCode + "\n" + msg;
+        } catch (Exception e) {
+            msg = "设备安装结果: UNVERIFIED 包名=" + apkPkg
+                    + " versionCode=0（安装后 PM 复查失败: "
+                    + e.getMessage() + "）\n" + msg;
+        }
+        String[] probe;
+        try {
+            probe = launchProbe(apkPkg);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Verify.partial(msg + "\n启动探活被取消，启动未验证；"
+                    + InstallPlan.PROBE_WINDOW_NOTE,
+                    Verify.list("安装成功已确认", "启动探活被取消"));
+        } catch (Exception e) {
+            return Verify.unverified(msg + "\n启动探活异常："
+                    + e.getMessage() + "；"
+                    + InstallPlan.PROBE_WINDOW_NOTE,
+                    Verify.list("安装成功已确认", "启动探活异常，未验证启动"));
+        }
+        java.util.List<String> checks = Verify.list(
+                "安装成功已确认（pm Success/复查已装版本）", probe[2]);
+        String status = Verify.installStatus(probe[0]);
+        String fullMsg = msg + "\n设备启动结果: "
+                + (Verify.VERIFIED.equals(probe[0]) ? "SUCCESS" : "FAILED")
+                + " 包名=" + apkPkg + " pid=" + probe[3]
+                + "\n启动探活：" + probe[1];
+        if (secondProbe) {
+            try {
+                String[] second = secondProbe(apkPkg, probe[3],
+                        Long.parseLong(probe[4]));
+                checks.add(second[1]);
+                fullMsg += "\n" + second[1];
+                if (!"ok".equals(second[0])
+                        && Verify.VERIFIED.equals(status))
+                    status = Verify.PARTIAL;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                checks.add("二次探活被取消，未做二次确认");
+                fullMsg += "\n二次探活被取消，未做二次确认"
+                        + "（首次探活结论不变）";
+                if (Verify.VERIFIED.equals(status))
+                    status = Verify.PARTIAL;
+            } catch (Exception e) {
+                checks.add("二次探活异常：" + e.getMessage());
+                fullMsg += "\n二次探活异常：" + e.getMessage()
+                        + "（首次探活结论不变）";
+                if (Verify.VERIFIED.equals(status))
+                    status = Verify.PARTIAL;
+            }
+        } else {
+            checks.add("二次探活未开启（install_apk second_probe=true"
+                    + " 可在首次探活后约 10 秒再查一次）");
+        }
+        return Verify.result(status, fullMsg, checks, null);
+    }
+
+    /** v9.0.13 证据独立复核：PM 实查已装版本 + pidof 实查进程，
+     *  JS 汇总 install/launch 证据的 observed 只认此查询。 */
+    public String evidenceDeviceQuery(String pkg) {
+        if (!isValidPkg(pkg)) return "ERROR: 包名不合法";
+        try {
+            android.content.pm.PackageInfo pi =
+                    host.getPackageManager().getPackageInfo(pkg, 0);
+            String pid = pidOf(pkg);
+            return "{\"exists\":true,\"packageName\":"
+                    + Verify.quote(pi.packageName)
+                    + ",\"versionCode\":" + pi.versionCode
+                    + ",\"pid\":" + (pid.isEmpty() ? 0 : Long.parseLong(pid))
+                    + "}";
+        } catch (Exception e) {
+            return "{\"exists\":false,\"packageName\":"
+                    + Verify.quote(pkg)
+                    + ",\"versionCode\":0,\"pid\":0}";
+        }
+    }
+
+    @JavascriptInterface
+    public String launchApp(String pkg) {
+        try {
+            host.checkInterrupted();
+            if (!isValidPkg(pkg))
+                return Verify.failed("包名不合法");
+            String[] probe = launchProbe(pkg);
+            // 单独 launch 无入口是启动失败，不是成功未验证
+            String status = Verify.UNVERIFIED.equals(probe[0])
+                    ? Verify.FAILED : probe[0];
+            String devLine = "设备启动结果: "
+                    + (Verify.VERIFIED.equals(status) ? "SUCCESS" : "FAILED")
+                    + " 包名=" + pkg + " pid=" + probe[3];
+            return Verify.result(status, devLine + "\n" + probe[1],
+                    Verify.list(probe[2]), null);
+        } catch (InterruptedException e) {
+            return Verify.failed("已取消");
+        } catch (Exception e) {
+            return Verify.failed("" + e.getMessage());
+        }
+    }
+
+
+    @JavascriptInterface
+    public void shareFile(String path) {
+        try {
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("application/vnd.android.package-archive");
+            i.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(new File(path)));
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_ACTIVITY_NEW_TASK);
+            host.startActivity(Intent.createChooser(i, "分享 APK"));
+        } catch (Exception e) { toastJs("分享失败：" + e.getMessage()); }
+    }
+    void toastJs(String t) {
+        jsCallback("window.__toast && window.__toast(" + JSONObject.quote(t) + ")");
+    }
+
+
+    /**
+     * Agent 运行中（active 快照有 owner 令牌，格式不限）手工回滚/
+     * 清理同工作区：拦截。owner 为空是手工登记，不拦手工操作。
+     */
+    String agentActiveBlock(String ws, String action) {
+        Snapshot.Active a = activeSnap.current();
+        if (!a.isEmpty() && !a.owner.isEmpty()
+                && activeSnap.isActiveFor(ws))
+            return "ERROR: Agent 运行中，已拦截" + action
+                    + "（快照 " + a.id + " 正在捕获，先停止 Agent 并等确认结束再操作）";
+        return null;
+    }
+    /** Agent 运行中（任意工作区）手工改 active 登记：拦截，防绕过回滚设防。 */
+    String agentActiveAnyBlock(String action) {
+        Snapshot.Active a = activeSnap.current();
+        if (!a.isEmpty() && !a.owner.isEmpty())
+            return "ERROR: Agent 运行中，已拦截" + action
+                    + "（快照 " + a.id + " 正在捕获，先停止 Agent 并等确认结束再操作）";
+        return null;
+    }
+}

@@ -16,6 +16,6 @@ t('模型路由实测能力与锁定',()=>{const ms=[{id:'a',caps:{text:true},su
 t('重试分类退避流式完整性',()=>{assert(sb.v9RetryDelay(1,2)>0);assert.strictEqual(sb.v9ClassifyHttp(429).kind,'rate_limit');assert(!sb.v9StreamComplete('').ok);assert(!sb.v9StreamComplete('stop','{bad').ok);assert(sb.v9StreamComplete('tool_calls','{}').ok)});
 t('脱敏与配置导出',()=>{assert(!sb.v9Redact('Authorization: Bearer abc123 api_key=xyz').includes('abc123'));assert.strictEqual(sb.v9ExportConfig({a:{apiKey:'x'}}).a.apiKey,'***')});
 t('脚本静态检查',()=>{assert(sb.v9ScriptCheck('rm -rf /').hits.length);assert(sb.v9ScriptCheck('print(1)').ok)});
-t('v8迁移备份与损坏不覆盖',()=>{const old={status:'done',goal:'x'};const r=sb.v9MigrateCheckpoint(old);assert(r.ok&&r.data.schemaVersion===9&&r.data.status==='SUCCEEDED');assert.strictEqual(old.schemaVersion,undefined);assert(!sb.v9MigrateCheckpoint(null).ok)});
+t('v8迁移备份与损坏不覆盖',()=>{const old={status:'done',goal:'x'};const r=sb.v9MigrateCheckpoint(old);assert(r.ok&&r.data.schemaVersion===9&&r.data.status==='UNVERIFIED');assert.strictEqual(old.schemaVersion,undefined);assert(!sb.v9MigrateCheckpoint(null).ok)});
 t('非幂等恢复先核对',()=>{assert.strictEqual(sb.v9RecoveryDecision({done:true,idempotent:false}).action,'verify');assert.strictEqual(sb.v9RecoveryDecision({unknown:true}).action,'verify');assert.strictEqual(sb.v9RecoveryDecision({done:true,idempotent:true}).action,'skip')});
 console.log('V900_JS_PASS '+n);

@@ -657,7 +657,7 @@
   <div class="card settings-group"><div class="label">备用模型</div>
     <div class="small">每行一个，写在前面的优先。格式：模型 ID | 标签 | 上下文长度 | 能力 | 显示名称，后四项可省。能力可填 stream,tools,json,vision，拿不准就点「实测能力」。</div>
     <textarea id="aiModelList" rows="4" spellcheck="false" placeholder="例：model-a | coding | 128000 | stream,tools"></textarea>
-    <label class="small"><input type="checkbox" id="aiAutoSwitch"> 当前模型反复失败时自动切换（只在同一网关内）</label>
+    <label class="small"><input type="checkbox" id="aiAutoSwitch"> 当前模型反复失败时自动切换（同网关换模型；已保存配置可换 Key/换端点）</label>
     <label class="small"><input type="checkbox" id="aiByTask"> 按任务类型选起始模型（简单任务用 fast 标签，复杂任务用 coding 或 reasoning 标签）</label>
     <div class="row" style="margin-top:8px"><button onclick="aiModelsUiSave()">保存</button><button class="ghost" onclick="aiModelsFetchUi()">查询模型列表</button><button class="ghost" onclick="aiProbeUi()">实测能力</button></div>
     <div class="small" id="aiModelStatus" style="white-space:pre-wrap"></div></div>
@@ -671,7 +671,7 @@
   <div class="card settings-group"><div class="label">请求诊断</div>
     <div class="small">记录每次模型请求的耗时、断点和错误类型，不含密钥和正文。导出「任务检测」记录时一并带上。</div>
     <label class="small"><input type="checkbox" id="aiLogDetail" onchange="aiLogDetailUi(this.checked)"> 同时记录失败响应片段</label>
-    <div class="row" style="margin-top:8px"><button class="ghost" onclick="aiLogUi()">查看最近请求</button></div>
+    <div class="row" style="margin-top:8px"><button class="ghost" onclick="aiLogUi()">查看最近请求</button><button class="ghost" onclick="v9016DiagnosticsUi()">连接诊断</button><button class="ghost" onclick="v9016HealthUi()">健康检查</button></div>
     <pre id="aiLogOut" style="display:none"></pre></div>
   <div class="card settings-group"><div class="label">技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
@@ -748,6 +748,6 @@
 <button class="grow" id="lspScopeBtn" onclick="lspScopeRequest()">一键勾选</button>
 <button class="ghost" onclick="hideLspScopePop()">稍后</button>
 </div></div>
-<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@v900.js*//*@v901.js*//*@v902.js*//*@v903.js*//*@v904.js*//*@v905.js*//*@v906.js*//*@v907.js*//*@v908.js*//*@v909.js*//*@loop.js*/</script>
+<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@v900.js*//*@v901.js*//*@v902.js*//*@v903.js*//*@v904.js*//*@v905.js*//*@v906.js*//*@v907.js*//*@v908.js*//*@v909.js*//*@v9015.js*//*@v9013.js*//*@v9014.js*//*@v9016.js*//*@v9017.js*//*@v9018.js*//*@v910.js*//*@loop.js*/</script>
 </body>
 </html>

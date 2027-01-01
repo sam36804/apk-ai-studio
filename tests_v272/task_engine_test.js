@@ -103,16 +103,18 @@ ok(T.getModeConfig('auto').stepTimeoutMs > 0 && T.getModeConfig('auto').taskTime
   sch.complete('a', { status: 'verified' });
   ok(sch.getStep('a').verified, 'verified 结果落 done 且 verified=true');
   sch.complete('b'); /* 无结果 */
-  eq(sch.getStep('b').status, 'done', '无结果完成落 done');
+  eq(sch.getStep('b').status, 'unverified', '9.0.14 无结果落 unverified 不落 done');
   ok(!sch.getStep('b').verified && sch.getStep('b').resultStatus === 'unverified',
     '无结果完成明示 unverified，不冒充已验证');
+  eq(sch.nextRunnable().length, 0, 'unverified 不满足依赖，下游不运行');
+  sch.retry('b'); sch.start('b'); sch.complete('b', { status: 'verified' });
   eq(sch.nextRunnable().map(s => s.id), ['c'], '依赖齐后写步骤可运行');
   sch.start('c');
   sch.complete('c', { status: 'partial' });
-  eq(sch.getStep('c').status, 'failed', 'partial 结果不落 done');
+  eq(sch.getStep('c').status, 'partial', '9.0.14 partial 落 partial 不落 done/failed');
   eq(sch.nextRunnable().length, 0, '依赖失败后下游不运行');
   sch.retry('c');
-  eq(sch.getStep('c').status, 'queued', 'failed 可重试回 queued');
+  eq(sch.getStep('c').status, 'queued', 'partial 可重试回 queued');
   eq(sch.getStep('c').retryCount, 1, '重试计数');
   sch.start('c'); sch.pause('c');
   eq(sch.getStep('c').status, 'paused', 'running 可暂停');

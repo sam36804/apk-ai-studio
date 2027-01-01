@@ -28,12 +28,13 @@ const write = (name, text, id) => ['tool', { name: 'write_file', args: { path: F
 const task = s => Object.values(s.db.tasks)[0];
 const toolMsgs = p => p.messages.filter(m => m.role === 'tool');
 
-test('正常任务：状态、台账、检查点、日志都落库，结束为已完成', async () => {
+test('正常任务：状态、台账、检查点、日志都落库，write OK 未验证终态 UNVERIFIED', async () => {
   const g = await start(0, [write('a.txt', '1'), 'text']), s = fake(), c = boot(g, s);
-  c.sb.sendAgent('写文件', c.sb.aiConfig()); assert(await until(() => !c.sb.agentRun)); g.close();
-  assert.strictEqual(task(s).status, 'SUCCEEDED'); assert.strictEqual(Object.values(s.db.calls)[0].status, 'SUCCEEDED');
-  const ev = s.db.journal.map(j => j.event); ['TASK_CREATED', 'MODEL_STARTED', 'MODEL_COMPLETED', 'TOOL_STARTED', 'TOOL_COMPLETED'].forEach(e => assert(ev.includes(e), e));
-  assert(s.db.ck[task(s).id].map(x => x.boundary).includes('tool-done')); assert(/全部完成/.test(task(s).report)); assert(c.sb.aiLogAll().every(r => r.taskId === task(s).id), '请求记录任务号不一致');
+  c.sb.sendAgent('写文件', c.sb.aiConfig()); assert(await until(() => !c.sb.agentRun));
+  assert(await until(() => task(s).status === 'UNVERIFIED'), task(s).status); g.close();
+  assert.strictEqual(Object.values(s.db.calls)[0].status, 'UNVERIFIED');
+  const ev = s.db.journal.map(j => j.event); ['TASK_CREATED', 'MODEL_STARTED', 'MODEL_COMPLETED', 'TOOL_STARTED', 'TOOL_UNVERIFIED', 'TASK_FINAL', 'RESULT_DELIVERED'].forEach(e => assert(ev.includes(e), e));
+  assert(s.db.ck[task(s).id].map(x => x.boundary).includes('tool-done')); assert(/任务终态/.test(task(s).report)); assert(c.sb.aiLogAll().every(r => r.taskId === task(s).id), '请求记录任务号不一致');
 });
 for (const [when, count, want] of [['after', 1, /没有重复执行/], ['before', 2, /没有执行成功/]])
   test('写文件' + (when === 'after' ? '已落盘、回调前' : '落盘前') + '被杀：重启继续后' + (when === 'after' ? '复用，不重写' : '允许重做'), async () => {
@@ -47,7 +48,7 @@ for (const [when, count, want] of [['after', 1, /没有重复执行/], ['before'
     assert(await until(() => !c2.sb.agentRun && g.log.length)); g.close();
     writes += c2.calls.filter(x => x[0] === 'writeFile').length;
     assert.strictEqual(writes, count); assert(want.test(toolMsgs(g.log[0])[0].content), toolMsgs(g.log[0])[0].content);
-    assert.strictEqual(fs.readFileSync(F(name), 'utf8'), '新内容'); assert.strictEqual(Object.keys(s.db.tasks).length, 1); assert.strictEqual(task(s).status, 'SUCCEEDED');
+    assert.strictEqual(fs.readFileSync(F(name), 'utf8'), '新内容'); assert.strictEqual(Object.keys(s.db.tasks).length, 1); assert(await until(() => task(s).status === 'UNVERIFIED'), task(s).status);
     assert(s.db.journal.some(j => j.event === 'RECOVERY_DECISION'));
   });
 test('文件被外部改过：判为结果不明，要求先核查', async () => {
@@ -61,7 +62,7 @@ test('工具成功、模型请求失败：任务是暂停不是失败，继续�
   c.sb.sendAgent('写', c.sb.aiConfig()); assert(await until(() => !c.sb.agentRun)); assert.strictEqual(task(s).status, 'PAUSED'); assert(/认证失败/.test(task(s).error)); assert(s.db.journal.some(j => j.event === 'MODEL_FAILED' && /HTTP_401/.test(j.detail))); g.close();
   const g2 = await start(0, ['text']); c.store.apkstudio_ai = ai(g2.port).apkstudio_ai; c.sb.ltResume(task(s).id);
   assert(await until(() => !c.sb.agentRun && g2.log.length)); g2.close();
-  assert.strictEqual(c.calls.filter(x => x[0] === 'writeFile').length, 1); assert.strictEqual(task(s).status, 'SUCCEEDED');
+  assert.strictEqual(c.calls.filter(x => x[0] === 'writeFile').length, 1); assert(await until(() => task(s).status === 'UNVERIFIED'), task(s).status);
 });
 test('台账写不进去：工具不执行', async () => {
   const s = fake(), g = await start(0, [write('n.txt', '1'), 'text']);
@@ -73,7 +74,7 @@ test('暂停在步骤边界生效，继续后接着做', async () => {
   const s = fake(), g = await start(0, [write('p.txt', '1'), 'text']), c = boot(g, s);
   c.sb.sendAgent('写', c.sb.aiConfig()); c.sb.pauseAgent();
   assert(await until(() => c.sb.agentRun.paused)); await sleep(30); const n = g.log.length; assert.strictEqual(task(s).status, 'PAUSED');
-  await sleep(80); assert.strictEqual(g.log.length, n); c.sb.resumeAgent(); assert(await until(() => !c.sb.agentRun)); g.close(); assert.strictEqual(task(s).status, 'SUCCEEDED');
+  await sleep(80); assert.strictEqual(g.log.length, n); c.sb.resumeAgent(); assert(await until(() => !c.sb.agentRun)); assert(await until(() => task(s).status === 'UNVERIFIED'), task(s).status); g.close();
 });
 test('任务总时限：到点停下并保留断点', async () => {
   const s = fake(), g = await start(0, [write('d.txt', '1'), 'text']), c = boot(g, s, { storage: { apkstudio_task_deadline_h: '1' } });

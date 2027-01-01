@@ -8,7 +8,7 @@ assert.strictEqual(sb.v9SeqComplexity('完整重构系统并修复崩溃编译�
 assert.strictEqual(sb.v9SeqPickModel({baseUrl:'http://x',model:'fast1'},'完整重构系统修复崩溃').model,'code1');
 assert.strictEqual(sb.v9SeqPickModel({baseUrl:'http://x',model:'fast1'},'x','fast1').model,'fast1');
 assert.strictEqual(sb.v9SeqFailover({baseUrl:'http://x'},'code1','RATE_LIMIT').next,'fast1');
-assert.strictEqual(sb.v9SeqKeyPolicy(401).action,'stop');
+assert.strictEqual(sb.v9SeqKeyPolicy(401).action,'switch_key');
 store.apkstudio_v9_tasks=JSON.stringify([{id:'m1',status:'RUNNING',evidence:[]}]);sb.v9SeqModelUsage({v9taskId:'m1'},{finishedAt:1,model:'code1',status:'SUCCEEDED',ms:10});
 assert.strictEqual(sb.v9SeqGet('m1').models.length,1);
 const lt=fs.readFileSync(__dirname+'/../app/web/longtask.js','utf8');assert(lt.includes('v9SeqModelUsage'));

@@ -10,7 +10,13 @@ public class V530MergeCaptureTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v530] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static String json(){
   return "{\"schemaVersion\":1,\"source\":\"proxypin\",\"targetPackage\":\"com.example.app\","
    +"\"targetVersion\":\"1.2.3\",\"sensitive\":true,\"entries\":["
@@ -152,11 +158,11 @@ public class V530MergeCaptureTest {
     &&new File("libs/jadx-core-1.5.6.jar").isFile()
     &&new File("app/lib/arm64-v8a/libdexkit.so").isFile(),"libs依赖");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='9.0.11'")
+   assertTrue(core.contains("APP_VERSION='9.1.1'")
     &&core.contains("CAPABILITY_VERSION='cap-48'")
     &&core.contains("capture:'抓包定位屏蔽'"),"core版本/能力/页");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")&&bs.contains("VERSION_CODE:-168}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")&&bs.contains("VERSION_CODE:-177}"),"build版本");
    String chat=src("app/web/chat.js");
    assertTrue(chat.contains("function capturePullUi")&&chat.contains("captureExecute:1"),"拉取+mutating");
    String tpl=src("app/web/index.tpl.html");

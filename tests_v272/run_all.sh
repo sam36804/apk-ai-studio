@@ -62,6 +62,15 @@ node tests_v272/v908_test.js || note_fail "[js] v908_test.js"
 node tests_v272/v909_test.js || note_fail "[js] v909_test.js"
 node tests_v272/v9010_test.js || note_fail "[js] v9010_test.js"
 node tests_v272/v9011_test.js || note_fail "[js] v9011_test.js"
+node tests_v272/v9012_test.js || note_fail "[js] v9012_test.js"
+node tests_v272/v9013_test.js || note_fail "[js] v9013_test.js"
+node tests_v272/v9014_test.js || note_fail "[js] v9014_test.js"
+node tests_v272/v9015_test.js || note_fail "[js] v9015_test.js"
+node tests_v272/v9016_test.js || note_fail "[js] v9016_test.js"
+node tests_v272/v9017_test.js || note_fail "[js] v9017_test.js"
+node tests_v272/v9018_test.js || note_fail "[js] v9018_test.js"
+node tests_v272/v910_test.js || note_fail "[js] v910_test.js"
+node tests_v272/v911_test.js || note_fail "[js] v911_test.js"
 node tests_v272/web_iter6_10_test.js "$HTML" || note_fail "[js] web_iter6_10_test.js"
 
 echo "---- 固定夹具 APK ----"
@@ -202,7 +211,14 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V770HttpEngineTest.java" \
     "$ROOT/tests_v272/V780TaskRulesTest.java" \
     "$ROOT/tests_v272/V790FileTransactionTest.java" \
-    "$ROOT/tests_v272/V790AnalysisTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V790AnalysisTest.java" \
+    "$ROOT/tests_v272/V9012MutationTest.java" \
+    "$ROOT/tests_v272/V9013EvidenceTest.java" \
+    "$ROOT/tests_v272/V9014StateTest.java" \
+    "$ROOT/tests_v272/V9015BackupTest.java" \
+    "$ROOT/tests_v272/V9017LedgerTest.java" \
+    "$ROOT/tests_v272/V9018BuildLoopTest.java" \
+    "$ROOT/tests_v272/V910IntegrationTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -531,7 +547,7 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
      com.lvmancang.apkaistudio.V780TaskRulesTest) \
     || note_fail "[java] V780TaskRulesTest"
-  for t in V790FileTransactionTest V790AnalysisTest; do
+  for t in V790FileTransactionTest V790AnalysisTest V9012MutationTest V9013EvidenceTest V9014StateTest V9015BackupTest V9017LedgerTest V9018BuildLoopTest V910IntegrationTest; do
     (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
        -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$DEPS_CP" \
        com.lvmancang.apkaistudio.$t) || note_fail "[java] $t"

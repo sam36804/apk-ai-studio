@@ -10,7 +10,13 @@ public class V521CapturePullTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v521] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static String itemsJson(){
   return "{\"items\":["
    +"{\"id\":\"src111\",\"name\":\"apk-ai-studio-src.zip\",\"size\":100,\"sha256\":\"aa\",\"title\":\"源码\",\"author\":\"Sam\",\"parent\":\"\",\"note\":\"tag=src\",\"time\":\"2026-12-28T12:00:00+08:00\"},"
@@ -177,10 +183,10 @@ public class V521CapturePullTest {
     String mf=src("app/AndroidManifest.xml");
     assertTrue(mf.contains("android.permission.INTERNET"),"网络权限");
     String core=src("app/web/core.js");
-    assertTrue(core.contains("APP_VERSION='9.0.11'"),"APP_VERSION");
+    assertTrue(core.contains("APP_VERSION='9.1.1'"),"APP_VERSION");
     String bs=src("build.sh");
-    assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-     &&bs.contains("VERSION_CODE:-168}"),"build版本");
+    assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+     &&bs.contains("VERSION_CODE:-177}"),"build版本");
    }catch(Exception e){throw new AssertionError(e);}
   });
   System.out.println("V521: "+pass+" pass / "+fail+" fail");

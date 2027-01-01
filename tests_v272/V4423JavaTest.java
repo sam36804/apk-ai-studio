@@ -8,7 +8,13 @@ public class V4423JavaTest{
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v4423] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v4423] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static void write(File f,byte[] data)throws Exception{
   f.getParentFile().mkdirs();Files.write(f.toPath(),data);}
  static byte[] bytes(int n,int seed){byte[] b=new byte[n];
@@ -193,7 +199,7 @@ public class V4423JavaTest{
    assertTrue("classes.dex".equals(ZipGuard.findDuplicate(dup)),
     "findDuplicate检出");
    String main=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
-   int extractAt=main.indexOf("private java.util.List<String> extractZipTo");
+   int extractAt=main.indexOf("java.util.List<String> extractZipTo");
    String extract=main.substring(extractAt,extractAt+2600);
    assertTrue(extract.contains("ZipGuard.checkNoDuplicate(seen"),
     "解包预检统一拒绝");
@@ -216,11 +222,11 @@ public class V4423JavaTest{
     "duplicateNames恒空");
   });
   test("版本6.6.0/code142三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),
     "core.js版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}"),"build.sh版本名");
-   assertTrue(bs.contains("VERSION_CODE:-168}"),"build.sh版本码");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}"),"build.sh版本名");
+   assertTrue(bs.contains("VERSION_CODE:-177}"),"build.sh版本码");
   });
   System.out.println("V4423JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

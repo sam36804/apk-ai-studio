@@ -201,7 +201,7 @@ public class Verify {
         return sb.append('"').toString();
     }
 
-    private static String quoteArray(List<String> list) {
+    static String quoteArray(List<String> list) {
         StringBuilder sb = new StringBuilder("[");
         if (list != null) {
             for (int i = 0; i < list.size(); i++) {

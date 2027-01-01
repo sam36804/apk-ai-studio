@@ -16,7 +16,7 @@ import java.nio.file.Files;
 
 /** 长任务持久化：任务、步骤、检查点、事件日志、工具台账、产物。大结果存文件，库里只留引用。 */
 final class TaskStore extends SQLiteOpenHelper {
-    static final int VERSION = 1;
+    static final int VERSION = 2; // 9.0.17 operation_id 台账
     private static final int INLINE_MAX = 8000;
     private static final String[] CHILDREN =
             {"steps", "checkpoints", "journal", "tool_calls", "artifacts"};
@@ -54,7 +54,8 @@ final class TaskStore extends SQLiteOpenHelper {
                 + " target TEXT NOT NULL, before_fp TEXT NOT NULL,"
                 + " expected_fp TEXT NOT NULL, status TEXT NOT NULL,"
                 + " result TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '',"
-                + " started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0)");
+                + " started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0,"
+                + " operation_id TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE TABLE artifacts(task_id TEXT NOT NULL, path TEXT NOT NULL,"
                 + " sha TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL,"
                 + " PRIMARY KEY(task_id, path))");
@@ -63,6 +64,13 @@ final class TaskStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
+        // 9.0.17 v1->v2：工具台账加 operation_id/category，旧行留空不伪造
+        if (from == 1 && to == 2) {
+            db.execSQL("ALTER TABLE tool_calls ADD COLUMN operation_id TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE tool_calls ADD COLUMN category TEXT NOT NULL DEFAULT ''");
+            db.execSQL("CREATE INDEX idx_tool_op ON tool_calls(task_id, operation_id)");
+            return;
+        }
         throw new IllegalStateException("没有从 " + from + " 到 " + to + " 的迁移");
     }
 
@@ -83,7 +91,7 @@ final class TaskStore extends SQLiteOpenHelper {
         String id = a.optString("id");
         switch (op) {
             case "create": return create(db, a);
-            case "move": return move(db, id, a.getString("status"), a.optString("reason"));
+            case "move": return move(db, id, a.getString("status"), a.optString("reason"), a.optString("evidenceRef"));
             case "update": return update(db, id, a);
             case "steps": return steps(db, id, a.getJSONArray("steps"));
             case "checkpoint": return checkpoint(db, id, a);
@@ -94,6 +102,7 @@ final class TaskStore extends SQLiteOpenHelper {
             case "toolBegin": return toolBegin(db, id, a);
             case "toolEnd": return toolEnd(db, id, a);
             case "toolDecide": return toolDecide(db, id, a.getString("callId"));
+            case "recoverPlan": return recoverPlan(db, id);
             case "artifact": return artifact(db, id, a);
             case "interrupted": return interrupted(db);
             case "list":
@@ -131,23 +140,35 @@ final class TaskStore extends SQLiteOpenHelper {
         Cursor c = db.rawQuery("SELECT status FROM tasks WHERE id=?", new String[]{id});
         try {
             if (!c.moveToFirst()) throw new IllegalArgumentException("任务不存在 " + id);
-            return TaskRules.Status.valueOf(c.getString(0));
+            // 9.0.14 未知/旧状态安全迁移，不抛错拖垮整批恢复
+            return TaskRules.migrate(c.getString(0));
         } finally {
             c.close();
         }
     }
 
-    private Object move(SQLiteDatabase db, String id, String to, String reason) {
-        TaskRules.Status from = status(db, id), next = TaskRules.Status.valueOf(to);
-        if (!TaskRules.canMove(from, next))
-            throw new IllegalStateException("任务状态不能从 " + from + " 变为 " + next);
-        if (from == next) return "";
+    private Object move(SQLiteDatabase db, String id, String to, String reason,
+                        String evidenceRef) throws Exception {
+        TaskRules.Status from = status(db, id);
+        TaskRules.Status next = TaskRules.parseOrNull(to);
+        if (next == null || !TaskRules.canMove(from, next)) {
+            // 非法迁移明确报错并记审计；返回错误标记（不抛错回滚 journal）
+            String err = "任务状态不能从 " + from + " 变为 " + to;
+            log(db, id, "STATUS_REJECTED", from + " -> " + to + "：" + err
+                    + (evidenceRef.isEmpty() ? "" : " evidence=" + evidenceRef));
+            return new JSONObject().put("ok", false).put("error", err);
+        }
+        if (from == next) return new JSONObject().put("ok", true);
         ContentValues v = new ContentValues();
         v.put("status", to);
-        if (next == TaskRules.Status.FAILED) v.put("error", reason);
+        if (next == TaskRules.Status.FAILED || next == TaskRules.Status.PARTIAL
+                || next == TaskRules.Status.UNVERIFIED
+                || next == TaskRules.Status.NEEDS_RECOVERY) v.put("error", reason);
+        if (next == TaskRules.Status.VERIFIED) v.put("error", "");
         touch(db, id, v);
-        log(db, id, "STATUS", from + " -> " + to + (reason.isEmpty() ? "" : "：" + reason));
-        return "";
+        log(db, id, "STATUS", from + " -> " + to + (reason.isEmpty() ? "" : "：" + reason)
+                + (evidenceRef.isEmpty() ? "" : " evidence=" + evidenceRef));
+        return new JSONObject().put("ok", true);
     }
 
     private Object update(SQLiteDatabase db, String id, JSONObject a) throws Exception {
@@ -173,7 +194,12 @@ final class TaskStore extends SQLiteOpenHelper {
             v.put("task_id", id);
             v.put("id", s.getString("id"));
             v.put("ord", i);
-            v.put("status", s.getString("status"));
+            String st = s.optString("status");
+            if (!java.util.Arrays.asList("queued","running","paused","done","partial",
+                    "unverified","failed","skipped","cancelled","interrupted",
+                    "needs_recovery").contains(st))
+                st = st.isEmpty() || "pending".equals(st) ? "queued" : "needs_recovery";
+            v.put("status", st);
             v.put("data", s.toString());
             db.insertOrThrow("steps", null, v);
         }
@@ -182,6 +208,9 @@ final class TaskStore extends SQLiteOpenHelper {
 
     private Object checkpoint(SQLiteDatabase db, String id, JSONObject a) throws Exception {
         status(db, id);
+        int schema = a.getJSONObject("data").optInt("schemaVersion", 1);
+        if (schema > 2) throw new IllegalArgumentException(
+                "检查点 schema v" + schema + " 高于本版 v2，拒绝保存/恢复");
         byte[] data = a.getJSONObject("data").toString().getBytes("UTF-8");
         String ref = writeBlob(id, "ck-" + System.nanoTime(), data);
         ContentValues v = new ContentValues();
@@ -233,6 +262,27 @@ final class TaskStore extends SQLiteOpenHelper {
         status(db, id);
         String target = a.optString("target"), callId = a.getString("callId");
         String name = a.getString("name"), args = a.getString("args");
+        String operationId = a.optString("operationId");
+        // 9.0.17 幂等台账：非只读同 operationId 已登记 -> 不重复执行。
+        // 已 VERIFIED 复用结果；RUNNING/partial/unverified 结果未知先核查。
+        if (!operationId.isEmpty() && !a.getBoolean("readOnly")) {
+            Cursor dup = db.rawQuery("SELECT status, result, ref, name FROM tool_calls"
+                    + " WHERE task_id=? AND operation_id=? AND operation_id<>''",
+                    new String[]{id, operationId});
+            try {
+                if (dup.moveToFirst()) {
+                    String st = dup.getString(0);
+                    boolean reuse = "VERIFIED".equals(st) || "SUCCEEDED".equals(st);
+                    log(db, id, reuse ? "TOOL_DUPLICATE_REUSE" : "TOOL_DUPLICATE_VERIFY",
+                            dup.getString(3) + " operationId=" + operationId + " 状态 " + st);
+                    return new JSONObject().put("duplicate", true)
+                            .put("action", reuse ? "REUSE" : "VERIFY")
+                            .put("status", st).put("operationId", operationId)
+                            .put("result", dup.getString(2).isEmpty()
+                                    ? dup.getString(1) : readBlob(dup.getString(2)));
+                }
+            } finally { dup.close(); }
+        }
         ContentValues v = new ContentValues();
         v.put("key", key(id, callId));
         v.put("task_id", id);
@@ -248,9 +298,11 @@ final class TaskStore extends SQLiteOpenHelper {
         v.put("before_fp", before);
         v.put("expected_fp", expected);
         v.put("status", "RUNNING");
+        v.put("operation_id", operationId);
+        v.put("category", a.optString("category"));
         v.put("started_at", System.currentTimeMillis());
         db.insertOrThrow("tool_calls", null, v);
-        log(db, id, "TOOL_STARTED", name + " " + target);
+        log(db, id, "TOOL_STARTED", name + " " + target + (operationId.isEmpty() ? "" : " operationId=" + operationId));
         return "";
     }
 
@@ -271,22 +323,33 @@ final class TaskStore extends SQLiteOpenHelper {
 
     private Object toolEnd(SQLiteDatabase db, String id, JSONObject a) throws Exception {
         String callId = a.getString("callId"), result = a.getString("result");
-        boolean ok = a.getBoolean("ok");
+        boolean hasTier = a.has("tier") && !a.isNull("tier");
+        String tier = hasTier ? a.optString("tier") : "";
+        boolean legacyOk = a.optBoolean("ok");
+        String toolState = TaskRules.toolStateOf(tier, legacyOk, hasTier);
+        boolean ok = "VERIFIED".equals(toolState);
         ContentValues v = new ContentValues();
-        v.put("status", ok ? "SUCCEEDED" : "FAILED");
+        v.put("status", toolState);
         v.put("finished_at", System.currentTimeMillis());
         if (result.length() > INLINE_MAX)
             v.put("ref", writeBlob(id, "tool-" + System.nanoTime(), result.getBytes("UTF-8")));
         else v.put("result", result);
         String[] key = {key(id, callId)};
-        Cursor c = db.rawQuery("SELECT target, name FROM tool_calls WHERE key=?", key);
+        Cursor c = db.rawQuery("SELECT target, name, status FROM tool_calls WHERE key=?", key);
         try {
             if (!c.moveToFirst()) throw new IllegalArgumentException("没有登记的工具调用 " + callId);
+            if (!"RUNNING".equals(c.getString(2))) {
+                // 重复 end 不覆盖已定稿档位（FAILED 不得被后到 SUCCEEDED 洗掉）
+                log(db, id, "TOOL_END_REJECTED", c.getString(1) + " 已是 "
+                        + c.getString(2) + "，拒绝重复 end 为 " + toolState);
+                return new JSONObject().put("ok", false)
+                        .put("error", "工具调用已结束（" + c.getString(2) + "），重复 end 已拒绝");
+            }
             // 成功后以实际落盘内容为准，恢复时用来发现外部改动
             if (ok && !c.getString(0).isEmpty())
                 v.put("expected_fp", TaskRules.fingerprint(new File(c.getString(0))));
             db.update("tool_calls", v, "key=?", key);
-            log(db, id, ok ? "TOOL_COMPLETED" : "TOOL_FAILED", c.getString(1)
+            log(db, id, "TOOL_" + toolState, c.getString(1)
                     + " " + c.getString(0) + (v.containsKey("expected_fp")
                             ? " sha256=" + v.getAsString("expected_fp") : ""));
         } finally {
@@ -297,7 +360,7 @@ final class TaskStore extends SQLiteOpenHelper {
 
     private Object toolDecide(SQLiteDatabase db, String id, String callId) throws Exception {
         Cursor c = db.rawQuery("SELECT name, read_only, target, before_fp, expected_fp,"
-                + " status, result, ref FROM tool_calls WHERE key=?",
+                + " status, result, ref, operation_id FROM tool_calls WHERE key=?",
                 new String[]{key(id, callId)});
         try {
             JSONObject r = new JSONObject();
@@ -306,17 +369,41 @@ final class TaskStore extends SQLiteOpenHelper {
             String target = c.getString(2), st = c.getString(5);
             String now = target.isEmpty() ? "" : TaskRules.fingerprint(new File(target));
             boolean finished = !st.equals("RUNNING");
-            TaskRules.Action act = TaskRules.decide(finished, c.getInt(1) == 1,
-                    c.getString(3), st.equals("FAILED") ? "" : c.getString(4), now);
+            TaskRules.Action act = TaskRules.decideByState(st, c.getInt(1) == 1,
+                    c.getString(3), c.getString(4), now);
             log(db, id, "RECOVERY_DECISION", c.getString(0) + " " + target + "：" + act
                     + "（上次状态 " + st + "）");
             return r.put("action", act.name()).put("name", c.getString(0))
                     .put("target", target).put("finished", finished)
+                    .put("operationId", c.getString(8))
                     .put("result", c.getString(7).isEmpty()
                             ? c.getString(6) : readBlob(c.getString(7)));
         } finally {
             c.close();
         }
+    }
+
+    /** 9.0.17 恢复前核对：任务状态/工作区/未知非幂等操作/已完成计数。
+     * 只读核查不改状态；未知副作用由上层标 NEEDS_RECOVERY 先核查。 */
+    private Object recoverPlan(SQLiteDatabase db, String id) throws Exception {
+        JSONObject task = rows(db, "SELECT * FROM tasks WHERE id=?", id).getJSONObject(0);
+        String ws = task.optString("ws");
+        JSONArray unknown = rows(db, "SELECT name, target, operation_id, status, started_at"
+                + " FROM tool_calls WHERE task_id=? AND read_only=0"
+                + " AND status IN ('RUNNING','PARTIAL','UNVERIFIED') ORDER BY started_at", id);
+        JSONArray done = rows(db, "SELECT COUNT(*) AS n FROM tool_calls"
+                + " WHERE task_id=? AND status IN ('VERIFIED','SUCCEEDED')", id);
+        JSONObject r = new JSONObject().put("taskId", id)
+                .put("status", task.optString("status"))
+                .put("workspace", ws)
+                .put("workspaceExists", !ws.isEmpty() && new File(ws).isDirectory())
+                .put("unknownOps", unknown)
+                .put("finishedOps", done.length() > 0 ? done.getJSONObject(0).optLong("n") : 0)
+                .put("resumable", !"CANCELLED".equals(task.optString("status"))
+                        && !"VERIFIED".equals(task.optString("status")));
+        log(db, id, "RECOVERY_PLAN", "status=" + task.optString("status")
+                + " unknownOps=" + unknown.length() + " wsExists=" + r.getBoolean("workspaceExists"));
+        return r;
     }
 
     private Object artifact(SQLiteDatabase db, String id, JSONObject a) throws Exception {
@@ -335,14 +422,43 @@ final class TaskStore extends SQLiteOpenHelper {
         return sha;
     }
 
-    /** 进程启动时调用：上次还在执行的任务一律转为恢复中，返回列表。 */
+    /** 进程启动时调用：中间态转 RECOVERING，旧 SUCCEEDED 迁 UNVERIFIED，
+     * 未知状态迁 NEEDS_RECOVERY；单行坏数据隔离，不拖垮整批恢复。 */
     private Object interrupted(SQLiteDatabase db) throws Exception {
         JSONArray out = new JSONArray(), all = rows(db, "SELECT * FROM tasks");
         for (int i = 0; i < all.length(); i++) {
             JSONObject t = all.getJSONObject(i);
-            if (!TaskRules.isActive(TaskRules.Status.valueOf(t.getString("status")))) continue;
-            move(db, t.getString("id"), "RECOVERING", "上次运行被中断");
-            out.put(t);
+            String id = t.optString("id"), raw = t.optString("status");
+            try {
+                TaskRules.Status parsed = TaskRules.parseOrNull(raw);
+                if (parsed == null) {
+                    ContentValues v = new ContentValues();
+                    v.put("status", "NEEDS_RECOVERY");
+                    touch(db, id, v);
+                    log(db, id, "STATUS_MIGRATED", raw + " -> NEEDS_RECOVERY（未知旧状态）");
+                    t.put("status", "NEEDS_RECOVERY"); out.put(t);
+                } else if (parsed == TaskRules.Status.SUCCEEDED) {
+                    move(db, id, "UNVERIFIED", "旧版 SUCCEEDED 无证据口径迁移", "");
+                    t.put("status", "UNVERIFIED"); out.put(t);
+                } else if (TaskRules.isActive(parsed)) {
+                    // 9.0.17 有结果未知的非幂等操作 -> NEEDS_RECOVERY 先核查
+                    JSONArray unk = rows(db, "SELECT COUNT(*) AS n FROM tool_calls"
+                            + " WHERE task_id=? AND read_only=0 AND status='RUNNING'", id);
+                    long n = unk.length() > 0 ? unk.getJSONObject(0).optLong("n") : 0;
+                    if (n > 0) {
+                        move(db, id, "NEEDS_RECOVERY",
+                                "上次中断且有 " + n + " 个非幂等操作结果未知，先核查", "");
+                        t.put("status", "NEEDS_RECOVERY");
+                    } else {
+                        move(db, id, "RECOVERING", "上次运行被中断", "");
+                        t.put("status", "RECOVERING");
+                    }
+                    out.put(t);
+                }
+            } catch (Exception e) {
+                try { log(db, id, "RECOVERY_ROW_FAILED", String.valueOf(e.getMessage())); }
+                catch (Exception ignored) {}
+            }
         }
         return out;
     }
@@ -370,7 +486,7 @@ final class TaskStore extends SQLiteOpenHelper {
     /** 只清理已结束的任务，暂停和失败的留给用户决定。 */
     private Object prune(SQLiteDatabase db, long beforeMs) throws Exception {
         JSONArray l = rows(db, "SELECT id FROM tasks WHERE status IN"
-                + " ('SUCCEEDED','CANCELLED') AND updated_at<" + beforeMs);
+                + " ('VERIFIED','CANCELLED') AND updated_at<" + beforeMs);
         for (int i = 0; i < l.length(); i++) delete(db, l.getJSONObject(i).getString("id"));
         return l.length();
     }

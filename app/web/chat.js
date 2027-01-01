@@ -1864,6 +1864,9 @@ function mcpRemoteHandle(message){
     if(mcpRemoteEnabledCache===false)
       return Promise.resolve(ok({content:[{type:'text',
         text:'ERROR: MCP 远程接入总开关已关闭，未执行'}],isError:true}));
+    var remoteGate=(typeof v9SeqRemoteGate==='function')?v9SeqRemoteGate(name,args):'';
+    if(remoteGate)
+      return Promise.resolve(ok({content:[{type:'text',text:remoteGate}],isError:true}));
     if(name==='ask_user')
       return Promise.resolve(ok({content:[{type:'text',
         text:'ERROR: ask_user 需真人在手机上答，远程调用已拒绝未执行'}],isError:true}));
@@ -2297,7 +2300,7 @@ var BRIDGE_MUTATING={applyEdits:1,smaliPatch:1,arscEntryEdit:1,arscReplaceAnyLen
   arscReplace:1,replaceIcon:1,packApk:1,packApkEx:1,packVersion:1,installApk:1,launchApp:1,
   appAction:1,mergeSplits:1,snapshotBegin:1,snapshotRollback:1,snapshotClean:1,
   snapshotCleanLimits:1,installUpdate:1,runShell:1,runShellTimeout:1,runShellSandboxed:1,openWorkspace:1,openWorkspaceSplits:1,
-  reopenWorkspace:1,reopenMerge:1,captureExecute:1,captureRevoke:1,captureClearImport:1,captureBundleCreate:1,captureBundleMarkDeleted:1,captureBundleTemplateSave:1};
+  reopenWorkspace:1,reopenMerge:1,captureExecute:1,captureRevoke:1,captureClearImport:1,captureBundleCreate:1,captureBundleMarkDeleted:1,captureBundleTemplateSave:1,backupCapture:1,backupMark:1,backupRollback:1,backupKeep:1,backupCleanup:1};
 function bridgeTimeoutSec(method,args,opts){
   if(opts&&opts.timeoutSec)return opts.timeoutSec;
   if(method==='killConfirmStatus'||method==='killConfirmForce')return 20;
@@ -3583,13 +3586,13 @@ function manifestSave(){
   return guardOnce('manifestSave',function(){
   return bridgeCall('manifestEdit',[myWs,JSON.stringify(ed)]).then(function(r){
     var pr=parseResult(r);
-    var ok=pr.status==='verified'||pr.status==='unverified';
+    var ok=pr.status==='verified'; /* 9.0.14 unverified 不清空表单不报已修改 */
     if(gen===mfGen&&wsPath===myWs){
       $('mfResult').textContent=formatManifestResult(r)+
         (localWarns.length?'\n⚠️ '+localWarns.join('\n⚠️ '):'');
       if(ok){mfClearInputs();manifestLoad(true);renderFiles()} // 增删权限/exported 等保存成功后清空，防重复回送
     }
-    toast(ok?('Manifest 已修改（'+pr.label+(manifestWarningsOf(r).length||localWarns.length?'，有警告，见下方':'')+'）'):formatResult(pr).slice(0,120));
+    toast(ok?('Manifest 已修改（'+pr.label+(manifestWarningsOf(r).length||localWarns.length?'，有警告，见下方':'')+'）'):(pr.status==='unverified'||pr.status==='partial')?('Manifest 修改未验证（'+pr.label+(manifestWarningsOf(r).length||localWarns.length?'，有警告，见下方':'')+'），表单保留未清空'):formatResult(pr).slice(0,120));
   });
   },'保存 Manifest');
 }
@@ -3767,7 +3770,7 @@ function smaliPatchUi(){
     return bridgeCall('smaliPatch',[t.ws,t.owner,t.name,t.signature,text,t.dexName]).then(function(r){
       var pr=parseResult(r);
       if(gen===smaliGen&&smaliEditTarget===t)$('smaliResult').textContent=formatResult(pr);
-      if(pr.status!=='failed'){renderFiles();markEditorStale('dex 已被 smali 补丁修改')}
+      if(pr.status!=='failed'){/* UI 刷新白名单：dex 可能已变，只刷新不报成功 */renderFiles();markEditorStale('dex 可能已被 smali 补丁修改（'+pr.label+'）')}
     });
   },'smali 回贴');
 }
@@ -3923,7 +3926,7 @@ function packVersion(v,onDone){
       var pr=parseResult(r);
       var warns=manifestWarningsOf(r);
       var text=formatResult(pr);
-      if(pr.status!=='failed')text+='\n'+packSigningInfo(pr,!!ks[0]).text;
+      if(pr.status==='verified'||pr.status==='partial'||pr.status==='unverified')text+='\n'+packSigningInfo(pr,!!ks[0]).text;
       if(pr.status==='failed'&&/倒退/.test(pr.message)){
         var cur=(pr.message.match(/当前\s*([0-9]+)/)||[])[1];
         text+='\n可操作改法（二选一）：① 把 versionCode 输入框改成大于当前值'+(cur?' '+cur:'')+
@@ -3935,8 +3938,10 @@ function packVersion(v,onDone){
       var pathOk=path&&/\.apk$/i.test(path)&&path.indexOf('…')<0&&path.indexOf('截断')<0;
       if(gen===packGen&&wsPath===myWs){
         $('packResult').textContent=text;
-        if(pathOk&&pr.status!=='failed'){lastPackPath=path;$('packActions').style.display='flex';
+        if(pathOk&&pr.status==='verified'){lastPackPath=path;$('packActions').style.display='flex';
           toast('打包完成（'+pr.label+(warns.length?'，有警告，见打包结果':'')+'）')}
+        else if(pathOk&&(pr.status==='partial'||pr.status==='unverified'))
+          toast('打包'+pr.label+'（未验证，不开放安装按钮，产物路径见结果）')
         else toast(text.slice(0,120));
         renderFiles();
       }else toast('打包完成（已切换工作区，产物在原工作区 out/）');
@@ -5093,14 +5098,16 @@ function runToolAsyncInner(name,args,run){
             var pr=parseResult(r);
             var m=pr.message.match(/产物路径: (.+)/);
             var text=formatResult(pr);
-            if(pr.status!=='failed')
+            if(pr.status==='verified'||pr.status==='partial'||pr.status==='unverified')
               text+='\n'+packSigningInfo(pr,!!$('ksPath').value.trim()).text+
                 '\n（签名回退判定只认后端 signing 字段/message 原文；未确认时不要向用户宣称按请求签名成功）';
             var packPath=m?m[1].trim():'';
-            if(packPath&&/\.apk$/i.test(packPath)&&packPath.indexOf('…')<0&&pr.status!=='failed'){
+            if(packPath&&/\.apk$/i.test(packPath)&&packPath.indexOf('…')<0&&pr.status==='verified'){
               lastPackPath=packPath;
               $('packResult').textContent=text;$('packActions').style.display='flex';
               text+='\n（打包卡片上有 安装/安装并启动/分享 按钮）';}
+            else if(packPath&&(pr.status==='partial'||pr.status==='unverified'))
+              text+='\n（打包'+pr.label+'未验证，不开放安装按钮）';
             return text;});
       }
       else if(name==='copy_file')call=bridgeCall('fileOp',['copy',args.from,args.to],run)
@@ -5198,7 +5205,19 @@ function runToolAsyncInner(name,args,run){
         call=bridgeCall('captureQuery',[name,JSON.stringify(args)],run);
       else{resolve('ERROR: 未知工具 '+name+'，未执行');return}
       // 桥 Promise 拒绝/结果变换抛错也必须 settle，否则 chain 永远等下去
-      Promise.resolve(call).then(function(r){resolve(name==='read_file'||name.indexOf('capture_')===0?String(r):trunc(r,6000))},
+      Promise.resolve(call).then(function(r){
+        var out=name==='read_file'||name.indexOf('capture_')===0?String(r):trunc(r,6000);
+        /* 方案B：MCP 直调/手动经 runTool 的改包无 agent 快照时，Java strict
+         * 落盘前自动建快照；结果拼快照标注，不冒充无账本可回滚。 */
+        var apkT=(typeof v9SeqApkTarget==='function')?v9SeqApkTarget({name:name,args:args}):null;
+        if(apkT&&!(run&&run.snapId)&&out.indexOf('ERROR')!==0&&!/\[状态: failed\]/.test(out)){
+          bridgeCall('activeSnapshotInfo',[],run).then(function(info){
+            var parts=String(info||'').split('\t');
+            resolve(out+'\n[快照] '+(parts[1]?('改包已进快照 '+parts[1]+'（'+parts[0]+'），可在快照列表回滚')
+              :'未查到 active 快照，改包回滚范围未确认，不要宣称可回滚'))},
+            function(){resolve(out+'\n[快照] 快照查询失败，改包回滚范围未确认，不要宣称可回滚')});
+          return}
+        resolve(out)},
         function(e){resolve('工具错误：'+((e&&e.message)||e))});
     }catch(e){resolve('工具错误：'+((e&&e.message)||e))}
   });
@@ -5611,9 +5630,25 @@ function saveAgentModeSel(){
   toast('Agent 模式已保存：'+agentModeCfg().mode+'（下个任务生效；修复重试上限 '+
     agentModeCfg().repairRounds+' 轮，只读并行上限 '+agentModeCfg().maxParallel+'）');
 }
+var taskPlanBootChecked=false;
 function taskPlanV35(){
   var p=projectStoreJson('task_plan_v35',null);
-  return isObj(p)&&Array.isArray(p.steps)?p:null;
+  if(!isObj(p)||!Array.isArray(p.steps))return null;
+  if(!taskPlanBootChecked){taskPlanBootChecked=true;
+    /* 9.0.14 重启恢复：running 步骤标 interrupted，未知状态 needs_recovery，
+     * 不假装还在跑/已完成；保存失败不改内存假装已恢复 */
+    var changed=false;
+    p.steps.forEach(function(x){
+      if(x.status==='running'){x.status='interrupted';changed=true;
+        x.history=x.history||[];x.history.push({from:'running',to:'interrupted',
+          at:Date.now(),evidenceRef:'应用重启'})}
+      else if(typeof TASK_STATE_LIST!=='undefined'&&TASK_STATE_LIST.indexOf(x.status)<0){
+        var from=x.status;x.status='needs_recovery';changed=true;
+        x.history=x.history||[];x.history.push({from:from,to:'needs_recovery',
+          at:Date.now(),evidenceRef:'未知旧状态迁移'})}});
+    if(changed&&!projectStoreSet('task_plan_v35',JSON.stringify(p)))
+      p=projectStoreJson('task_plan_v35',null)}
+  return p;
 }
 var TASK_STAGES=['需求理解','项目盘点','分析计划','小批量分析','修改计划','小批量修改','静态检查','编译','测试','错误归因','自动修复','验收交付'];
 var STAGE_RULE='【分阶段】多步任务先用 task_plan 拆步，每步填 stage（'+TASK_STAGES.join('、')+'，用不到的跳过）和 verify（完成标准）。一次只做一步，做完用 task_step 标 done 并在 output 写结论与证据，再开始下一步。';
@@ -5692,11 +5727,16 @@ function saveTaskPlan(goal,steps){
  * queued 可直达 done/failed（沿用既有 task_step 口径，done 仍须证据+
  * 依赖满足）；done 终态不可改；interrupted（TaskEngine 恢复标记）可回
  * queued 重做或 skipped/cancelled。 */
-var TASK_STATE_TRANSITIONS={queued:['running','paused','skipped','cancelled','done','failed'],
-  running:['paused','done','failed','cancelled','interrupted'],
-  paused:['queued','running','skipped','cancelled','failed'],
-  done:[],failed:['queued','skipped'],skipped:['queued'],cancelled:['queued'],
-  interrupted:['queued','skipped','cancelled']};
+/* 9.0.14 与 task.js 调度器同表：queued 直达 done 须 output 证据+依赖完成，done 仅回 queued 重做，
+ * partial/unverified/needs_recovery 独立态，不满足依赖、不计进度 */
+var TASK_STATE_TRANSITIONS={queued:['running','paused','skipped','cancelled','done','partial','unverified','failed','needs_recovery'],
+  running:['paused','done','partial','unverified','failed','cancelled','interrupted','needs_recovery'],
+  paused:['queued','running','skipped','cancelled','failed','needs_recovery'],
+  done:['queued'],partial:['queued','skipped','needs_recovery'],
+  unverified:['queued','skipped','needs_recovery'],
+  failed:['queued','skipped'],skipped:['queued'],cancelled:['queued'],
+  interrupted:['queued','skipped','cancelled','needs_recovery'],
+  needs_recovery:['queued','skipped','cancelled']};
 var TASK_STATE_LIST=Object.keys(TASK_STATE_TRANSITIONS);
 function updateTaskStep(id,status,output,error){
   var plan=taskPlanV35();if(!plan)return 'ERROR: 暂无结构化计划，先 task_plan';
@@ -5730,13 +5770,16 @@ function updateTaskStep(id,status,output,error){
       return 'ERROR: 标 done 不能同时带 error；失败请标 failed';
   }
   if(output!==undefined&&String(output).trim()&&status!=='done')return 'ERROR: output 证据只随 done 提交，当前 status='+status+' 未迁移（不吞 output 冒充已记录）';
+  step.history=step.history||[];
+  step.history.push({from:step.status,to:status,at:Date.now(),
+    evidenceRef:status==='done'?String(output||'').slice(0,200):String(error||'').slice(0,200)});
   step.status=status;
   if(status==='queued'||status==='running'){step.output='';step.error='';delete step.endedAt;delete step.startedAt;}
   if(status==='done')step.error='';
   if(output!==undefined&&status==='done')step.output=String(output).slice(0,2000);
   if(error!==undefined)step.error=String(error).slice(0,2000);
   if(status==='running'&&!step.startedAt)step.startedAt=Date.now();
-  if(['done','failed','skipped','cancelled'].indexOf(status)>=0)step.endedAt=Date.now();
+  if(['done','partial','unverified','failed','skipped','cancelled','needs_recovery'].indexOf(status)>=0)step.endedAt=Date.now();
   if(!projectStoreSet('task_plan_v35',JSON.stringify(plan))){
     renderTaskCenter(); /* 回读旧存档显示，不假装已更新 */
     return 'ERROR: 步骤状态保存失败（本机存储不可用/配额不足），未保存，仍为旧状态';}
@@ -5965,8 +6008,9 @@ function smaliEditorPatchUi(){
       var out=String(r==null?'':r);
       if(res)res.textContent=out?formatResult(out):'未验证：smaliPatch 桥返回为空';
       if(out&&parseResult(out).status!=='failed'){
+        /* UI 刷新白名单：dex 可能已变，只刷新不报成功 */
         if(typeof renderFiles==='function')renderFiles();
-        if(typeof markEditorStale==='function')markEditorStale('dex 已被 smali 编辑器补丁修改');}
+        if(typeof markEditorStale==='function')markEditorStale('dex 可能已被 smali 编辑器补丁修改');}
     });},'smali 回贴');}
 function smaliEditorTool(args,run){
   args=args||{};var action=String(args.action||'');
@@ -6102,9 +6146,10 @@ function hookDebugTool(args,run){
 
 /* 统一任务状态机 UI + task_state 工具 */
 var TASK_STATE_LABELS={queued:'⏳ queued 待执行',running:'▶️ running 运行中',
-  paused:'⏸ paused 已暂停',done:'✅ done 已完成',failed:'❌ failed 失败',
+  paused:'⏸ paused 已暂停',done:'✅ done 已完成',partial:'◐ partial 部分完成',
+  unverified:'？ unverified 未验证',failed:'❌ failed 失败',
   skipped:'⏭ skipped 已跳过',cancelled:'⛔ cancelled 已取消',
-  interrupted:'⚠️ interrupted 已中断'};
+  interrupted:'⚠️ interrupted 已中断',needs_recovery:'⚠️ needs_recovery 待恢复核查'};
 function taskStateBadgeHtml(status){
   return '<span class="state-badge state-'+esc(status)+'">'
     +esc(TASK_STATE_LABELS[status]||status)+'</span>';}

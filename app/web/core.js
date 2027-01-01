@@ -6,7 +6,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='9.0.11'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='9.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
@@ -170,7 +170,8 @@ function validCheckpoint(t){
   if(!isObj(t)||!isObj(t.checkpoint))return null;
   var c=t.checkpoint;
   if(!Array.isArray(c.msgs)||!c.msgs.length)return null;
-  return {step:Math.max(0,+c.step||0),phase:String(c.phase||''),
+  if((+c.schemaVersion||1)>2)return null; /* 未来 schema 不猜 */
+  return {schemaVersion:+c.schemaVersion||1,step:Math.max(0,+c.step||0),phase:String(c.phase||''),
     snapId:String(c.snapId||t.snapId||''),
     toolLog:Array.isArray(c.toolLog)?c.toolLog.filter(function(x){
       return typeof x==='string'}).slice(-100):[],
@@ -181,7 +182,10 @@ function persistCheckpoint(run,msgs,phase){
   try{
     var pt=pendingTask();
     if(!pt||pt.kind!=='agent'||pt.text!==run.text)return false;
-    pt.checkpoint={step:run.step||0,phase:phase||run.phase||'',
+    pt.checkpoint={schemaVersion:2,taskId:run.taskId||pt.taskId||'',
+      goal:String(run.text||'').slice(0,1000),workspace:(typeof wsPath!=='undefined')?wsPath:'',
+      summary:(typeof v9017StructuredSummary==='function')?v9017StructuredSummary(run,msgs):null,
+      step:run.step||0,phase:phase||run.phase||'',
       detail:String(run.phaseDetail||'').slice(0,200),
       snapId:run.snapId||pt.snapId||'',
       toolLog:(run.toolLog||[]).slice(-100),

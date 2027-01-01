@@ -1,10 +1,10 @@
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
 let store={};const sb={console,Date,Math,JSON,localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v},wsPath:'/ws',toast:()=>{}};
-vm.createContext(sb);['v900.js','v901.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
+vm.createContext(sb);['v900.js','v901.js','v9014.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
 let run={taskId:'t1',cfg:{model:'m'},toolLog:[],step:0};
 let t=sb.v9SeqStart(run,'修改标题');assert.strictEqual(t.status,'RUNNING');assert(sb.v9SeqGet('t1'));
 sb.v9SeqPause(run);assert.strictEqual(sb.v9SeqGet('t1').status,'PAUSED');
-sb.v9SeqResume(run);run.step=3;sb.v9SeqFinish(run,'完成',{keep:false});assert.strictEqual(sb.v9SeqGet('t1').status,'SUCCEEDED');
+sb.v9SeqResume(run);run.step=3;sb.v9SeqFinish(run,'完成',{keep:false});assert.strictEqual(sb.v9SeqGet('t1').status,'VERIFYING');
 let run2={taskId:'t2',cfg:{},toolLog:[]};sb.v9SeqStart(run2,'x');sb.v9SeqFinish(run2,'(失败)',{keep:true,reason:'超时'});assert.strictEqual(sb.v9SeqGet('t2').status,'PAUSED');assert.strictEqual(sb.v9SeqGet('t2').error,'超时');
 assert.strictEqual(sb.v9SeqFromLt('WAITING_TOOL'),'RUNNING');
 assert(sb.v9SeqMigrateOld({text:'旧任务',startedAt:1}).migrated);

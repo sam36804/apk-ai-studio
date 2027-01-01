@@ -8,7 +8,13 @@ public class V4427JavaTest{
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v4427] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v4427] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  // 合成 dex：一方法内 1200 const-string 同串 + 700 invoke log(String)
  // + 300 invoke log(int) + 600 sget 同字段，验 xref 存储封顶计数
  static byte[] hotDex()throws Exception{
@@ -158,7 +164,7 @@ public class V4427JavaTest{
    for(String w:new String[]{"unified_search","dex_xref","dex_search",
      "dex_index","method_detail","smali_export","search_workspace","analyze"})
     assertTrue(main.contains("withHeavyLock(\""+w+"\""),"重型串行含 "+w);
-   int i=main.indexOf("private String unifiedSearchLocked");
+   int i=main.indexOf("String unifiedSearchLocked");
    String seg=main.substring(i,i+6000);
    assertTrue(seg.contains("catch (OutOfMemoryError e)")
     &&seg.contains("dexIndexCache.clear()")
@@ -168,7 +174,7 @@ public class V4427JavaTest{
    String wseg=main.substring(Math.max(0,w-2500),w);
    assertTrue(wseg.contains("catch (Throwable ignored)"),
     "flight-watchdog自身catch Throwable");
-   int sm=main.indexOf("private Boolean suMarkerKillAndCheck");
+   int sm=main.indexOf("Boolean suMarkerKillAndCheck");
    String smseg=main.substring(sm,main.indexOf("registerUnconfirmed",sm));
    assertTrue(smseg.contains("grc=$?")
     &&smseg.contains("if [ $grc -gt 1 ];then exit 2;fi;")
@@ -179,7 +185,7 @@ public class V4427JavaTest{
     &&main.contains("exportClassCapped")
     &&main.contains("methodDetailTextCapped"),
     "smali/methodDetail封顶接线");
-   int de=main.indexOf("private String dexError");
+   int de=main.indexOf("String dexError");
    String deseg=main.substring(de,de+900);
    assertTrue(deseg.contains("OutOfMemoryError")
     &&deseg.contains("dexIndexCache.clear()"),
@@ -192,11 +198,11 @@ public class V4427JavaTest{
     .contains("FIXTURE_APK=\"$FIXTURE_ABS\""),"run_all传FIXTURE_APK");
   });
   test("版本6.6.0/code142三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),
     "core版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-    &&bs.contains("VERSION_CODE:-168}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+    &&bs.contains("VERSION_CODE:-177}"),"build.sh版本");
   });
   System.out.println("V4427JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

@@ -115,6 +115,12 @@ function clGate(s,name,args,ws,limits,isWrite,olds){
   if(why&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
     clCap(s.refused,{at:Date.now(),tool:name,why:why},20);
     return {block:why+'，本条未执行。停止修改，向用户说明未解决的错误、已改内容和回滚方式'}}
+  /* 9.0.18 自动修复不得直接改签名/凭据文件，停下人工确认 */
+  if(s.failSince&&typeof v9018SensitivePath==='function'){
+    var tgts=clChanges(name,args,'',ws).map(function(c){return c.target})
+      .filter(function(x){return v9018SensitivePath(x)});
+    if(tgts.length){clCap(s.refused,{at:Date.now(),tool:name,why:'敏感文件 '+tgts.join('、')},20);
+      return {block:'自动修复不得直接修改签名/凭据文件 '+tgts.join('、')+'，本条未执行。停止并请求人工确认'}}}
   var weak=clWeakens(name,args,olds,ws);
   if(weak){
     clCap(s.refused,{at:Date.now(),tool:name,why:weak},20);
@@ -135,13 +141,17 @@ function clVerdict(name,text,status){
   /* 被拦截或前置条件不满足的调用没有执行，不能算作失败 */
   if(/^用户拒绝|打包已取消|^ERROR:[^\n]*(已取消|已拦截|未执行|未选择)/.test(text))return '';
   var bad=status==='failed'||text.indexOf('ERROR')===0||/\[状态: failed/.test(text);
-  if(name==='pack_apk')return bad?'fail':/产物路径: /.test(text)?'pass':'';
+  /* 9.0.14: pass 只认 verified 档位；partial/unverified 不算通过（返回 '' 非证据） */
+  var verified=status==='verified'||/\[状态: verified/.test(text);
+  if(name==='pack_apk')return bad?'fail':verified&&/产物路径: /.test(text)?'pass':'';
   if(name==='validate_changes'||name==='test_script'||name==='install_apk'||name==='launch_app')
-    return bad?'fail':/\[状态: verified/.test(text)?'pass':'';
-  if(name==='crash_analyze'){var m=text.match(/与目标包相关 (\d+) 条/);return m?(+m[1]?'fail':'pass'):''}
+    return bad?'fail':verified?'pass':'';
+  if(name==='crash_analyze'){var m=text.match(/与目标包相关 (\d+) 条/);
+    return m?(+m[1]?'fail':verified?'pass':''):''}
   if(name==='grab_logcat'){
+    if(text.indexOf('【最近崩溃段')>=0)return 'fail';
     if(text.indexOf('ERROR')===0||text.indexOf('当前包名未知')>=0)return '';
-    return text.indexOf('【最近崩溃段')>=0?'fail':'pass'}
+    return verified?'pass':''}
   return ''}
 /* 错误指纹：去掉哈希、时间戳、大小和耗时后的报错行，用来判断修复有没有进展。行号保留 */
 function clSignature(text){
@@ -164,9 +174,11 @@ function clObserve(s,name,args,result,status){
   var text=String(result==null?'':result),
     refused=status==='failed'||/^(用户拒绝|ERROR|\[状态: failed)|没有写入$/.test(text);
   s.seq++;
-  clCap(s.log,name+(refused?' ✗ ':' ✓ ')+clDetail(text).slice(0,120),200);
+  var tierMark=status==='verified'?' ✓ ':status==='partial'?' ◐ ':
+    status==='unverified'?' ? ':' ✗ ';
+  clCap(s.log,name+tierMark+clDetail(text).slice(0,120),200);
   var path=name==='pack_apk'&&text.match(/产物路径: (.+)/),sha=path&&text.match(/SHA-256: ([0-9a-f]{64})/);
-  if(path&&!/\[状态: failed/.test(text))clCap(s.artifacts,{path:path[1].trim(),sha:sha?sha[1]:''},20);
+  if(path&&['verified','partial','unverified'].indexOf(status)>=0)clCap(s.artifacts,{path:path[1].trim(),sha:sha?sha[1]:'',tier:status||'unverified'},20);
   if(CL_INVENTORY[name]&&!refused){s.reads++;if(!s.readSeq)s.readSeq=s.seq}
   if(name==='task_plan'&&/^结构化计划已保存/.test(text))s.planSteps=(args.steps||[]).length;
   if(name==='ask_user'&&!refused)clCap(s.asks,{q:String(args.question||'').slice(0,200),a:text.slice(0,200)},10);
@@ -180,8 +192,9 @@ function clObserve(s,name,args,result,status){
       clCap(s.rounds,{n:s.rounds.length+1,kind:f.kind,sig:f.sig,target:CL_CHECK_TEXT[f.kind]+'：'+f.detail,
         diffs:[],outcome:'进行中',startedAt:Date.now()},40)}
     changes.forEach(function(c){
-      clCap(s.mods,{seq:s.seq,tool:name,target:c.target,apk:c.apk,diff:c.diff},200);
+      clCap(s.mods,{seq:s.seq,tool:name,target:c.target,apk:c.apk,diff:c.diff,tier:status||'unverified'},200);
       if(s.roundOpen)clCap(s.rounds[s.rounds.length-1].diffs,c.target+'：'+c.diff,20)})}
+  if(typeof v9018Observe==='function')v9018Observe(s,name,args,text,status);
   var kind=CL_CHECKS[name],v=kind?clVerdict(name,text,status):'';
   if(!v)return;
   var check={seq:s.seq,kind:kind,tool:name,ok:v==='pass',at:Date.now(),

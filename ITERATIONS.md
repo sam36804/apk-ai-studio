@@ -1,3 +1,47 @@
+## v9.1.1（versionCode 177：拆 MainActivity 巨石，纯重构）
+- MainActivity 13106 行→875 行；ActivityProcessBase + Bridge 职责继承链 18 文件，行为零变化、桥清单 diff 为空。真机 NOT_TESTED。
+
+## v9.1.0（versionCode 176：全系统集成与发布门禁，任务书版本八）
+- 跨模块集成层（app/web/v910.js + Java Integration）：模块接口审计、同一 taskId/stepId/transactionId 贯穿一致性（VERIFIED 须证据 PASS、未知非幂等操作须 NEEDS_RECOVERY、UI 与持久化状态一致、迁移失败保留原数据）、端到端场景 A-G 判定（缺证据 NOT_RUN 不假 PASS）、压力有界性（日志/历史封顶、同工作区串行异区并行、队列超限拒绝）、正式发布门禁（P0/P1/回归/专项/真实 Magpie/真机/E2E/独立构建/凭据扫描任一非 PASS 即 BLOCKED 列明）。
+- 带 Eva v9.0.18 定版三处补修（JS+Java 同口径）：①命令 cwd `..` 穿越归一化后判界拒绝；②flavor release bundle（如 bundleFreeRelease）同 bundleRelease 人工门；③多 flavor 括号配对解析全识别（嵌套/字符串内括号不误报）。
+- cap-48。真机验收/真实 Magpie LIVE/多小时压力 NOT_TESTED，发布门禁因此如实 BLOCKED（见 TEST_REPORT_9.1.0.md），待 Eva/合作方真机与 LIVE 实测后才可宣称正式发布。
+
+## v9.0.18（versionCode 175：自主编译测试安装诊断修复闭环，任务书版本七）
+- 项目画像实查（settings/build.gradle/gradle.properties/AndroidManifest/modules/variants，未知明示）+ 受控构建命令：只从 Gradle Wrapper+任务白名单生成参数数组，任意 Shell/未知模块拒绝，发布签名任务人工确认；命令规格 cwd 工作区内、环境白名单、超时/输出上限/进程组终止、stdout/stderr 分流落日志文件。
+- 日志诊断提取失败任务/文件/行号/类别，解析不出保留原文不猜位置，退出码缺失标 UNVERIFIED 不合成；修复判定限轮数/耗时/改动范围/连续无进展，签名凭据文件与签名类错误停下人工，改前事务快照+差异审查（接 closedloop 账本，修复期敏感写入拦截）。
+- 分层测试 static/unit/module/integration/artifact/device 缺证据 NOT_RUN/UNVERIFIED；APK 产物与设备安装启动证据缺字段不 PASS，命令已发送不算成功；构建报告含源码版本/commit/命令/变体/退出码/耗时/产物 SHA-256/测试/失败项，接入交付报告。Java BuildLoop 同口径+只读桥 buildLoopProfile。
+- cap-48。真机安装启动/真实 Gradle 工程/Magpie NOT_TESTED（见 TEST_REPORT_9.0.18.md）。
+
+## v9.0.17（versionCode 174：长任务断点恢复与幂等，任务书版本六）
+- 非幂等工具 operationId 台账防重复（已完成复用、未知核查）、检查点 schema v2、恢复前核对工作区/未知操作、取消不可续跑、半截输出落检查点；带 Eva 熔断 half-open 补修。cap-48，真机 NOT_TESTED。
+
+## v9.0.16（versionCode 173：Magpie 多模型多 Key 流式，任务书版本五）
+- ProviderAdapter 层（app/web/v9016.js）：endpoint/provider/model/capabilities/authRef/timeout/priority 分离，候选通道=当前配置+已保存配置（多 Key/多端点，Key 在 Java Keystore 加密区）+同网关备用模型；日志/诊断只记 authRef+末四位掩码。
+- 故障先归因再动作：401/403/429 切备用 Key、404 换模型、400/422 不盲重试、5xx/CF/DNS/TLS/超时同网关备用耗尽后切异端点；流式已输出不切模型续写标 PARTIAL/UNVERIFIED；逻辑请求幂等键跨切换不变，已执行工具不重放。
+- 熔断器按通道记账防重试风暴（401/403 开路 10 分钟、其它 3 次开路指数翻倍、half-open 单探针、成功关闭）；设置新增连接诊断与健康检查（查 /models 且模型在列表才算健康）。
+- cap-48。真实 Magpie/CF 隧道/真机 NOT_TESTED（本机无凭证，见 TEST_REPORT_9.0.16.md 与 MAGPIE_INTEGRATION_REPORT.md）。
+
+## v9.0.15（versionCode 172：Java 文件级备份与恢复，任务书版本四）
+- 备份正文迁 Java 私有目录 transactions/，前端只留索引；容量/保留/清理/冲突/重启恢复齐。真机 NOT_TESTED。
+
+## v9.0.14（versionCode 171：状态机与事务语义统一，任务书版本三）
+- 四层状态分开（TaskState/StepState/ToolCallState/TransactionState，app/web/v9014.js 单一状态机+审计：旧态/新态/事件/证据引用，非法迁移明确报错并记拒绝记录）；任务终态 VERIFIED/PARTIAL/UNVERIFIED/FAILED/NEEDS_RECOVERY/CANCELLED，旧 SUCCEEDED 无证据口径迁移 UNVERIFIED，未知状态迁移 NEEDS_RECOVERY，绝不默认完成。
+- 收尾先 VERIFYING，证据独立复核后按终态判定表定稿两套任务状态（Java 长任务+v9 任务同判同落）；VERIFIED 须必需节点完成+证据 PASS+无 partial/unverified 工具档位。必需节点按目标定（纯写文件不强制打包/安装证据，实际打包后全必需含 apk_artifact）。
+- 工具档位显式允许列表贯穿 toolEnd/ToolObserved/ToolPost/BuildObserve：只有 verified 是成功，partial/unverified 不标节点 done、不生成 tool SUCCEEDED 证据、不满足步骤依赖；布尔 true 只降 unverified。闭环 pack/logcat pass 只认 verified；MCP partial 外部 isError 接口不变，内部状态永不按成功计。
+- 事务台账新增 FAILED/ROLLED_BACK/NEEDS_RECOVERY（TSV 列序不变，旧台账可读）；写后登记失败降 partial 并补 NEEDS_RECOVERY 行；启动对账孤儿 PREPARED；FileTransaction 冲突落 NEEDS_RECOVERY 标记；事务提交/任务完成/结果交付三事件分别记 journal。
+- 持久化先落库再更新镜像（ltMove），保存失败明示不假装；v9 任务存储损坏隔离保留原数据；重启中间态转 PAUSED/RECOVERING，running 步骤标 interrupted。
+- cap-48。真机/Magpie真实链路 NOT_TESTED（见 TEST_REPORT_9.0.14.md）。
+
+## v9.0.13（versionCode 170：证据验证系统修复，杜绝假完成）
+- 执行声明与独立验证证据分离：模型自述/verified 标签/旧式 {kind,summary} 证据一律不计 PASS；只有结构化 Evidence（schema=9013，含 evidenceId/taskId/stepId/transactionId/evidenceType/resource/observed/expected/timestamp/producer/verificationMethod）经白名单验证器逐字段校验通过才算。
+- 文件证据前后 SHA-256 由本地代码对实际字节计算（文本本地 SHA-256 复读、二进制/APK 走 Java fingerprint），新建文件 before 明确 absent 不伪造旧哈希；缺字段/文件不存在/哈希不匹配/跨 task 复用全部拒绝并返回结构化原因码。
+- 编译证据须退出码+构建任务+日志+产物路径/哈希；APK 须存在/大小/ZIP 与签名可解析；安装/启动须设备 SUCCESS+包名（安装另须 versionCode），命令已发送不算成功。
+- cap-48。真机/Magpie真实链路 NOT_TESTED（见 TEST_REPORT_9.0.13.md）。
+
+## v9.0.12（versionCode 169：方案B strict，改包落盘自动建快照，sam修Eva定版）
+
+- 13处改包落盘 captureCheckedStrict：无active自动建快照，失败/区外 fail-closed 未落盘；activeSnapshotInfo 桥标注可回滚。真机未验。
+
 ## v9.0.11（versionCode 168：定版复审修复）
 - 改包工具入事务账本（无快照阻止/evidence/回滚整快照）、证据状态一致、备份落盘核验、logcat 崩溃进 ANALYZING、公开版去名。cap-48。真机未验，见 TEST_REPORT_9.0.11.md。
 

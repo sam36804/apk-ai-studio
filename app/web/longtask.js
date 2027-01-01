@@ -8,20 +8,29 @@ function ltCall(op,a){
   return r.data===''?null:JSON.parse(r.data)}
 /* 只影响展示和审计的写入：失败提示一次，不中断任务 */
 function ltNote(run,op,a){
-  if(!ltOn()||!run.taskId)return;
-  try{ltCall(op,Object.assign({id:run.taskId},a))}
-  catch(e){if(!run._ltFailed){run._ltFailed=true;toast('任务记录写入失败：'+e.message)}}}
-function ltMove(run,status,reason){
-  if(!ltOn()||run.ltStatus===status)return;
-  run.ltStatus=status;ltNote(run,'move',{status:status,reason:reason||''})}
+  if(!ltOn()||!run.taskId)return false;
+  try{ltCall(op,Object.assign({id:run.taskId},a));return true}
+  catch(e){if(!run._ltFailed){run._ltFailed=true;toast('任务记录写入失败：'+e.message)}return false}}
+/* 9.0.14: 先落可靠存储再更新内存镜像；落库失败不短路、不假装已更新，
+ * 返回 false 且镜像保持旧态，后续同态 move 可重试。 */
+function ltMove(run,status,reason,evidenceRef){
+  if(!ltOn()||run.ltStatus===status)return true;
+  try{var r=ltCall('move',{id:run.taskId,status:status,reason:reason||'',
+    evidenceRef:evidenceRef||''});
+    if(r&&r.ok===false)throw new Error(r.error||'非法状态迁移')}
+  catch(e){run._ltMoveError=String(e&&e.message||e);
+    if(typeof toast==='function')toast('任务状态保存失败（未更新）：'+run._ltMoveError);
+    return false}
+  run.ltStatus=status;run._ltMoveError='';return true}
 
 function ltStart(run,resumeId){
   if(!ltOn())return;
   run.taskId=resumeId||'t'+Date.now().toString(36)+(++seq);
   run.ledger={};
   if(resumeId){ltMove(run,'RECOVERING','用户继续任务');return}
-  ltNote(run,'create',{title:run.text.slice(0,80),goal:run.text,ws:wsPath,pkg:knownPkg()||'',
-    policy:aiModelCfg().auto?'自动切换备用模型':'固定模型',model:run.cfg.model});
+  if(!ltNote(run,'create',{title:run.text.slice(0,80),goal:run.text,ws:wsPath,pkg:knownPkg()||'',
+    policy:aiModelCfg().auto?'自动切换备用模型':'固定模型',model:run.cfg.model})){
+    run._ltFailed=true;return}
   ltMove(run,'RUNNING')}
 
 /* ---- 工具台账 ---- */
@@ -51,27 +60,49 @@ window.__toolProgress=function(t){if(agentRun&&agentRun.statusEl)agentRun.status
 function ltToolRun(run,n,exec){
   if(!ltOn()||!run.taskId)return exec().then(function(r){packCount(run,n.name,parseResult(r),String(r));return r});
   var key=run.ledger[n.id];
-  try{ltCall('toolBegin',Object.assign({id:run.taskId,callId:key,name:n.name,args:n.call.function.arguments},ltToolSpec(n.name,n.args)))}
+  /* 9.0.17 intent 先落台账（含 operationId）再执行；台账说重复就不执行 */
+  var cls=(typeof v9017ClassifyTool==='function')?v9017ClassifyTool(n.name)
+    :{category:'other_write',readOnly:!toolIsWrite(n.name)};
+  var opId=(typeof v9017OperationId==='function')
+    ?v9017OperationId(run.taskId,run.step,n.name,n.args):'';
+  n.operationId=opId;
+  try{var begin=ltCall('toolBegin',Object.assign({id:run.taskId,callId:key,name:n.name,
+      args:n.call.function.arguments,operationId:opId,category:cls.category},
+      ltToolSpec(n.name,n.args)));
+    if(begin&&begin.duplicate){
+      if(begin.action==='REUSE')
+        return Promise.resolve('OK\n[幂等台账] '+n.name+' 同一步同参数已完成（operationId='+
+          opId+'），复用上次结果，没有重复执行。\n'+String(begin.result||'').slice(0,2000));
+      return Promise.resolve('ERROR: [幂等台账] '+n.name+' 上次结果未知（状态 '+
+        begin.status+'，operationId='+opId+'），未重复执行。先用只读工具核查现状，'+
+        '确认未生效并换一步再重做，不要直接重复。')}}
   catch(e){return Promise.resolve('ERROR: 工具台账写入失败，未执行 '+n.name+'：'+e.message)}
   ltMove(run,'WAITING_TOOL');
-  function end(text,ok){ltNote(run,'toolEnd',{callId:key,ok:ok,result:aiRedact(text)})}
+  function end(text,tier){ltNote(run,'toolEnd',{callId:key,tier:tier,
+    ok:tier==='verified',result:aiRedact(text)})}
   return exec().then(function(r){
     var text=String(r),pr=parseResult(text);
     packCount(run,n.name,pr,text);
-    end(text,pr.status!=='failed'&&text.indexOf('ERROR')!==0);if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,pr.status!=='failed'&&text.indexOf('ERROR')!==0,text);
+    var tier=(typeof v9014ToolTier==='function')?v9014ToolTier(text):pr.status;
+    end(text,tier);if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,tier,text);
     if(n.name==='pack_apk'){
       var m=text.match(/产物路径: (.+)/);
-      if(m)ltNote(run,'artifact',{path:m[1].trim(),kind:'apk'})}
-    return r},function(e){end('ERROR: '+((e&&e.message)||e),false);throw e})}
+      if(m&&tier!=='failed')ltNote(run,'artifact',{path:m[1].trim(),kind:'apk'})}
+    return r},function(e){end('ERROR: '+((e&&e.message)||e),'failed');
+      if(typeof v9014RecordToolTier==='function')v9014RecordToolTier(run,n.name,'failed');
+      throw e})}
 
 /* ---- 检查点 ---- */
 function ltCheckpoint(run,msgs,boundary){
   if(typeof v9SeqCheckpoint==='function')v9SeqCheckpoint(run,msgs,boundary);
   if(!ltOn()||!run.taskId)return;
   ltSyncPlan(run);
-  ltNote(run,'checkpoint',{boundary:boundary,data:{step:run.step,msgs:sanitizeCheckpointMsgs(msgs),
+  var ckData={step:run.step,msgs:sanitizeCheckpointMsgs(msgs),
     toolLog:run.toolLog.slice(-100),snapId:run.snapId,model:run.cfg.model,modelSwitches:run.modelSwitches,
-    ledger:run.ledger,cl:run.cl,plan:ltPlan(run),since:run.ltSince,workMode:run.workMode,injects:run.pendingInject.slice()}});
+    ledger:run.ledger,cl:run.cl,plan:ltPlan(run),since:run.ltSince,workMode:run.workMode,injects:run.pendingInject.slice()};
+  if(typeof v9017CheckpointEnvelope==='function')
+    ckData=v9017CheckpointEnvelope(run,msgs,boundary,ckData);
+  ltNote(run,'checkpoint',{boundary:boundary,data:ckData});
   ltNote(run,'update',{model:run.cfg.model,current_step:'第 '+run.step+' 步'})}
 /* 计划按工作区存，上一个任务留下的不算本任务的 */
 function ltPlan(run){var p=taskPlanV35();return p&&Array.isArray(p.steps)&&p.createdAt>=run.ltSince?p:null}
@@ -117,7 +148,23 @@ function ltHydrate(t){
   if(!ltOn()||!t.taskId)return t;
   var ck=ltCall('lastCheckpoint',{id:t.taskId});
   if(!ck)return t;
-  var d=ck.data,r=ltRecover(t.taskId,d);
+  var d=ck.data;
+  /* 9.0.17 恢复前核对：schema 迁移/工作区/未知非幂等操作 */
+  if(typeof v9017MigrateCheckpoint==='function'){
+    var mig=v9017MigrateCheckpoint(d);
+    if(!mig.ok){toast('恢复核查：'+mig.error);return t}
+    d=mig.data}
+  var plan=null;
+  try{var rp=ltCall('recoverPlan',{id:t.taskId});
+    if(typeof v9017RecoveryPlan==='function')
+      plan=v9017RecoveryPlan({status:rp.status,ws:rp.workspace},d,
+        rp.unknownOps||[],(typeof wsPath!=='undefined')?wsPath:'');
+    if(plan&&plan.action==='none'){toast('恢复核查：'+plan.reason);return t}
+    if(plan&&(plan.action==='needs_recovery'||plan.action==='verify_first'))
+      toast('恢复核查：'+plan.reason);
+  }catch(e){}
+  var r=ltRecover(t.taskId,d);
+  if(plan&&plan.reason)r.notes.unshift(plan.reason);
   if(r.notes.length)toast('恢复核查：'+r.notes.join('；'));
   if(d.cl){
     r.applied.forEach(function(x){clRecovered(d.cl,x)});
@@ -133,7 +180,9 @@ function ltFinish(run,finalText,disp){
   if(run.discard)ltMove(run,'CANCELLED','用户清空对话');
   else if(!disp.keep){
     if(run.ltStatus==='WAITING_TOOL'||run.ltStatus==='RECOVERING')ltMove(run,'RUNNING');
-    ltMove(run,run.clFailed?'FAILED':'SUCCEEDED',run.clFailed)}
+    /* 9.0.14: 答完先 VERIFYING，证据门异步定稿终态，不直接 SUCCEEDED */
+    ltMove(run,run.clFailed?'FAILED':'VERIFYING',
+      run.clFailed||'Agent答完，证据独立复核定稿')}
   else{ltNote(run,'update',{error:disp.reason});ltMove(run,'PAUSED',disp.reason)}}
 
 /* 启动时：上次没有正常结束的任务转为恢复中，并把检查点交给「继续任务」 */
@@ -161,6 +210,10 @@ function resumeAgent(){
 function ltResume(id){
   if(agentRun){toast('先等当前任务结束');return}
   var t=ltCall('list').filter(function(x){return x.id===id})[0],pt=pendingTask();
+  /* 9.0.17 取消/已验证是终态，不可当暂停续跑 */
+  if(t&&(t.status==='CANCELLED'||t.status==='VERIFIED')){
+    toast(t.status==='CANCELLED'?'任务已取消，不能续跑（新建任务重做）':'任务已验证完成，无需续跑');
+    return}
   if(pt&&!pt.taskId&&!confirm('会替换旧版留下的一条中断记录，继续？'))return;
   if(!pt||pt.taskId!==id)persistPendingTask({kind:'agent',agent:true,taskId:id,text:t.goal,wsPath:t.ws,pkg:t.pkg,startedAt:t.created_at});
   switchPage('chat');resumePendingTask()}
@@ -223,21 +276,23 @@ function ltContext(run,msgs,cfg,toolChars){
 
 /* ---- 任务中心列表 ---- */
 var LT_TEXT={DRAFT:'草稿',PLANNED:'已计划',RUNNING:'执行中',WAITING_MODEL:'等待模型',WAITING_TOOL:'执行工具',PAUSED:'已暂停',
-  RECOVERING:'待恢复',SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已取消'};
+  RECOVERING:'待恢复',VERIFYING:'证据复核中',VERIFIED:'已验证完成',PARTIAL:'部分完成',
+  UNVERIFIED:'未验证',NEEDS_RECOVERY:'待恢复核查',
+  SUCCEEDED:'已完成（旧版，未验证）',FAILED:'失败',CANCELLED:'已取消'};
 function ltRenderList(){
   var el=$('taskListOut');if(!el)return;
   if(!ltOn()){el.textContent='当前安装包没有任务库';return}
   $('taskKeepDays').value=ltKeepDays();$('taskDeadlineH').value=taskDeadlineMs()/3600000;
   var list;try{list=ltCall('list')}catch(e){el.textContent='读取失败：'+e.message;return}
   el.innerHTML=list.map(function(t){
-    var live=!!(agentRun&&agentRun.taskId===t.id),done=t.status==='SUCCEEDED';
+    var live=!!(agentRun&&agentRun.taskId===t.id),done=t.status==='VERIFIED';
     function btn(fn,text){return '<button class="ghost" onclick="'+fn+'(\''+esc(t.id)+'\')">'+text+'</button>'}
     return '<div style="padding:10px 0;border-bottom:1px solid var(--line)"><b>'+esc(t.title)+'</b><div class="small">'+LT_TEXT[t.status]+
       (t.steps_total?' · 步骤 '+t.steps_done+'/'+t.steps_total:'')+(t.current_step?' · '+esc(t.current_step):'')+
       ' · '+esc(aiModelLabel(t.model))+' · '+esc(taskTimeText(t.updated_at))+
       (live&&agentRun.statusEl?'<br>'+esc(agentRun.statusEl.textContent):'')+
-      (t.error&&!done?'<br>最近错误：'+esc(t.error.slice(0,200)):'')+'</div><div class="row" style="margin-top:6px">'+
-      (live||done?'':btn('ltResumeUi','继续'))+(t.report?btn('ltReportUi','交付报告'):'')+btn('ltLogUi','日志与产物')+btn('ltExportUi','导出')+(live?'':btn('ltDeleteUi','删除'))+'</div></div>'}).join('')||'还没有任务'}
+      ((t.error&&!done)?'<br>最近错误：'+esc(t.error.slice(0,200)):'')+'</div><div class="row" style="margin-top:6px">'+
+      (live||done||t.status==='CANCELLED'?'':btn('ltResumeUi','继续'))+(t.report?btn('ltReportUi','交付报告'):'')+btn('ltLogUi','日志与产物')+btn('ltExportUi','导出')+(live?'':btn('ltDeleteUi','删除'))+'</div></div>'}).join('')||'还没有任务'}
 function ltTry(fn){try{return fn()}catch(e){toast(e.message)}}
 function ltResumeUi(id){ltTry(function(){ltResume(id)})}
 function ltLogUi(id){ltTry(function(){
@@ -278,7 +333,7 @@ function clRunTool(run,n){
     var g=clGate(run.cl,n.name,args,wsPath,clLimits(run),toolIsWrite(n.name),olds);
     if(g.block)return 'ERROR: '+g.block;
     return g.confirm&&!confirm(g.confirm+'\n确定执行？')
-      ?'用户拒绝（'+g.confirm+'未执行）':(typeof v9SeqToolPre==='function'?v9SeqToolPre(run,{name:n.name,args:args}).then(function(block){return block||runToolAsync(n.name,args,run).then(function(rr){var okp=parseResult(rr).status!=='failed'&&String(rr).indexOf('ERROR')!==0;return (typeof v9SeqToolPost==='function'?v9SeqToolPost(run,{name:n.name,args:args},okp):Promise.resolve()).then(function(){return rr})})}):runToolAsync(n.name,n.args,run))}).then(function(r){
+      ?'用户拒绝（'+g.confirm+'未执行）':(typeof v9SeqToolPre==='function'?v9SeqToolPre(run,{name:n.name,args:args}).then(function(block){return block||runToolAsync(n.name,args,run).then(function(rr){var tierp=(typeof v9014ToolTier==='function')?v9014ToolTier(rr):parseResult(rr).status;return (typeof v9SeqToolPost==='function'?v9SeqToolPost(run,{name:n.name,args:args},tierp):Promise.resolve()).then(function(){return rr})})}):runToolAsync(n.name,n.args,run))}).then(function(r){
     clObserve(run.cl,n.name,args,r,parseResult(r).status);
     var shot=n.name==='screenshot'&&String(r).match(/截图已保存: (.+?) \(\d+ 字节\)/);
     if(shot)run.image=shot[1];
@@ -312,7 +367,8 @@ function clFinish(run,finalText,disp){
   if(run.discard)return;
   var s=run.cl,ctx={snapId:run.snapId,plan:(ltPlan(run)||{}).steps,review:run.reviewVerdict};
   var result=clResult(s,clStages(s,ctx)),open=clOpenFailures(s);
-  var report=aiRedact(clReport(s,ctx));
+  run.clResult=result;run.clStages=clStages(s,ctx);
+  var report=aiRedact(clReport(s,ctx));run.clReportText=report;run.clFinalText=finalText;
   run.clFailed=open.length?'验收未通过：'+open.map(function(c){return CL_CHECK_TEXT[c.kind]+'失败'}).join('、'):'';
   ltNote(run,'update',{report:(report+'\n\n## 模型的最后回复（未经核实）\n'+aiRedact(String(finalText))).slice(0,30000)});
   if(result==='readonly')return;

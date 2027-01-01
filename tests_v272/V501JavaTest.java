@@ -5,7 +5,14 @@ public class V501JavaTest{
  static int pass=0,fail=0;interface Body{void run()throws Exception;}
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v501] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v501] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
- static String src(String p)throws Exception{return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+ static String src(String p)throws Exception{
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static final long M=1024L*1024;
  public static void main(String[] a){
   test("重型守卫临界拒绝口径",()->{
@@ -37,7 +44,7 @@ public class V501JavaTest{
   });
   test("守卫拒绝不回退接线",()->{
    String s=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
-   assertTrue(s.contains("private String heavyGate(String what)"),"入口守卫");
+   assertTrue(s.contains("String heavyGate(String what)"),"入口守卫");
    assertTrue(s.contains("String gate = heavyGate(what);"),"重型锁入口过守卫");
    assertTrue(s.contains("heavyGate(\"smali_patch\")"),"smali_patch过守卫");
    int guards=s.split("isGuardRefusal",-1).length-1;
@@ -65,12 +72,12 @@ public class V501JavaTest{
    assertTrue(chat.contains("_appsInFlight"),"JS在途合并apps");
   });
   test("版本6.6.0/code142一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-168}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-177}"),"build版本码");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-       .contains("闪退记录 v9.0.11"),"飞行记录版本");
+       .contains("闪退记录 v9.1.1"),"飞行记录版本");
   });
   System.out.println("V501: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

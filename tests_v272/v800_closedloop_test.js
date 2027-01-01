@@ -31,7 +31,7 @@ test('改后未打包就说完成：要求补做，打包后报告列出证据�
   const r = await agent([call('list_dir', {}, 'r1'), edit('smali/a.smali', 1), ['text', '已完成'], pack(1), 'text'], { packs: [packed] });
   const nudge = r.g.log[3].messages.filter(m => m.role === 'user').pop().content;
   assert(/【验收检查】/.test(nudge) && /没有打包验证/.test(nudge), nudge);
-  assert.strictEqual(r.task.status, 'SUCCEEDED');
+  assert(await until(() => r.task.status === 'PARTIAL'), r.task.status); /* 打包已验但未安装/证据未独立复核 */
   for (const h of ['用户目标', '阶段验收', '实际执行步骤', '修改文件清单', '关键改动摘要', '构建命令和结果', '测试项目和结果',
     '生成产物与 SHA-256', '已知问题', '未完成事项', '风险与回滚方式', '使用的模型及切换记录', '失败和恢复记录'])
     assert(r.report.includes('## ' + h), '报告缺 ' + h);
@@ -87,7 +87,7 @@ test('全部阶段有证据时报告为已验证完成', async () => {
     call('task_step', { id: 's1', status: 'done', output: '已打包安装' }, 'st'), 'text'],
     { packs: [packed], bridge: m => m === 'installApk' ? ok : undefined });
   assert(/^# 交付报告：已验证完成/.test(r.report), r.report.slice(0, 1500));
-  assert.strictEqual(r.task.status, 'SUCCEEDED');
+  assert(await until(() => r.task.status === 'UNVERIFIED'), r.task.status); /* 闭环已验但证据未独立复核，不标 VERIFIED */
 });
 test('修复期间新建测试文件放行，覆盖后断言变少则拦截', async () => {
   const files = { '/ws/tests/Old.java': 'assertTrue(a); assertTrue(b);' };
@@ -111,7 +111,7 @@ test('v7.9 的检查点没有账本字段，也能继续', async () => {
   const c = load({ store: r.c.store, secrets: r.c.secrets, sync: { taskOp: r.s.taskOp } });
   c.sb.wsPath = '/ws'; c.sb.ltResume(r.task.id);
   assert(await until(() => !c.sb.agentRun && g.log.length)); g.close();
-  assert.strictEqual(r.s.db.tasks[r.task.id].status, 'SUCCEEDED');
+  assert(await until(() => r.s.db.tasks[r.task.id].status === 'UNVERIFIED'), r.s.db.tasks[r.task.id].status);
 });
 test('平时改测试要用户确认，拒绝则不执行', async () => {
   let asked = '';

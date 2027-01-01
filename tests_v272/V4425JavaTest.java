@@ -6,7 +6,13 @@ public class V4425JavaTest{
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v4425] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v4425] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static File tmpDir()throws Exception{
   File d=Files.createTempDirectory("flight").toFile();d.deleteOnExit();return d;}
  public static void main(String[] a){
@@ -84,11 +90,11 @@ public class V4425JavaTest{
    assertTrue(tpl.contains("闪退记录")&&tpl.contains("flightExportUi()"),
     "我的页导出卡");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='9.0.11'")
+   assertTrue(core.contains("APP_VERSION='9.1.1'")
     &&core.contains("flightLogJs"),"core版本+JS异常记录");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-    &&bs.contains("VERSION_CODE:-168}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+    &&bs.contains("VERSION_CODE:-177}"),"build.sh版本");
   });
   System.out.println("V4425JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

@@ -28,6 +28,7 @@ function v9SeqModelUsage(run,rec){
  t.models=t.models||[];t.models.push({model:rec.model,status:rec.status,ms:rec.ms||0,category:rec.category||'',usage:rec.usage||null,at:Date.now()});
  t.evidence=t.evidence||[];t.evidence.push({kind:rec.status==='SUCCEEDED'?'executed':'failed',summary:'模型 '+rec.model+' '+rec.status,at:Date.now()});
  v9SeqPut(t)}
-/* Key轮换：Key存Java安全区，JS不持有多Key明文；轮换由Magpie服务端多Key池完成，工坊侧只记录401/429并切换模型/重试，不伪造本地轮换。 */
-function v9SeqKeyPolicy(status){if(status===401||status===403)return{action:'stop',reason:'Key失效，停止并提示用户更新，不盲重试'};
- if(status===429)return{action:'switch_or_wait',reason:'限流，服务端Key池轮换或切模型'};return{action:'retry',reason:'按分类重试'}}
+/* Key轮换（9.0.16）：多 Key 来自已保存配置，Key 存 Java Keystore 加密区；
+ * 401/403/429 先切备用 Key（v9016PickSwitch），无备用才停下/退避。 */
+function v9SeqKeyPolicy(status){if(status===401||status===403)return{action:'switch_key',reason:'Key失效，先切备用 Key，无备用停下提示更新'};
+ if(status===429)return{action:'switch_key',reason:'限流，优先切备用 Key，其次切模型并遵守 Retry-After'};return{action:'retry',reason:'按分类重试'}}

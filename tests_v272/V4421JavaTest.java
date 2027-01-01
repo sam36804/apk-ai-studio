@@ -45,7 +45,9 @@ public class V4421JavaTest{
    assertTrue(chat.contains("readFileRange',[path,0,65536]"),"编辑器首段64KB");
    assertTrue(chat.contains("diff 不可比"),"write_file截断标不可比");
    String main=new String(Files.readAllBytes(new File(
-     "app/src/com/lvmancang/apkaistudio/MainActivity.java").toPath()),"UTF-8");
+     "app/src/com/lvmancang/apkaistudio/MainActivity.java").toPath()),"UTF-8")
+     +new String(Files.readAllBytes(new File(
+     "app/src/com/lvmancang/apkaistudio/BridgeCore.java").toPath()),"UTF-8");
    assertTrue(main.contains("trimBridgeResult"),"桥层结构化截断");
    assertTrue(!main.contains("JSONObject.quote(MemoryGuard.truncateForWebView("),
      "桥回调不再硬切JSON");

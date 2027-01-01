@@ -4,7 +4,14 @@ public class V750McpSwitchFixTest{
  static int pass=0,fail=0;interface Body{void run()throws Exception;}
  static void test(String n,Body b){try{b.run();pass++;System.out.println("PASS [v750] "+n);}catch(Throwable e){fail++;System.out.println("FAIL [v750] "+n+" :: "+e);}}
  static void ok(boolean c,String m){if(!c)throw new AssertionError(m);}
- static String src(String p)throws Exception{return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+ static String src(String p)throws Exception{
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static byte[] zipEntry(String apk,String name)throws Exception{
   ZipFile z=new ZipFile(apk);try{ZipEntry e=z.getEntry(name);
    ok(e!=null,"fixture has "+name);InputStream in=z.getInputStream(e);

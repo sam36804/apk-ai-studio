@@ -6,6 +6,10 @@ import java.util.*;
  * 终态 DONE/FAILED/CANCELLED 不可逆；DONE 只能从 VERIFYING 进入且须有
  * VERIFY_PASS 验证证据（防假 DONE）；断点序列化带 SHA-256 校验和，
  * 恢复时严格校验字段/迁移链/证据，任何不一致直接拒绝，不猜测修复。 */
+/* 9.0.14 退役：第三套状态口径，生产代码无调用方，不得新接线。
+ * 生产任务状态以 TaskRules（Java 长任务）+ v9014.js（JS 四层）为准；
+ * 本类仅保留历史纯逻辑测试，DONE 须 VERIFY_PASS 纪律已并入 VERIFIED。 */
+@Deprecated
 public final class TaskStateMachine{
  private TaskStateMachine(){}
  public enum State{CREATED,PLANNED,RUNNING,PAUSED,WAITING_USER,VERIFYING,DONE,FAILED,CANCELLED,INTERRUPTED}

@@ -120,8 +120,14 @@ final class FileTransaction {
             else put(i, ".old", target, it[1]);
         }
         if (interrupted) Thread.currentThread().interrupt();
-        if (!conflict.isEmpty())
-            return "以下文件期间被其他操作改过，未还原，备份在 " + dir + "：" + conflict;
+        if (!conflict.isEmpty()) {
+            // 9.0.14 冲突不只是消息串：落 NEEDS_RECOVERY 标记供核查/审计
+            try { write(new File(dir, "NEEDS_RECOVERY"),
+                    ("state=NEEDS_RECOVERY\nconflict=" + conflict + "\n")
+                            .getBytes("UTF-8")); } catch (Exception ignored) {}
+            return "NEEDS_RECOVERY 以下文件期间被其他操作改过，未还原，备份在 "
+                    + dir + "：" + conflict;
+        }
         close();
         return "";
     }

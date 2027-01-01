@@ -13,7 +13,13 @@ public class V520CaptureTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v520] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static String entriesJson(){
   return "[{\"url\":\"https://ads.example.com/ad?id=9\",\"host\":\"ads.example.com\","
    +"\"path\":\"/ad\",\"method\":\"GET\",\"status\":200,\"count\":3,"
@@ -210,7 +216,7 @@ public class V520CaptureTest {
     assertTrue(tpl.contains("构建变体锁定")
      &&!tpl.contains("id=\"capMode\""),"口径锁定无下拉");
     String core=src("app/web/core.js");
-    assertTrue(core.contains("APP_VERSION='9.0.11'"),"APP_VERSION");
+    assertTrue(core.contains("APP_VERSION='9.1.1'"),"APP_VERSION");
     assertTrue(core.contains("capture:'抓包定位屏蔽'"),"页标题");
     String chat=src("app/web/chat.js");
     assertTrue(chat.contains("function openCapture()"),"openCapture");
@@ -220,8 +226,8 @@ public class V520CaptureTest {
     assertTrue(main.contains("withHeavyLock(\"capture_locate\""),"定位走重型锁");
     assertTrue(main.contains("public String captureRevoke"),"桥撤销");
     String bs=src("build.sh");
-    assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-     &&bs.contains("VERSION_CODE:-168}"),"build版本");
+    assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+     &&bs.contains("VERSION_CODE:-177}"),"build版本");
    }catch(Exception e){throw new AssertionError(e);}
   });
   System.out.println("V520: "+pass+" pass / "+fail+" fail");

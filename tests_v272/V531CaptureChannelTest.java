@@ -10,7 +10,13 @@ public class V531CaptureChannelTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v531] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static CaptureBlock.HubItem item(String author,String note){
   CaptureBlock.HubItem it=new CaptureBlock.HubItem();
   it.id="cap123";it.name="capture-20261228.json";it.title="[capture] x";
@@ -126,7 +132,7 @@ public class V531CaptureChannelTest {
    assertTrue(main.contains("hubDownloadUrl(base, it.id)"),"下载URL无令牌");
    assertTrue(main.contains("buildPullPreview(it, text, pkg, byId)"),"预览构建");
    assertTrue(main.contains("没有待确认的拉取预览"),"无预览确认拒绝");
-   assertTrue(main.contains("captureClearPending();\n                if (!confirm)"),"取消清暂存");
+   assertTrue(main.contains("captureClearPending();\n            if (!confirm)"),"取消清暂存");
    // 令牌不硬编码/不进日志：无 token=字面值、无 flightLog/Log 带 token 变量
    assertTrue(!main.matches("(?s).*token=[A-Za-z0-9_\\-]{8,}.*"),"无硬编码令牌");
    assertTrue(!main.contains("flightLogSync(\"CAPTURE\"")
@@ -142,12 +148,12 @@ public class V531CaptureChannelTest {
    assertTrue(tpl.contains("无默认")&&tpl.contains("X-Capture-Token"),"设置说明");
   });
   test("版本6.6.0/code142一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-    &&bs.contains("VERSION_CODE:-168}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+    &&bs.contains("VERSION_CODE:-177}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v9.0.11"),"飞行记录版本");
+    .contains("闪退记录 v9.1.1"),"飞行记录版本");
   });
   System.out.println("V531: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

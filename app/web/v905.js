@@ -21,7 +21,8 @@ function v9SeqTimeoutClass(cat){
  return{kind:'other',retry:false,unknown:true}}
 function v9SeqResumeDecision(task){
  if(!task)return{action:'none',reason:'无任务'};
- if(task.status==='SUCCEEDED'||task.status==='CANCELLED')return{action:'none',reason:'已终态'};
+ if(task.status==='VERIFIED'||task.status==='CANCELLED')return{action:'none',reason:'已终态'};
+ if(task.status==='NEEDS_RECOVERY'||task.recovery==='NEEDS_RECOVERY')return{action:'verify_first',reason:'不确定副作用先核查'};
  var unknown=(task.plan&&task.plan.nodes||[]).filter(function(n){return n.status==='unknown'});
  if(unknown.length)return{action:'verify_first',reason:'未知节点先核查:'+unknown.map(function(n){return n.id}).join(',')};
  if(task.checkpoint)return{action:'resume',fromStep:task.checkpoint.step,reason:'从检查点继续，不重做已成功非幂等'};
@@ -33,7 +34,13 @@ function v9SeqRecoveryReport(task){
   ' 证据 '+(task&&task.evidence?task.evidence.length:0)+' 条'}
 function v9SeqBootRecover(){
  var list=v9SeqLoad(),changed=0;
- list.forEach(function(t){if(t.status==='RUNNING'){t.status='PAUSED';t.history=t.history||[];
-  t.history.push({from:'RUNNING',to:'PAUSED',at:Date.now(),reason:'应用重启，运行中任务转待恢复'});changed++}});
+ list.forEach(function(t){
+  var from=t.status,to=null,why='';
+  if(['CREATED','ANALYZING','PLANNING','WAITING_APPROVAL','RUNNING','WAITING_MODEL','WAITING_TOOL','PAUSING','VERIFYING','RECOVERING'].indexOf(from)>=0){
+    to=t.recovery==='NEEDS_RECOVERY'?'NEEDS_RECOVERY':'PAUSED';why='应用重启，中间态转待恢复（不原样卡死）'}
+  else if(from==='SUCCEEDED'){to='UNVERIFIED';why='旧版 SUCCEEDED 无证据口径，迁移 UNVERIFIED'}
+  else if(typeof V9_STATES!=='undefined'&&V9_STATES.indexOf(from)<0){to='NEEDS_RECOVERY';why='未知旧状态迁移 NEEDS_RECOVERY，不默认完成'}
+  if(to&&to!==from){t.status=to;t.history=t.history||[];
+   t.history.push({from:from,to:to,at:Date.now(),reason:why,result:'MIGRATED'});changed++}});
  if(changed)v9SeqSave(list);return changed}
 if(typeof document!=='undefined')try{v9SeqBootRecover()}catch(e){}

@@ -32,16 +32,23 @@ public class V780TaskRulesTest {
 
     public static void main(String[] a) throws Exception {
         final Map<Status, List<Status>> want = new HashMap<Status, List<Status>>();
-        want.put(Status.DRAFT, Arrays.asList(Status.PLANNED, Status.RUNNING, Status.PAUSED, Status.FAILED, Status.CANCELLED));
-        want.put(Status.PLANNED, Arrays.asList(Status.RUNNING, Status.PAUSED, Status.FAILED, Status.CANCELLED));
-        want.put(Status.RUNNING, Arrays.asList(Status.WAITING_MODEL, Status.WAITING_TOOL, Status.RECOVERING, Status.SUCCEEDED, Status.PAUSED, Status.FAILED, Status.CANCELLED));
-        want.put(Status.WAITING_MODEL, Arrays.asList(Status.RUNNING, Status.WAITING_TOOL, Status.RECOVERING, Status.SUCCEEDED, Status.PAUSED, Status.FAILED, Status.CANCELLED));
-        want.put(Status.WAITING_TOOL, Arrays.asList(Status.RUNNING, Status.WAITING_MODEL, Status.RECOVERING, Status.PAUSED, Status.FAILED, Status.CANCELLED));
-        want.put(Status.PAUSED, Arrays.asList(Status.RECOVERING, Status.RUNNING, Status.FAILED, Status.CANCELLED));
-        want.put(Status.RECOVERING, Arrays.asList(Status.RUNNING, Status.WAITING_MODEL, Status.WAITING_TOOL, Status.PAUSED, Status.FAILED, Status.CANCELLED));
-        want.put(Status.FAILED, Arrays.asList(Status.RECOVERING));
-        want.put(Status.CANCELLED, Arrays.asList(Status.RECOVERING));
-        want.put(Status.SUCCEEDED, Arrays.<Status>asList());
+        // 9.0.14 终态语义：VERIFYING 定稿 VERIFIED/PARTIAL/UNVERIFIED/NEEDS_RECOVERY，
+        // SUCCEEDED 仅旧迁移，VERIFIED/CANCELLED 不可逆
+        want.put(Status.DRAFT, Arrays.asList(Status.PLANNED, Status.RUNNING, Status.PAUSED, Status.FAILED, Status.CANCELLED, Status.NEEDS_RECOVERY));
+        want.put(Status.PLANNED, Arrays.asList(Status.RUNNING, Status.PAUSED, Status.FAILED, Status.CANCELLED, Status.NEEDS_RECOVERY));
+        want.put(Status.RUNNING, Arrays.asList(Status.WAITING_MODEL, Status.WAITING_TOOL, Status.RECOVERING, Status.VERIFYING, Status.PARTIAL, Status.UNVERIFIED, Status.NEEDS_RECOVERY, Status.PAUSED, Status.FAILED, Status.CANCELLED));
+        want.put(Status.WAITING_MODEL, Arrays.asList(Status.RUNNING, Status.WAITING_TOOL, Status.RECOVERING, Status.VERIFYING, Status.PARTIAL, Status.UNVERIFIED, Status.NEEDS_RECOVERY, Status.PAUSED, Status.FAILED, Status.CANCELLED));
+        want.put(Status.WAITING_TOOL, Arrays.asList(Status.RUNNING, Status.WAITING_MODEL, Status.RECOVERING, Status.VERIFYING, Status.PARTIAL, Status.UNVERIFIED, Status.NEEDS_RECOVERY, Status.PAUSED, Status.FAILED, Status.CANCELLED));
+        want.put(Status.PAUSED, Arrays.asList(Status.RECOVERING, Status.RUNNING, Status.VERIFYING, Status.PARTIAL, Status.UNVERIFIED, Status.NEEDS_RECOVERY, Status.FAILED, Status.CANCELLED));
+        want.put(Status.RECOVERING, Arrays.asList(Status.RUNNING, Status.WAITING_MODEL, Status.WAITING_TOOL, Status.VERIFYING, Status.PARTIAL, Status.UNVERIFIED, Status.NEEDS_RECOVERY, Status.PAUSED, Status.FAILED, Status.CANCELLED));
+        want.put(Status.VERIFYING, Arrays.asList(Status.VERIFIED, Status.PARTIAL, Status.UNVERIFIED, Status.FAILED, Status.NEEDS_RECOVERY, Status.RUNNING, Status.PAUSED, Status.CANCELLED));
+        want.put(Status.VERIFIED, Arrays.<Status>asList());
+        want.put(Status.PARTIAL, Arrays.asList(Status.RECOVERING, Status.CANCELLED));
+        want.put(Status.UNVERIFIED, Arrays.asList(Status.RECOVERING, Status.CANCELLED));
+        want.put(Status.NEEDS_RECOVERY, Arrays.asList(Status.RECOVERING, Status.CANCELLED));
+        want.put(Status.FAILED, Arrays.asList(Status.RECOVERING, Status.CANCELLED));
+        want.put(Status.CANCELLED, Arrays.<Status>asList());
+        want.put(Status.SUCCEEDED, Arrays.asList(Status.UNVERIFIED));
         test("状态迁移全表：每一对都与预期一致", () -> {
             for (Status f : Status.values())
                 for (Status t : Status.values())
@@ -50,7 +57,7 @@ public class V780TaskRulesTest {
         });
         test("只有执行中的状态算被打断", () -> {
             for (Status s : Status.values())
-                eq(Arrays.asList(Status.RUNNING, Status.WAITING_MODEL, Status.WAITING_TOOL, Status.RECOVERING).contains(s), TaskRules.isActive(s));
+                eq(Arrays.asList(Status.RUNNING, Status.WAITING_MODEL, Status.WAITING_TOOL, Status.RECOVERING, Status.VERIFYING).contains(s), TaskRules.isActive(s));
         });
         test("已完成：产物一致才复用，被改动过要核查", () -> {
             eq(Action.REUSE, TaskRules.decide(true, false, "a", "b", "b"));

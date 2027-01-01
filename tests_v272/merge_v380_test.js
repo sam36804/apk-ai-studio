@@ -421,13 +421,13 @@ const DEFAULT_ONLY = 'bridge_ok_probe\t1\t\tprobe\tBRIDGE_OK 探针\t\t\n';
       { id: 'c', title: 'C' }, { id: 'd', title: 'D' }] });
     const sch = T.createScheduler(plan);
     sch.start('a'); sch.complete('a', { status: 'verified' });
-    sch.start('b'); sch.complete('b', { status: 'partial' }); /* -> failed */
+    sch.start('b'); sch.complete('b', { status: 'partial' }); /* 9.0.14 -> partial */
     sch.cancel('c');
     sch.skip('d');
     const sum = sch.summary();
     eq(sum.counts.done, 1, '进度 done 计数');
     eq(sum.progress, 25, '失败/取消/跳过不凑进度（25% 非 100%）');
-    ok(sum.finished && !sum.allDone, 'finished 与 allDone 区分');
+    ok(!sum.finished && !sum.allDone, '9.0.14 partial 未 finished 与 allDone 区分');
     for (const [txt, st] of [['[状态: verified] ok', 'verified'],
       ['[状态: unverified] ok', 'unverified'],
       ['[状态: partial] part', 'partial'],

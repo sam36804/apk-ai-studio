@@ -12,7 +12,13 @@ public class V532CaptureFileToolsTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v532] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
  static String rep(String s,int n){StringBuilder b=new StringBuilder();
   for(int i=0;i<n;i++)b.append(s);return b.toString();}
 
@@ -314,12 +320,12 @@ public class V532CaptureFileToolsTest {
   });
   test("版本6.6.0/code142/cap-17一致",()->{
    String core=src("app/web/core.js"),bs=src("build.sh");
-   assertTrue(core.contains("APP_VERSION='9.0.11'")
+   assertTrue(core.contains("APP_VERSION='9.1.1'")
     &&core.contains("CAPABILITY_VERSION='cap-48'"),"core版本/能力");
-   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
-    &&bs.contains("VERSION_CODE:-168}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
+    &&bs.contains("VERSION_CODE:-177}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v9.0.11"),"飞行记录版本");
+    .contains("闪退记录 v9.1.1"),"飞行记录版本");
   });
   System.out.println("V532: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

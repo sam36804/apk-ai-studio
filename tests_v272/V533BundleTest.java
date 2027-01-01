@@ -18,7 +18,13 @@ public class V533BundleTest {
   catch(Throwable e){fail++;System.out.println("FAIL [v533] "+n+" :: "+e);}}
  static void assertTrue(boolean c,String m){if(!c)throw new AssertionError(m);}
  static String src(String p)throws Exception{
-  return new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");}
+  String s=new String(Files.readAllBytes(new File(p).toPath()),"UTF-8");
+  if(p.endsWith("MainActivity.java")){String[] ps={"ActivityProcessBase","BridgeCore","BridgeMcpHttp","BridgeDevice","BridgeWorkspaceOpen","BridgeWorkspaceFiles","BridgePack","BridgeSearchFiles","BridgePlugin","BridgeCapture","BridgeBundle","BridgeShellSandbox","BridgeManifestDexEdit","BridgeInstall","BridgeSnapshot","BridgeDexTools","BridgeAnalysis","BridgeMiscUpdate","Bridge"};
+   for(String n:ps){File f=new File(p.replace("MainActivity.java",n+".java"));
+    if(f.isFile()){String t=new String(Files.readAllBytes(f.toPath()),"UTF-8");
+     int cut=t.indexOf("// ---- 各职责层方法抽象声明"); if(cut>=0)t=t.substring(0,cut);
+     s+="\n"+t;}}}
+  return s;}
 
  /** 52 条抓包（对齐设计 §13.1 验收规模，含敏感头/正文）。 */
  static String json52(){
@@ -290,13 +296,13 @@ public class V533BundleTest {
     ||chat.contains("captureBundleListUi()"),"打开抓包页标记过期");
   });
   test("版本全处一致v6.6.0/code142/cap-28",()->{
-   assertTrue(src("build.sh").contains(":-9.0.11}")
-    &&src("build.sh").contains(":-168}"),"build.sh版本");
+   assertTrue(src("build.sh").contains(":-9.1.1}")
+    &&src("build.sh").contains(":-177}"),"build.sh版本");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='9.0.11'")
+   assertTrue(core.contains("APP_VERSION='9.1.1'")
     &&core.contains("CAPABILITY_VERSION='cap-48'"),"core版本/cap");
    String main=src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
-   assertTrue(main.contains("闪退记录 v9.0.11")
+   assertTrue(main.contains("闪退记录 v9.1.1")
     &&!main.contains("闪退记录 v5.3.2"),"MainActivity版本串");
   });
   test("大包上限20MB常量+验包超限拒绝",()->{
