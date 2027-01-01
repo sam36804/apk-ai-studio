@@ -37,9 +37,9 @@ public class V620AcceptanceHardeningTest{
   });
   test("版本6.6.0/code142/cap-28/69工具",()->{
    ok(ToolSpecs.ALL.size()==70,"spec 70");
-   ok(src("app/web/core.js").contains("APP_VERSION='8.0.0'")&&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-38'"),"core");
-   ok(src("build.sh").contains("VERSION_NAME:-8.0.0}")&&src("build.sh").contains("VERSION_CODE:-156}"),"build");
-   ok(src("README.md").startsWith("## v8.0.0"),"readme");
+   ok(src("app/web/core.js").contains("APP_VERSION='9.0.11'")&&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-48'"),"core");
+   ok(src("build.sh").contains("VERSION_NAME:-9.0.11}")&&src("build.sh").contains("VERSION_CODE:-168}"),"build");
+   ok(src("README.md").startsWith("## v9.0.11"),"readme");
   });
   System.out.println("V620 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

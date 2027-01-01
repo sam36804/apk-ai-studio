@@ -75,6 +75,8 @@ function sendAgent(text,s,resumeToken){
   clStart(run,text,resumeState&&resumeState.cl);
   run.ltSince=(resumeState&&resumeState.since)||run.startedAt;
   ltStart(run,resumeState&&resumeState.taskId);
+  if(typeof v9SeqStart==='function')v9SeqStart(run,text,!!resumeState);
+  if(typeof v9SeqPlanStart==='function'){v9SeqPlanStart(run,text);msgs[0].content+=v9SeqPlanPrompt(run)}
   persistPendingTask({kind:'agent',taskId:run.taskId||'',text:text,wsPath:wsPath,pkg:knownPkg(),
     startedAt:Date.now(),agent:true,snapId:'',
     injects:run.pendingInject.slice(),workMode:taskWorkMode});
@@ -88,6 +90,7 @@ function sendAgent(text,s,resumeToken){
     if(agentRun!==run||run.finished)return;
     if(typeof recordTaskEvent==='function')
       recordTaskEvent(run,run.phase,run.phaseDetail);
+      if(typeof v9SeqHeartbeat==='function')v9SeqHeartbeat(run);
   },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
@@ -151,6 +154,8 @@ function sendAgent(text,s,resumeToken){
     if(disp.keep)ltCheckpoint(run,msgs,'ended');
     run.msgs=msgs;clFinish(run,finalText,disp);
     ltFinish(run,finalText,disp);
+    if(typeof v9SeqFinish==='function')v9SeqFinish(run,finalText,disp);
+    if(typeof v9SeqEvidenceGate==='function')v9SeqEvidenceGate(run);
     var pt=pendingTask();
     if(pt&&pt.kind==='agent'&&pt.text===text){
       if(disp.keep){
@@ -420,7 +425,7 @@ function sendAgent(text,s,resumeToken){
     ltMove(run,'WAITING_MODEL');
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
     var streamEl=null;
-    aiRequest({cfg:run.cfg,limit:run.modeCfg.repairRounds,tools:agentToolsAll(run),
+    v9SeqAiRequest({_v9run:run,_v9goal:(run.cl&&run.cl.goal)||'',_v9need:['tools'],cfg:run.cfg,limit:run.modeCfg.repairRounds,tools:agentToolsAll(run),
       taskId:run.taskId||run.snapOwner,stepId:String(run.step),
       onRecord:function(rec){ltModelEvent(run,rec)},
       messages:function(cfg){return ltContext(run,msgs,cfg,JSON.stringify(agentToolsAll(run)).length)},
@@ -685,7 +690,7 @@ function callRoleModel(role,sysPrompt,userPrompt,run){
   var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+sysPrompt},
             {role:'user',content:userPrompt}];
   run.httpPending=true;
-  return aiRequest({cfg:cfg,limit:run.modeCfg?run.modeCfg.repairRounds:3,taskId:run.taskId||run.snapOwner,stepId:role,
+  return v9SeqAiRequest({_v9run:run,_v9goal:role,_v9need:[],cfg:cfg,limit:run.modeCfg?run.modeCfg.repairRounds:3,taskId:run.taskId||run.snapOwner,stepId:role,
     onRecord:function(rec){ltModelEvent(run,rec)},
     messages:function(){return msgs},
     stopped:function(){return run.stopped},

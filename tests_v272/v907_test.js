@@ -1,0 +1,10 @@
+const assert=require('assert'),fs=require('fs'),vm=require('vm');let store={};
+const sb={console,Date,Math,JSON,localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v}};
+vm.createContext(sb);['v900.js','v901.js','v902.js','v903.js','v904.js','v905.js','v906.js','v907.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
+let task={id:'e1',plan:{nodes:[{id:'build'}]},evidence:[{kind:'modified',summary:'修改前备份 a'}],models:[{model:'m',status:'SUCCEEDED'}],build:{packs:1,artifact:'/o.apk',installs:1,launches:1,crashes:0},toolCount:3};
+let s=sb.v9SeqEvidenceSummary(task);assert.strictEqual(s.verdict,'PASS');assert(s.unverified.some(x=>x.includes('真机')));
+task.build.installs=0;assert(sb.v9SeqEvidenceSummary(task).missing.includes('安装结果'));
+store.apkstudio_v9_tasks=JSON.stringify([task]);let run={v9taskId:'e1',statusEl:{textContent:'✅ Agent 完成'}};
+let rep=sb.v9SeqEvidenceGate(run);assert(rep.includes('PASS WITH LIMITATIONS'));assert(run.statusEl.textContent.includes('证据不全'));
+const agent=fs.readFileSync(__dirname+'/../app/web/agent.js','utf8');assert(agent.includes('v9SeqEvidenceGate'));
+console.log('V907_PASS 6');

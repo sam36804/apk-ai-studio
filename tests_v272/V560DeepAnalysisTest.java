@@ -46,9 +46,9 @@ public class V560DeepAnalysisTest{
    idx.close();
   });
   test("版本6.6.0/code142/cap-28+审计强化",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='8.0.0'"),"core");
-   assertTrue(src("app/web/core.js").contains("CAPABILITY_VERSION='cap-38'"),"cap");
-   String bs=src("build.sh");assertTrue(bs.contains("VERSION_NAME:-8.0.0}")&&bs.contains("VERSION_CODE:-156}"),"build");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"core");
+   assertTrue(src("app/web/core.js").contains("CAPABILITY_VERSION='cap-48'"),"cap");
+   String bs=src("build.sh");assertTrue(bs.contains("VERSION_NAME:-9.0.11}")&&bs.contains("VERSION_CODE:-168}"),"build");
    String audit=src("tools/release_audit.py");
    assertTrue(audit.contains("access[_-]?token")&&audit.contains("*.keystore"),"audit");
   });

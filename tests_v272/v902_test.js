@@ -1,0 +1,11 @@
+const assert=require('assert'),fs=require('fs'),vm=require('vm');let store={};
+const sb={console,Date,Math,JSON,localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v},wsPath:'/ws',report:{pkg:'x'}};
+vm.createContext(sb);['v900.js','v901.js','v902.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
+let run={taskId:'p1',cfg:{},toolLog:[]};sb.v9SeqStart(run,'改Manifest权限并打包安装测试');
+let plan=sb.v9SeqPlanStart(run,'改Manifest权限并打包安装测试');assert(plan.ok);assert(plan.nodes.some(n=>n.id==='manifest'));assert(plan.layers.length>=4);
+assert(sb.v9SeqGet('p1').plan.nodes.length===plan.nodes.length);
+sb.v9SeqToolObserved(run,'pack_apk',false);let t=sb.v9SeqGet('p1');assert(t.plan.replans===1);assert(t.plan.nodes.some(n=>n.id==='repair1'));assert(t.plan.ok);
+assert(sb.v9SeqPlanPrompt(run).includes('v9任务计划'));
+const agent=fs.readFileSync(__dirname+'/../app/web/agent.js','utf8');assert(agent.includes('v9SeqPlanStart'));
+const lt=fs.readFileSync(__dirname+'/../app/web/longtask.js','utf8');assert(lt.includes('v9SeqToolObserved'));
+console.log('V902_PASS 7');

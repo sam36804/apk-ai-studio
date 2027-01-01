@@ -1,0 +1,21 @@
+'use strict';
+const assert=require('assert');const fs=require('fs');const vm=require('vm');
+const src=fs.readFileSync(__dirname+'/../app/web/v900.js','utf8');
+const sb={console,Date,Math,JSON};vm.createContext(sb);vm.runInContext(src,sb);
+let n=0;function t(name,fn){fn();n++;console.log('PASS '+name)}
+t('状态机合法/非法迁移',()=>{const task={status:'CREATED'};assert(sb.v9Transition(task,'ANALYZING').ok);assert(!sb.v9Transition(task,'SUCCEEDED').ok);assert.strictEqual(task.status,'ANALYZING')});
+t('需求分类与高风险确认点',()=>{assert.strictEqual(sb.v9Classify('抓包分析接口'),'capture');assert(sb.v9Requirement('删除原文件并安装').confirmPoints.length)});
+t('任务图拓扑/成环/就绪并行上限',()=>{const g=sb.v9Graph([{id:'a',deps:[]},{id:'b',deps:['a']},{id:'c',deps:[]}]);assert(g.ok);assert.strictEqual(sb.v9Ready(g,{},{},1)[0],'a');assert(!sb.v9Graph([{id:'a',deps:['b']},{id:'b',deps:['a']}]).ok)});
+t('计划模板含快照审查交付',()=>{const p=sb.v9PlanTemplate('修改标题并打包测试');assert(p.graph.ok);assert(p.nodes.some(x=>x.id==='snapshot'));assert(p.nodes.some(x=>x.id==='review'))});
+t('三档自主危险永远确认',()=>{assert(sb.v9Autonomy('high','signing_key').needConfirm);assert(sb.v9Autonomy('assist','read').needConfirm);assert(sb.v9Autonomy('auto','read').allow)});
+t('真实文件差异含重命名',()=>{const d=sb.v9FileDiff({'a.txt':{sha256:'1',size:1},'b.txt':{sha256:'2',size:2},'c.txt':{sha256:'3',size:3}},{'a.txt':{sha256:'9',size:1},'d.txt':{sha256:'2',size:2},'e.txt':{sha256:'4',size:4}});assert.strictEqual(d.modified.length,1);assert.strictEqual(d.renamed.length,1);assert.strictEqual(d.added[0],'e.txt');assert.strictEqual(d.deleted[0],'c.txt')});
+t('测试保护差异检出',()=>{const d=sb.v9FileDiff({'tests/a_test.js':{sha256:'1',size:1}},{});assert(sb.v9TestGuardDiff(d).needAuth)});
+t('路径穿越阻断',()=>{assert.strictEqual(sb.v9SafeRel('../etc/passwd'),null);assert.strictEqual(sb.v9SafeRel('a/../b'),'b');assert.strictEqual(sb.v9SafeRel('/etc'),null)});
+t('证据与判定分级',()=>{assert.strictEqual(sb.v9Evidence('t','n','c','verified','ok').verified,true);assert.strictEqual(sb.v9Verdict([{name:'p0',pass:false}],[],[]).verdict,'FAIL');assert.strictEqual(sb.v9Verdict([{name:'p0',pass:true}],[],['真机未验']).verdict,'PASS WITH LIMITATIONS')});
+t('模型路由实测能力与锁定',()=>{const ms=[{id:'a',caps:{text:true},successRate:1},{id:'b',caps:{text:true,image:true},successRate:.5}];assert.strictEqual(sb.v9Route('image',ms).model.id,'b');assert.strictEqual(sb.v9Route('image',ms,'a').model.id,'a');assert.strictEqual(sb.v9Route('image',[ms[0]]).model,null)});
+t('重试分类退避流式完整性',()=>{assert(sb.v9RetryDelay(1,2)>0);assert.strictEqual(sb.v9ClassifyHttp(429).kind,'rate_limit');assert(!sb.v9StreamComplete('').ok);assert(!sb.v9StreamComplete('stop','{bad').ok);assert(sb.v9StreamComplete('tool_calls','{}').ok)});
+t('脱敏与配置导出',()=>{assert(!sb.v9Redact('Authorization: Bearer abc123 api_key=xyz').includes('abc123'));assert.strictEqual(sb.v9ExportConfig({a:{apiKey:'x'}}).a.apiKey,'***')});
+t('脚本静态检查',()=>{assert(sb.v9ScriptCheck('rm -rf /').hits.length);assert(sb.v9ScriptCheck('print(1)').ok)});
+t('v8迁移备份与损坏不覆盖',()=>{const old={status:'done',goal:'x'};const r=sb.v9MigrateCheckpoint(old);assert(r.ok&&r.data.schemaVersion===9&&r.data.status==='SUCCEEDED');assert.strictEqual(old.schemaVersion,undefined);assert(!sb.v9MigrateCheckpoint(null).ok)});
+t('非幂等恢复先核对',()=>{assert.strictEqual(sb.v9RecoveryDecision({done:true,idempotent:false}).action,'verify');assert.strictEqual(sb.v9RecoveryDecision({unknown:true}).action,'verify');assert.strictEqual(sb.v9RecoveryDecision({done:true,idempotent:true}).action,'skip')});
+console.log('V900_JS_PASS '+n);

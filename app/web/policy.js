@@ -12,7 +12,7 @@ var AI_ERRORS={ /* [说明, 可重试, 可换模型] */
   NETWORK_DNS:['域名解析失败：检查网络和接口地址',1,0],
   NETWORK_CONNECT:['连不上服务器：检查网络、地址和隧道是否在线',1,0],
   CONNECT_TIMEOUT:['连接超时：网络不通或服务器无响应',1,0],
-  NETWORK_TLS:['TLS 握手失败：检查证书、系统时间和 https 地址',0,0],
+  NETWORK_TLS:['TLS 握手失败（多为网络波动，已自动重试；持续失败再查证书/系统时间/https 地址）',1,0],
   NETWORK_WRITE:['请求发送中断或超时',1,0],
   NETWORK_READ:['响应中途断开',1,1],
   FIRST_BYTE_TIMEOUT:['已连上，但一直没有开始响应',1,1],

@@ -314,7 +314,7 @@ public class MainActivity extends Activity {
             synchronized (MainActivity.class) { seq = ++activitySeq; }
             long used0 = MemoryGuard.usedHeap();
             long max0 = MemoryGuard.maxHeap();
-            flightLogSync("SESSION", "START 工坊闪退记录 v8.0.0 设备="
+            flightLogSync("SESSION", "START 工坊闪退记录 v9.0.11 设备="
                     + android.os.Build.MANUFACTURER + " "
                     + android.os.Build.MODEL + " 安卓"
                     + android.os.Build.VERSION.RELEASE + "(API"
@@ -3007,7 +3007,7 @@ public class MainActivity extends Activity {
             if (flight == null) return "ERROR: 闪退记录未启动";
             try {
                 flightLogSync("SESSION", "导出闪退记录 " + memLine());
-                String header = "APK AI 工坊任务检测/闪退记录 v8.0.0\n导出时间 "
+                String header = "APK AI 工坊任务检测/闪退记录 v9.0.0\n导出时间 "
                         + new java.text.SimpleDateFormat(
                                 "yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
                                 .format(new java.util.Date())

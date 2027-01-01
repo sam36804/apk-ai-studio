@@ -5212,7 +5212,7 @@ function stopAgent(){
   if(!agentRun||agentRun.finished)return;
   var run=agentRun;
   if(run.stopping){toast('停止确认中，等 Java 回调…（未假停止）');return}
-  run.stopped=true;run.stopping=true;run.stopAt=Date.now();
+  run.stopped=true;run.stopping=true;run.stopAt=Date.now();if(typeof v9SeqCancel==='function')v9SeqCancel(run);
   if(run.statusEl)run.statusEl.textContent='⏹ 停止中：等待 Java/模型请求终止确认，未确认前不会开始下一任务…';
   // 每个取消单独防抛错：某个桥方法抛错不能让停止流程半路死掉、永远收不了尾
   function safeCancel(fn){try{fn()}catch(e){}}

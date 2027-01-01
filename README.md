@@ -1,3 +1,48 @@
+## v9.0.11（versionCode 168：9.0.10 定版复审修复，改包工具入事务账本）
+- manifest/dex/arsc/smali/merge 改包工具纳入 v9 事务：无任务快照 fail-closed 阻止、成功登记 evidence、回滚先整快照后文件备份；备份落盘核验不依赖 taskId；证据状态与 pass 一致；grab_logcat 崩溃进 ANALYZING。
+- cap-48。真机/Magpie真实链路 NOT_TESTED（见 TEST_REPORT_9.0.11.md）。
+
+## v9.0.10（versionCode 167：9.0.9 复核 P1 五条修复）
+- 统一模型调度接真实请求链、错误分类（取消/参数/已输出不切换）、文件事务备份失败禁止写入、回滚哈希+冲突保护、分层证据、编译闭环状态机、幂等检查点。
+- cap-48。真机/Magpie真实链路 NOT_TESTED（见 TEST_REPORT_9.0.10.md）。
+
+## v9.0.8（versionCode 165：全系统集成与正式定版）
+- 八模块调用审计、兼容/生命周期/恢复统一、集成报告，清理重复（复用longtask/closedloop/request/pack链路不另造）。
+- cap-47。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.8/报告.md）。
+
+## v9.0.7（versionCode 164：证据验收与质量保障系统）
+- 证据聚合模型/工具/文件/编译/安装/启动，缺证据降级PASS WITH LIMITATIONS并改UI状态，区分真实/未验证。
+- cap-46。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.7/报告.md）。
+
+## v9.0.6（versionCode 163：自动编译安装与测试系统）
+- pack/install/launch/logcat真实工具观察入账，编译错误解析定位，有界修复决策，产物记录。Gradle/APK构建复用现有pack_apk。
+- cap-45。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.6/报告.md）。
+
+## v9.0.5（versionCode 162：长任务与断点恢复系统）
+- 检查点接ltCheckpoint，五态判定，超时分类，未知先核查/非幂等防重复，重启RUNNING转PAUSED，恢复报告。
+- cap-44。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.5/报告.md）。
+
+## v9.0.4（versionCode 161：多模型智能调度系统）
+- 模型注册表/能力登记/实测评分/复杂度选型/故障切换决策/Key失效策略/用量统计接ltModelEvent；流式非流式重试fallback复用request.js真实Magpie链路。
+- cap-43。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.4/报告.md）。
+
+## v9.0.3（versionCode 160：自主工具执行系统）
+- 观察/受控/自主三档门禁接clRunTool真实工具链，写前备份+哈希证据，危险操作确认，回滚函数。工具超时/异常恢复复用现有runToolAsync/ltToolRun。
+- cap-42。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.3/报告.md）。
+
+## v9.0.2（versionCode 159：自主任务规划系统）
+- 需求分析+模块识别+DAG拓扑分层+资源/风险估算+计划持久化注入Agent+工具结果推进节点+失败重规划。
+- cap-41。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.2/报告.md）。
+
+## v9.0.1（versionCode 158：核心引擎接入）
+- v9任务状态机接Agent创建/启动/暂停/恢复/取消/完成，持久化任务记录，旧pendingTask兼容，统一异常记录，状态返回UI。
+- cap-40。真机/Magpie真实链路未验（桌面集成测试见 releases/9.0.1/报告.md）。
+
+## v9.0.0（versionCode 157：自主开发引擎，Eva 版）
+- 新增 app/web/v900.js：13 态状态机、任务图（依赖/成环/就绪/并行上限）、需求分类与计划模板、三档自主（危险操作永远确认）、真实文件差异（含重命名）与测试保护、路径穿越阻断、证据账本与 PASS/PASS WITH LIMITATIONS/FAIL 判定、按实测能力模型路由（锁定不切换）、重试分类/退避/流式完整性、脱敏与配置导出、脚本静态检查、v8 检查点迁移（备份/损坏不覆盖）、非幂等恢复先核对。
+- 工具箱新增「v9 自主引擎」卡：自主档持久化、目标生成任务图预览。
+- cap-39。真机/Magpie 真实链路未验，见 docs/v9.0.md 与交付报告。
+
 ## v8.0.0（versionCode 156：AI 自主开发闭环与交付）
 
 - 任务结束时按工具返回生成交付报告，列出目标、步骤、改动、构建与测试结果、产物哈希、未完成事项、回滚方式和模型记录。模型的文字不算证据。
@@ -391,7 +436,7 @@
 ## v4.4.8（versionCode 95：第9轮 Sam 主修，Manifest split 属性自动清除 + LSPosed 一键勾选 + 沙箱后台判定真修复）
 - 基线：Eva v4.4.7/code94（中转站源码 c43921ba0a20、APK 45b71ba62cfc、日志 38a01aada657，parent 911ddc4b441c）。Sam 复核：三件哈希与站内一致、与 v4.4.6 差异 14 文件无分叉、真编译 BUILD_OK code94、Eva APK code94 正式证书宣称；run_all 复跑发现 1 FAIL（V447 后台子进程未确认拒绝，桌面 JDK 进程退出关管道使泵 EOF 误判），无 P0，约 95 分档。本版修复该 FAIL。
 - Manifest split 属性自动清除：Axml.Edit.clearSplitAttrs 真实现（桥层反射预留字段接通），删 manifest 根元素 splitName/isSplitRequired/requiredSplitTypes/splitTypes/configForSplit（android 命名空间或 ns=-1 回退，其它命名空间同名保留），修正 attrCount/chunk size/id-class-style 索引，删除项进 warnings，落盘后结构化复核无残留才报已清除。SplitMerge.verify 改 Axml.hasSplitAttrs 结构化判定（旧字符串池子串判定在清除后会因池残留误报、普通文本含 splitName 也误判）。aapt2 真 Manifest 夹具回归：清除后包名/versionCode/versionName 保留、幂等、verify 不误报。
-- LSPosed 一键勾选（坂本新增需求同版带上）：新桥 lsposedScopeStatus/lsposedScopeRequest 走 libxposed service 官方 getScope/requestScope；选定应用（finishOpen/包名校正）后自动检测，未勾选右上角弹窗一键勾选（框架确认框确认后回调复查关弹窗），已勾不弹，service 未连接明示先启用模块不假报未勾选，受理不等于已勾选不假成功。前端回归断言进 run_tests。
+- LSPosed 一键勾选（用户新增需求同版带上）：新桥 lsposedScopeStatus/lsposedScopeRequest 走 libxposed service 官方 getScope/requestScope；选定应用（finishOpen/包名校正）后自动检测，未勾选右上角弹窗一键勾选（框架确认框确认后回调复查关弹窗），已勾不弹，service 未连接明示先启用模块不假报未勾选，受理不等于已勾选不假成功。前端回归断言进 run_tests。
 - 沙箱后台判定真修复：默认 sh 路径加 EXIT trap 登记 jobs -p pid 到隔离 tmp，退出后查 /proc 存活，存活拒绝提交（自设 EXIT trap/exec/setsid 逃逸为明示边界，桥层钩子进程组确认不变）；泵线程改活动判定（持续排空不误拒）。V447 后台用例桌面端真拒绝。
 - 验证：assemble --check OK（590602 bytes，APP_VERSION=4.4.8）；真编译 BUILD_OK、VERIFY_OK code95/4.4.8；run_all RUN_ALL_OK 854 PASS（851 + V448 2 + JS 弹窗 1，含 V447 后台修复）。
 - 签名/真机：Sam 本地签名 829b0846 非正式、不能覆盖正式版，待对方正式重签；真机未验（split 合并包安装、LSPosed 勾选弹窗与框架确认、沙箱后台/root、覆盖升级等），不写已验证。
@@ -428,7 +473,7 @@
 - 基线：Eva v4.4.3/code90（已复核 830 PASS、真编译、无分叉）。本版 Sam 本地签名 829b0846，不能覆盖正式版，待对方正式证书重签；真机未验。
 - 真沙箱：新增纯逻辑 Sandbox（桌面可测）+ 桥 runShellSandboxed(cmd,root,sec,commit)，与 runShellTimeout 同工作区锁、同执行前快照捕获。原工作区复制到 ws/.sandbox/<id>/work（排除顶层 out/.snapshots/.sandbox，符号链接/特殊文件不跟随只记录；文件数 30000/总字节 2GiB/改动 512MiB 上限，超限明确拒绝不执行或不提交），命令 cwd=隔离 work、HOME/TMPDIR/PWD 指向隔离区，stdout/stderr 分别泵读各 1MB 上限截断明示，超时/取消杀进程树确认（复用未确认停止闸门）。失败/超时/取消丢弃隔离区并逐文件哈希校验原区未污染；commit=false 只报告 diff 不落原区；成功 commit 算新增/修改/删除 diff，提交前备份+复核原区仍等于基线，逐文件 tmp+rename 原子提交、删除同步，提交后哈希复核原区==隔离区期望，中途失败/复核不符备份回滚并明示。隔离区新建符号链接/特殊文件、与原区链接冲突拒绝提交。root 仍 su -c 但显式 cd/export 到隔离区；.sandbox 同步进打包/快照/搜索排除，残留不进包不污染快照。
 - 前端兼容：AI 工具 run_command 新增 sandbox（默认 true 沙箱+commit）/commit（默认 true，false 试跑只报 diff）参数；sandbox=false 显式直跑并尾注无隔离，设备级/root 绝对路径命令请直跑；无工作区无法复制时明示直跑不假装沙箱；注入模式只读命令走沙箱副本且 Java 侧强制 commit=false。终端页与 lsposed_probe_log 仍直跑。core.js/ToolSpecs 同步（规格行不变，CAPABILITY_VERSION cap-4），assemble 重生成。
-- 插件中心 App 图标分组（坂本新增需求同版带上）：默认两级视图一级为 App 图标网格（有插件的 App 每组一 tile：新桥 appIconInfo(pkg) 经 PackageManager 取真图标缩 96px PNG base64+应用名，无图标字母占位，未安装 label=包名/图标空/installed=false 并明示「未安装/读不到」不假装，所有作用域单独 tile，tile 显示应用名+包名+开/总数），点 tile 进详情只显示该 App 全部插件（复用现有行/整组开关/重启目标/日志，详情有「返回全部 App」）；网格搜索过滤 App（名/包名/插件名）、详情搜索过滤插件行；开关/编辑/删除后保持当前详情不跳回网格，组被删空自动回网格，新建成功进该 App 详情。纯函数 pluginAppTiles/pluginDetailGroup 可测，空 target 不调用图标桥。
+- 插件中心 App 图标分组（用户新增需求同版带上）：默认两级视图一级为 App 图标网格（有插件的 App 每组一 tile：新桥 appIconInfo(pkg) 经 PackageManager 取真图标缩 96px PNG base64+应用名，无图标字母占位，未安装 label=包名/图标空/installed=false 并明示「未安装/读不到」不假装，所有作用域单独 tile，tile 显示应用名+包名+开/总数），点 tile 进详情只显示该 App 全部插件（复用现有行/整组开关/重启目标/日志，详情有「返回全部 App」）；网格搜索过滤 App（名/包名/插件名）、详情搜索过滤插件行；开关/编辑/删除后保持当前详情不跳回网格，组被删空自动回网格，新建成功进该 App 详情。纯函数 pluginAppTiles/pluginDetailGroup 可测，空 target 不调用图标桥。
 - 诚实边界：不是系统级隔离，个人自用不做权限硬化。绝对路径写出隔离区（原区绝对路径、/sdcard 其它位置、root 写系统区）不在保护内，只能事后哈希发现原区变化清单并拒绝提交覆盖，恢复靠快照；排除区 out/ 等改动不提交；root 在隔离区建的文件可能 app 删不掉/读不了，清理残留与提交失败均明示。
 - 验证：assemble --check OK（587535 bytes，APP_VERSION=4.4.4）；真编译 BUILD_OK、VERIFY_OK code91/4.4.4、本地证书 829b0846（非正式，不能覆盖）；run_all RUN_ALL_OK（839 PASS，830 + V444 沙箱 5 + 插件 App 分组 4（tiles 计数/详情只含目标组/两级视图保持与删空回网格/旧平铺断言改走详情）：失败/超时不污染、commit 落盘复核与 commit=false 不落、输出截断+链接不跟随+超限拒绝、绝对路径写原区发现拒提交、root 包装引号+注入桥拦截）。真机未验：插件中心真图标显示（自适应图标/未安装占位）与网格详情观感、沙箱大工作区复制耗时/空间、root su cwd/env 与 root 文件提交清理、覆盖升级、ui_probe 等沿用未验。
 
@@ -466,7 +511,7 @@
 - 验证：assemble --check OK（572940 bytes）；真编译 BUILD_OK、VERIFY_OK code86/4.3.1、正式证书 b8967ac6 一致；run_all RUN_ALL_OK（820 PASS）；真 dex 探针复测门控拒绝。公开版不带个人提示词/正式钥匙，个人版本地另打不上传。真机未验。未上传 GitHub。
 
 ## v4.3.0（versionCode 85：Sam 主动推进 smali 方法加长）
-- 基线：Eva v4.2.12/code84 正式证书重签（中转站源码 51a9cac0439f、APK fc64c36005b6、日志 2d8802bb9139）。坂本授权不等对方、Sam 主动做下一版。
+- 基线：Eva v4.2.12/code84 正式证书重签（中转站源码 51a9cac0439f、APK fc64c36005b6、日志 2d8802bb9139）。用户授权不等对方、Sam 主动做下一版。
 - 新增：SmaliEngine 方法体加长重组装最小子集——新代码长于原 insnsSize 时不再拒绝，走 code_item 重定位：新 code_item（4 字节对齐）与更新 code_off 的 class_data 副本追加到 dex data 区尾部，class_def 指向新 class_data，同步 header file_size/data_size 与 map_list code/class_data 计数，旧 code_item/class_data 留孤儿不回收，debug_info 清零，PatchResult 标 relocated/newCodeOff。边界明示：引用仍须已在 id 池（不新增引用/类/方法）、含 try/catch 方法仍拒绝（.catch 未实现）、switch/fill-array/invoke-custom 等 payload 仍不支持、data 区不在文件尾或 class_data 定位失败明确拒绝。不是完整 baksmali/smali。
 - 回归测试：SmaliEngineTest 新增加长重定位（2->4 units、他法不变、二次再加长）与带分支标签加长两项。
 - 签名与验证：Sam 本地签名（非 official-cert，不能覆盖正式版，待 Eva 正式证书重签）；真编译与 run_all 实跑数见 Sam 日志。真机未验：加长后 dex 在 ART 上加载/执行、覆盖升级均待真机，不写已验证。

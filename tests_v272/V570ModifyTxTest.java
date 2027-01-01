@@ -36,9 +36,9 @@ public class V570ModifyTxTest{
   });
   test("工具接线+版本6.6.0/code142/cap-28",()->{
    assertTrue(src("app/src/com/lvmancang/apkaistudio/ToolSpecs.java").contains("modify_acceptance"),"spec");
-   assertTrue(src("app/web/core.js").contains("modify_acceptance")&&src("app/web/core.js").contains("APP_VERSION='8.0.0'"),"core");
+   assertTrue(src("app/web/core.js").contains("modify_acceptance")&&src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"core");
    assertTrue(src("app/web/chat.js").contains("name:'modify_acceptance'"),"chat");
-   assertTrue(src("build.sh").contains("VERSION_NAME:-8.0.0}"),"build");
+   assertTrue(src("build.sh").contains("VERSION_NAME:-9.0.11}"),"build");
   });
   System.out.println("V570 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

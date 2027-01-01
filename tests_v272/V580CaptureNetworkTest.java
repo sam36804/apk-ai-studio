@@ -37,9 +37,9 @@ public class V580CaptureNetworkTest{
   });
   test("工具接线+版本6.6.0/code142/cap-28",()->{
    ok(src("app/src/com/lvmancang/apkaistudio/ToolSpecs.java").contains("capture_report"),"spec");
-   ok(src("app/web/core.js").contains("capture_report")&&src("app/web/core.js").contains("APP_VERSION='8.0.0'"),"core");
+   ok(src("app/web/core.js").contains("capture_report")&&src("app/web/core.js").contains("APP_VERSION='9.0.11'"),"core");
    ok(src("app/web/chat.js").contains("name:'capture_report'"),"chat");
-   ok(src("build.sh").contains("VERSION_NAME:-8.0.0}")&&src("build.sh").contains("VERSION_CODE:-156}"),"build");
+   ok(src("build.sh").contains("VERSION_NAME:-9.0.11}")&&src("build.sh").contains("VERSION_CODE:-168}"),"build");
   });
   System.out.println("V580 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

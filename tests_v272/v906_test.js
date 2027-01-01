@@ -1,0 +1,10 @@
+const assert=require('assert'),fs=require('fs'),vm=require('vm');let store={};
+const sb={console,Date,Math,JSON,localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v}};
+vm.createContext(sb);['v900.js','v901.js','v902.js','v903.js','v904.js','v905.js','v906.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
+let errs=sb.v9SeqParseBuildError('Main.java:42: error cannot find symbol');assert.strictEqual(errs[0].line,42);
+let run={taskId:'b1',cfg:{},toolLog:[]};sb.v9SeqStart(run,'改并打包');sb.v9SeqPlanStart(run,'改并打包');
+sb.v9SeqToolObserved(run,'pack_apk',false,'ERROR Main.java:42: bad');let t=sb.v9SeqGet('b1');assert.strictEqual(t.build.packs,1);assert.strictEqual(sb.v9SeqRepairDecision(t,5).action,'repair');
+sb.v9SeqToolObserved(run,'pack_apk',true,'产物路径: /ws/out/mod.apk');sb.v9SeqToolObserved(run,'install_apk',true,'ok');sb.v9SeqToolObserved(run,'launch_app',true,'ok');
+t=sb.v9SeqGet('b1');t.build.lastError='';store.apkstudio_v9_tasks=JSON.stringify([t]);assert.strictEqual(sb.v9SeqRepairDecision(sb.v9SeqGet('b1'),5).action,'done');
+const lt=fs.readFileSync(__dirname+'/../app/web/longtask.js','utf8');assert(lt.includes('v9SeqToolObserved(run,n.name'));
+console.log('V906_PASS 6');

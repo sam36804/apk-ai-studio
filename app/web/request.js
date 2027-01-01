@@ -58,6 +58,11 @@ function aiResumeNote(partial){
  *     onId, registerCancel, wait(fn,ms), beforeSwitch(from,to)}
  * plain=true 首次就用非流式；partial=上次断流已收到的文字
  * 返回 {ok, body, acc, category, text, cfg, attempts, cancelled, unconfirmed} */
+/* 9.0.10: 统一调度入口兜底（v909.js 加载后以其实现覆盖；部分测试只载子集文件时不致 ReferenceError） */
+function v9SeqAiRequest(o){var o2={};for(var k in o)if(k.indexOf('_v9')!==0)o2[k]=o[k];
+ if(typeof v9SeqDispatch==='function'){var sel=v9SeqDispatch(o.cfg,o._v9goal||'',o._v9need||[]);
+  if(o._v9run&&typeof v9SeqDispatchLog==='function')v9SeqDispatchLog(o._v9run,sel);o2.cfg=sel.cfg}
+ return aiRequest(o2)}
 function aiRequest(o){
   var cfg=o.cfg,t=aiTimeouts(),t0=Date.now(),tries=0,attempts=0,incomplete=0,partial=o.partial||'';
   var tried=[cfg.model],plainBecause='',plain=!!o.plain||startPlain();
@@ -105,7 +110,9 @@ function aiRequest(o){
     tries++;
     var ra=aiRetryAfterMs((r.meta||{})['retry-after'],Date.now());
     var d=aiRetryDelay(cat,tries,o.limit,ra,Date.now()-t0,Math.random());
-    if(o.limit>0&&info[2]&&(tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
+    var cls909=(typeof v9SeqClassifyError==='function')?v9SeqClassifyError(cat,r.status,!!(r.acc&&r.acc.content)):null;
+    if(cls909&&!cls909.switchable&&cls909.partial)o.onStatus(cls909.reason);
+    if(o.limit>0&&info[2]&&(!cls909||cls909.switchable)&&(tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
       var need=o.tools?['tools']:[],sent=o.messages(cfg);
       if(sent.some(function(m){return Array.isArray(m.content)}))need.push('vision');
       var next=aiPickFallback(cfg,need,tried,Math.round((sent.reduce(function(a,m){return a+msgSize(m)},0)+JSON.stringify(o.tools||[]).length)/2));

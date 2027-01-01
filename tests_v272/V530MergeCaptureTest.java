@@ -152,11 +152,11 @@ public class V530MergeCaptureTest {
     &&new File("libs/jadx-core-1.5.6.jar").isFile()
     &&new File("app/lib/arm64-v8a/libdexkit.so").isFile(),"libs依赖");
    String core=src("app/web/core.js");
-   assertTrue(core.contains("APP_VERSION='8.0.0'")
-    &&core.contains("CAPABILITY_VERSION='cap-38'")
+   assertTrue(core.contains("APP_VERSION='9.0.11'")
+    &&core.contains("CAPABILITY_VERSION='cap-48'")
     &&core.contains("capture:'抓包定位屏蔽'"),"core版本/能力/页");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-8.0.0}")&&bs.contains("VERSION_CODE:-156}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.0.11}")&&bs.contains("VERSION_CODE:-168}"),"build版本");
    String chat=src("app/web/chat.js");
    assertTrue(chat.contains("function capturePullUi")&&chat.contains("captureExecute:1"),"拉取+mutating");
    String tpl=src("app/web/index.tpl.html");

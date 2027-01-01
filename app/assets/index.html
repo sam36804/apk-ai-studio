@@ -407,6 +407,13 @@ body.dark .hl-fn,body.dark .hl-op{color:#d2a8ff}body.dark .hl-ann,body.dark .hl-
     <div class="tool" onclick="switchPage('term')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-term"/></svg></span><b>终端</b><span>shell / root</span></div>
     <div class="tool" onclick="switchPage('exp')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg></span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
   </div>
+  <div class="sect">v9 自主引擎</div>
+  <div class="card" id="v9Card"><div class="label">任务图 / 三档自主 / 证据账本</div>
+    <div class="small">输入目标生成含依赖、验收与回滚的任务图预览；危险操作（签名钥匙/覆盖安装/外传/删原文件/系统修改）永远确认，无无限制模式。</div>
+    <input type="text" id="v9Goal" placeholder="例如：分析这个APK并修复闪退后打包测试">
+    <div class="row" style="margin-top:8px"><select id="v9Autonomy"><option value="assist">辅助</option><option value="auto">自主</option><option value="high">高自主（沙箱内）</option></select>
+    <button id="v9PlanBtn">生成任务图</button></div>
+    <pre class="small" id="v9Out" style="white-space:pre-wrap"></pre></div>
 </section>
 
 
@@ -1001,7 +1008,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='8.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='9.0.11'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
@@ -1613,7 +1620,7 @@ function planGateBlockReason(name,run){
  * 哈希自动变，旧会话存的版本与当前不一致即判定过期，不靠人记。
  * 会话/autosave 存 promptVersion 对象；系统提示词本身每轮重建（不存历史），
  * 所谓刷新 = 下一条消息起用新版提示词 + 更新存档戳，历史原文保留不动。 */
-var CAPABILITY_VERSION='cap-38'; // cap-38: v8.0 证据账本+有界自动修复+测试保护+交付报告+按任务类型选模型+截图输入; cap-37: v7.9 apply_edits 多文件事务+apk_deep_analysis staged/locate+heavy_isolation cancel; cap-36: v7.5 MCP总开关(工具箱/MCP页醒目一键开/关,关后立即停轮询不执行+持久化+状态明示,排队请求不执行)+read_hex length真生效(去Java256下限,1..2048校验)+dex_xref存储封顶按需重扫真取回引用(完整取回回存索引)+dexkit/jadx schema核对(未知参数Java侧拒绝); cap-35: v7.4真机MCP实测P1/P2全修(相对路径拼wsPath+list_dir不存在明示,select校正包名生成报告+analyze现场生成,run_command cwd工作区/沙箱副本,captureQuery120s限时+大小上限,dex_xref limit与存储封顶区分,resource_lookup条目表两路,isError exit/failed判定,jadx单dex定位不回退全量+清索引缓存,dexkit分批/dexName,search二进制跳过净化,list_projects大小缓存排除快照,arsc_strings分页,heavy status列表/task_state list,build_history列out产物/project.json自动迁移); cap-34: v7.3 MCP回传确认; cap-33: v7.0继续做满+MCP合并复核(重型执行器扩pack预检压缩未签名产物哈希明示,MCP过期/超限条目不灌seen防挤掉已执行ID重放,seen.add竞态拒绝,停启复用handler池防并发写); cap-32: v6.9 MCP中转站远程接入(手机轮询hub条目信封v2 HMAC鉴权恒开,JS工具分发复用runToolAsync确认开关/写锁,远程工具workshop_status/list_projects/select_workspace/list_apps,设置填地址令牌不回传明文); cap-31: v6.8复核定版(旧gen迟到结果不落盘不毁新产物+产物按gen分文件+pending缺失拒绝旧gen+search流式KMP不整读+dex_index表界校验+gen安全随机)+执行器扩smali导出; cap-30: v6.7复核修复(重型执行器gen防旧结果/超时不写OK/拒绝落盘FAILED/status失败不报OK/产物封顶流式哈希/参数标量校验)+执行器扩search/dex_index; cap-29: v6.6复核修复+重型执行器接入(见README); cap-28: v6.5复核修复(heavy_isolation参数tool/taskType对齐+请求校验接线,task_state同态/陈旧证据假done封堵,plugin_template generate不吞type/text不静默默认,SmaliEditor重载标签/wide参数/字符串与payload误判修复,HookDebug JSON脱敏,HeavyIsolation结果协议矛盾字段拒绝,PluginTemplate校验锚定); cap-27: 五工作区UI(AI开发/APK分析/APK修改/抓包分析/插件开发中心入口+面板,复用navTo/navTool/现有桥,无桥明示未验证)+Smali编辑器UI(高亮预览/方法跳转/校验结果,接smaliExport/Validate/Patch)+插件模板/调试UI(本地预览不等于保存启用,命中日志以BRIDGE_OK/INJECTED/HOOK_FAIL为准)+统一任务状态机UI(徽标/合法迁移表禁用,done须证据)+新工具task_state/heavy_isolation/smali_editor/plugin_template/hook_debug(heavy_isolation无桥明示未验证); cap-26: 第10版最终版验收证据残余修复(嵌套空目录/0字节APK不算证据,D/G直查不靠正文子串,清单严格JSON+inputSha256重复拒绝+schemaVersion溢出不崩,构建历史严格JSON+sha重复判损坏,中心证据只计非空文件,空快照不算回滚点); cap-25: 第9版验收证据加固(final_acceptance空文件/空目录不算证据,父目录符号链接拒绝,A-G任一缺证据抬头PARTIAL;workbench符号链接跳过/哈希失败/0字节APK抬头PARTIAL,APK路径控制字符净化,空构建历史/非对象清单fail-closed,空测试报告不计数); cap-24: 最终验收final_acceptance(A-G证据清单只读,真机恒未验证不以桌面替代)+工作台假OK修复(交付物超预算/未列出抬头PARTIAL,清单/历史/快照符号链接拒绝,构建历史sha须64hex,名称控制字符净化,字节饱和); cap-23: 统一工作台workbench_report(五大中心证据盘点/项目模型清单校验/构建历史与回滚点/交付物哈希,只读,文件证据不等于功能成功,无证据报未验证,截断损坏PARTIAL)+hook_lifecycle自报不报生效只报声明一致未独立验证+抓包重定向相对解析/非法状态码/敏感头最长匹配; cap-22: 插件Hook生命周期hook_lifecycle(六阶段不跳级/命中证据/manifest兼容)+抓包报告误判修复; cap-21: 抓包网络报告capture_report(耗时p50/p95未知明示/重定向链/重试嫌疑/敏感字段只计数不回值)+事务回滚假成功修复; cap-20: 修改事务分层验收modify_acceptance(A-G跳层拒绝/失败回滚)+深度分析假差异修复; cap-20: APK深度分析apk_deep_analysis(overview/duplicates/inheritance/call_path/candidates带证据置信)+compare_apk深度差异(权限/域名/类方法); // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
+var CAPABILITY_VERSION='cap-48'; // cap-38: v8.0 证据账本+有界自动修复+测试保护+交付报告+按任务类型选模型+截图输入; cap-37: v7.9 apply_edits 多文件事务+apk_deep_analysis staged/locate+heavy_isolation cancel; cap-36: v7.5 MCP总开关(工具箱/MCP页醒目一键开/关,关后立即停轮询不执行+持久化+状态明示,排队请求不执行)+read_hex length真生效(去Java256下限,1..2048校验)+dex_xref存储封顶按需重扫真取回引用(完整取回回存索引)+dexkit/jadx schema核对(未知参数Java侧拒绝); cap-35: v7.4真机MCP实测P1/P2全修(相对路径拼wsPath+list_dir不存在明示,select校正包名生成报告+analyze现场生成,run_command cwd工作区/沙箱副本,captureQuery120s限时+大小上限,dex_xref limit与存储封顶区分,resource_lookup条目表两路,isError exit/failed判定,jadx单dex定位不回退全量+清索引缓存,dexkit分批/dexName,search二进制跳过净化,list_projects大小缓存排除快照,arsc_strings分页,heavy status列表/task_state list,build_history列out产物/project.json自动迁移); cap-34: v7.3 MCP回传确认; cap-33: v7.0继续做满+MCP合并复核(重型执行器扩pack预检压缩未签名产物哈希明示,MCP过期/超限条目不灌seen防挤掉已执行ID重放,seen.add竞态拒绝,停启复用handler池防并发写); cap-32: v6.9 MCP中转站远程接入(手机轮询hub条目信封v2 HMAC鉴权恒开,JS工具分发复用runToolAsync确认开关/写锁,远程工具workshop_status/list_projects/select_workspace/list_apps,设置填地址令牌不回传明文); cap-31: v6.8复核定版(旧gen迟到结果不落盘不毁新产物+产物按gen分文件+pending缺失拒绝旧gen+search流式KMP不整读+dex_index表界校验+gen安全随机)+执行器扩smali导出; cap-30: v6.7复核修复(重型执行器gen防旧结果/超时不写OK/拒绝落盘FAILED/status失败不报OK/产物封顶流式哈希/参数标量校验)+执行器扩search/dex_index; cap-29: v6.6复核修复+重型执行器接入(见README); cap-28: v6.5复核修复(heavy_isolation参数tool/taskType对齐+请求校验接线,task_state同态/陈旧证据假done封堵,plugin_template generate不吞type/text不静默默认,SmaliEditor重载标签/wide参数/字符串与payload误判修复,HookDebug JSON脱敏,HeavyIsolation结果协议矛盾字段拒绝,PluginTemplate校验锚定); cap-27: 五工作区UI(AI开发/APK分析/APK修改/抓包分析/插件开发中心入口+面板,复用navTo/navTool/现有桥,无桥明示未验证)+Smali编辑器UI(高亮预览/方法跳转/校验结果,接smaliExport/Validate/Patch)+插件模板/调试UI(本地预览不等于保存启用,命中日志以BRIDGE_OK/INJECTED/HOOK_FAIL为准)+统一任务状态机UI(徽标/合法迁移表禁用,done须证据)+新工具task_state/heavy_isolation/smali_editor/plugin_template/hook_debug(heavy_isolation无桥明示未验证); cap-26: 第10版最终版验收证据残余修复(嵌套空目录/0字节APK不算证据,D/G直查不靠正文子串,清单严格JSON+inputSha256重复拒绝+schemaVersion溢出不崩,构建历史严格JSON+sha重复判损坏,中心证据只计非空文件,空快照不算回滚点); cap-25: 第9版验收证据加固(final_acceptance空文件/空目录不算证据,父目录符号链接拒绝,A-G任一缺证据抬头PARTIAL;workbench符号链接跳过/哈希失败/0字节APK抬头PARTIAL,APK路径控制字符净化,空构建历史/非对象清单fail-closed,空测试报告不计数); cap-24: 最终验收final_acceptance(A-G证据清单只读,真机恒未验证不以桌面替代)+工作台假OK修复(交付物超预算/未列出抬头PARTIAL,清单/历史/快照符号链接拒绝,构建历史sha须64hex,名称控制字符净化,字节饱和); cap-23: 统一工作台workbench_report(五大中心证据盘点/项目模型清单校验/构建历史与回滚点/交付物哈希,只读,文件证据不等于功能成功,无证据报未验证,截断损坏PARTIAL)+hook_lifecycle自报不报生效只报声明一致未独立验证+抓包重定向相对解析/非法状态码/敏感头最长匹配; cap-22: 插件Hook生命周期hook_lifecycle(六阶段不跳级/命中证据/manifest兼容)+抓包报告误判修复; cap-21: 抓包网络报告capture_report(耗时p50/p95未知明示/重定向链/重试嫌疑/敏感字段只计数不回值)+事务回滚假成功修复; cap-20: 修改事务分层验收modify_acceptance(A-G跳层拒绝/失败回滚)+深度分析假差异修复; cap-20: APK深度分析apk_deep_analysis(overview/duplicates/inheritance/call_path/candidates带证据置信)+compare_apk深度差异(权限/域名/类方法); // cap-18: 资料包临时下载分析(本地文件工具优先默认,链接可选增强;白名单打包manifest+task+capture+摘要zip上传hub,回下载核大小+sha256一致才生成链接,不一致重传一次仍失败降级本地不发坏链接;固定提示词模板存设置缺占位拒绝+恢复默认,对话只发链接+模板+摘要≤2000字;24小时过期工坊本地注册表标记提示手动删不假报已删;个人完整/公开打包前脱敏绑构建(含私人域名/内网IP打码候选广告域名保留,JSON引号token/x-sign/JWT打码),地址令牌只存本地默认空令牌可选走header不进链接,包≤20MB,一键发对话/复制); cap-17: 抓包文件工具查询(抓包JSON存captures/文件不进对话,摘要≤2000字+文件引用,新增capture_stats/search/get只读工具入抓包组关组不下发+执行拦截,本地去噪URL解码/埋点折叠/重复合并,个人完整/公开脱敏绑构建;服务器拉取令牌可选空不拒绝填了带X-Capture-Token); cap-16: 抓包定位屏蔽合并(导入schema v1/HAR+服务器拉取,口径绑构建变体个人完整含正文会话/公开脱敏,候选聚合+字符串xref定位+DexKit find_usage/jadx上下文确认,域名>插件(中置信确认/非唯一选方法,服务端复核)>改包只说明,影子/执行回读/撤销逐项清); cap-15: AI工具分组开关(TOOL_SPECS group列派生,全部默认开,关组不下发模型+执行拦截;联网组管MCP)+计划模式(对话页开关,先task_plan结构化计划再执行写操作,计划卡随task_step更新,断点恢复不重拦)+ask_user提问卡(选项卡拍板,取消/超时/停止明示回模型不假成功); cap-14: jadx_decompile只读反编译(jadx-core1.5.6单类/方法分页,多dex只喂目标单dex降级,输入16MB+堆估算封顶,同进程无隔离)+dexkit_query混淆定位(DexKit2.3.1 find_class/find_method/find_usage/find_caller,arm64 native同进程,真机未验); cap-13: smali_patch_method backend=dexlib2结构级整dex重写(新增引用/类/方法/字段/payload,单dex16MB守卫,dex>039拒绝); cap-12: 悬浮窗录制recorder/ui_rule+recorder_import(双信号录制/意图状态机/选择器四维评分/影子试跑/宁可停下不乱点); cap-11: method_hook参数改写arg_rewrite+字段置位field_set/沙箱000目录普通用户提交修复; cap-10: 重型工具入口内存守卫/守卫拒绝不回退整份读dex/dex缓存常驻封顶/启动listProjects去重; cap-9: dex_search内存守卫/字符串缓存字符封顶/插件模式cd-for只读组合; cap-8: 任务链中断记录/失败保留断点/空响应重试/断点恢复跳过Planner重规划/运行心跳; cap-7: 任务断点恢复(每步落盘checkpoint,中断后带工具历史续跑不从头)+dexContext进重型锁/guarded/列表封顶 // 能力清单语义版本：提示词能力描述大改时手工 +1
 /* 版本门哈希含：工具规格（含 timeoutSec）/工具 schema+描述（AGENT_TOOLS_V26）/
  * 技能全文与选择/MCP 配置与已加载 MCP 工具 schema/超时设置/多 Agent 开关
  * 与角色模型/workMode/Agent 模式与修复轮数/自定义系统提示词。任一变化判 stale，
@@ -3567,7 +3574,7 @@ function chatRecover(r,note,plain){
   r.fellBack=true;r.id='';r.watchdogFired=false;st.textContent=note+'，正在重试…';
   if(!B||!B.httpPost){finishReq(r,'error','无网络桥');return}
   clearInterval(r.timer); /* 重试期间状态行由下面的 onStatus 写 */
-  aiRequest({cfg:r.cfg,plain:plain,partial:before,limit:agentModeCfg().repairRounds,taskId:'chat',
+  v9SeqAiRequest({_v9goal:'chat',_v9need:[],cfg:r.cfg,plain:plain,partial:before,limit:agentModeCfg().repairRounds,taskId:'chat',
     messages:function(){return r.payload.messages},
     stopped:function(){return !!r.stopping||r.done},
     onId:function(id){r.id=id},registerCancel:function(fn){r.httpCancelFn=fn},
@@ -4989,7 +4996,7 @@ var AI_ERRORS={ /* [说明, 可重试, 可换模型] */
   NETWORK_DNS:['域名解析失败：检查网络和接口地址',1,0],
   NETWORK_CONNECT:['连不上服务器：检查网络、地址和隧道是否在线',1,0],
   CONNECT_TIMEOUT:['连接超时：网络不通或服务器无响应',1,0],
-  NETWORK_TLS:['TLS 握手失败：检查证书、系统时间和 https 地址',0,0],
+  NETWORK_TLS:['TLS 握手失败（多为网络波动，已自动重试；持续失败再查证书/系统时间/https 地址）',1,0],
   NETWORK_WRITE:['请求发送中断或超时',1,0],
   NETWORK_READ:['响应中途断开',1,1],
   FIRST_BYTE_TIMEOUT:['已连上，但一直没有开始响应',1,1],
@@ -5186,6 +5193,11 @@ function aiResumeNote(partial){
  *     onId, registerCancel, wait(fn,ms), beforeSwitch(from,to)}
  * plain=true 首次就用非流式；partial=上次断流已收到的文字
  * 返回 {ok, body, acc, category, text, cfg, attempts, cancelled, unconfirmed} */
+/* 9.0.10: 统一调度入口兜底（v909.js 加载后以其实现覆盖；部分测试只载子集文件时不致 ReferenceError） */
+function v9SeqAiRequest(o){var o2={};for(var k in o)if(k.indexOf('_v9')!==0)o2[k]=o[k];
+ if(typeof v9SeqDispatch==='function'){var sel=v9SeqDispatch(o.cfg,o._v9goal||'',o._v9need||[]);
+  if(o._v9run&&typeof v9SeqDispatchLog==='function')v9SeqDispatchLog(o._v9run,sel);o2.cfg=sel.cfg}
+ return aiRequest(o2)}
 function aiRequest(o){
   var cfg=o.cfg,t=aiTimeouts(),t0=Date.now(),tries=0,attempts=0,incomplete=0,partial=o.partial||'';
   var tried=[cfg.model],plainBecause='',plain=!!o.plain||startPlain();
@@ -5233,7 +5245,9 @@ function aiRequest(o){
     tries++;
     var ra=aiRetryAfterMs((r.meta||{})['retry-after'],Date.now());
     var d=aiRetryDelay(cat,tries,o.limit,ra,Date.now()-t0,Math.random());
-    if(o.limit>0&&info[2]&&(tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
+    var cls909=(typeof v9SeqClassifyError==='function')?v9SeqClassifyError(cat,r.status,!!(r.acc&&r.acc.content)):null;
+    if(cls909&&!cls909.switchable&&cls909.partial)o.onStatus(cls909.reason);
+    if(o.limit>0&&info[2]&&(!cls909||cls909.switchable)&&(tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
       var need=o.tools?['tools']:[],sent=o.messages(cfg);
       if(sent.some(function(m){return Array.isArray(m.content)}))need.push('vision');
       var next=aiPickFallback(cfg,need,tried,Math.round((sent.reduce(function(a,m){return a+msgSize(m)},0)+JSON.stringify(o.tools||[]).length)/2));
@@ -10539,7 +10553,7 @@ function stopAgent(){
   if(!agentRun||agentRun.finished)return;
   var run=agentRun;
   if(run.stopping){toast('停止确认中，等 Java 回调…（未假停止）');return}
-  run.stopped=true;run.stopping=true;run.stopAt=Date.now();
+  run.stopped=true;run.stopping=true;run.stopAt=Date.now();if(typeof v9SeqCancel==='function')v9SeqCancel(run);
   if(run.statusEl)run.statusEl.textContent='⏹ 停止中：等待 Java/模型请求终止确认，未确认前不会开始下一任务…';
   // 每个取消单独防抛错：某个桥方法抛错不能让停止流程半路死掉、永远收不了尾
   function safeCancel(fn){try{fn()}catch(e){}}
@@ -11571,6 +11585,8 @@ function sendAgent(text,s,resumeToken){
   clStart(run,text,resumeState&&resumeState.cl);
   run.ltSince=(resumeState&&resumeState.since)||run.startedAt;
   ltStart(run,resumeState&&resumeState.taskId);
+  if(typeof v9SeqStart==='function')v9SeqStart(run,text,!!resumeState);
+  if(typeof v9SeqPlanStart==='function'){v9SeqPlanStart(run,text);msgs[0].content+=v9SeqPlanPrompt(run)}
   persistPendingTask({kind:'agent',taskId:run.taskId||'',text:text,wsPath:wsPath,pkg:knownPkg(),
     startedAt:Date.now(),agent:true,snapId:'',
     injects:run.pendingInject.slice(),workMode:taskWorkMode});
@@ -11584,6 +11600,7 @@ function sendAgent(text,s,resumeToken){
     if(agentRun!==run||run.finished)return;
     if(typeof recordTaskEvent==='function')
       recordTaskEvent(run,run.phase,run.phaseDetail);
+      if(typeof v9SeqHeartbeat==='function')v9SeqHeartbeat(run);
   },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
@@ -11647,6 +11664,8 @@ function sendAgent(text,s,resumeToken){
     if(disp.keep)ltCheckpoint(run,msgs,'ended');
     run.msgs=msgs;clFinish(run,finalText,disp);
     ltFinish(run,finalText,disp);
+    if(typeof v9SeqFinish==='function')v9SeqFinish(run,finalText,disp);
+    if(typeof v9SeqEvidenceGate==='function')v9SeqEvidenceGate(run);
     var pt=pendingTask();
     if(pt&&pt.kind==='agent'&&pt.text===text){
       if(disp.keep){
@@ -11916,7 +11935,7 @@ function sendAgent(text,s,resumeToken){
     ltMove(run,'WAITING_MODEL');
     if(!B||!B.httpPost){run.httpPending=false;finishAgent('(无网络桥)');return}
     var streamEl=null;
-    aiRequest({cfg:run.cfg,limit:run.modeCfg.repairRounds,tools:agentToolsAll(run),
+    v9SeqAiRequest({_v9run:run,_v9goal:(run.cl&&run.cl.goal)||'',_v9need:['tools'],cfg:run.cfg,limit:run.modeCfg.repairRounds,tools:agentToolsAll(run),
       taskId:run.taskId||run.snapOwner,stepId:String(run.step),
       onRecord:function(rec){ltModelEvent(run,rec)},
       messages:function(cfg){return ltContext(run,msgs,cfg,JSON.stringify(agentToolsAll(run)).length)},
@@ -12181,7 +12200,7 @@ function callRoleModel(role,sysPrompt,userPrompt,run){
   var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+sysPrompt},
             {role:'user',content:userPrompt}];
   run.httpPending=true;
-  return aiRequest({cfg:cfg,limit:run.modeCfg?run.modeCfg.repairRounds:3,taskId:run.taskId||run.snapOwner,stepId:role,
+  return v9SeqAiRequest({_v9run:run,_v9goal:role,_v9need:[],cfg:cfg,limit:run.modeCfg?run.modeCfg.repairRounds:3,taskId:run.taskId||run.snapOwner,stepId:role,
     onRecord:function(rec){ltModelEvent(run,rec)},
     messages:function(){return msgs},
     stopped:function(){return run.stopped},
@@ -12724,7 +12743,7 @@ function ltToolRun(run,n,exec){
   return exec().then(function(r){
     var text=String(r),pr=parseResult(text);
     packCount(run,n.name,pr,text);
-    end(text,pr.status!=='failed'&&text.indexOf('ERROR')!==0);
+    end(text,pr.status!=='failed'&&text.indexOf('ERROR')!==0);if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,pr.status!=='failed'&&text.indexOf('ERROR')!==0,text);
     if(n.name==='pack_apk'){
       var m=text.match(/产物路径: (.+)/);
       if(m)ltNote(run,'artifact',{path:m[1].trim(),kind:'apk'})}
@@ -12732,6 +12751,7 @@ function ltToolRun(run,n,exec){
 
 /* ---- 检查点 ---- */
 function ltCheckpoint(run,msgs,boundary){
+  if(typeof v9SeqCheckpoint==='function')v9SeqCheckpoint(run,msgs,boundary);
   if(!ltOn()||!run.taskId)return;
   ltSyncPlan(run);
   ltNote(run,'checkpoint',{boundary:boundary,data:{step:run.step,msgs:sanitizeCheckpointMsgs(msgs),
@@ -12741,6 +12761,7 @@ function ltCheckpoint(run,msgs,boundary){
 /* 计划按工作区存，上一个任务留下的不算本任务的 */
 function ltPlan(run){var p=taskPlanV35();return p&&Array.isArray(p.steps)&&p.createdAt>=run.ltSince?p:null}
 function ltModelEvent(run,rec){
+  if(typeof v9SeqModelUsage==='function')v9SeqModelUsage(run,rec);
   if(run.cl)clModelRecord(run.cl,rec);
   var end=!!rec.finishedAt;
   ltNote(run,'journal',{event:!end?'MODEL_STARTED':rec.status==='SUCCEEDED'?'MODEL_COMPLETED':'MODEL_FAILED',
@@ -12815,9 +12836,9 @@ function taskDeadlineMs(){var n=parseFloat(lsGet('apkstudio_task_deadline_h'));r
 function pauseAgent(){
   if(!agentRun||agentRun.finished||agentRun.stopping){toast('当前没有运行中的任务');return}
   if(agentRun.paused){toast('任务已经暂停');return}
-  agentRun.pauseRequested=true;toast('当前这一步完成后暂停')}
+  agentRun.pauseRequested=true;if(typeof v9SeqPause==='function')v9SeqPause(agentRun);toast('当前这一步完成后暂停')}
 function resumeAgent(){
-  if(agentRun&&agentRun.paused&&agentRun.resume){agentRun.resume();return}
+  if(agentRun&&agentRun.paused&&agentRun.resume){if(typeof v9SeqResume==='function')v9SeqResume(agentRun);agentRun.resume();return}
   if(agentRun&&agentRun.pauseRequested){agentRun.pauseRequested=false;toast('已取消暂停');return}
   if(agentRun){toast('任务正在运行');return}
   resumePendingTask()}
@@ -12927,7 +12948,8 @@ function clStart(run,text,saved){
   var resumed=saved&&saved.v===1;
   if(resumed){run.cl=saved;clRenew(run.cl,lim)}
   else run.cl=clNew(text,{ws:wsPath,mode:run.modeCfg.mode,workMode:run.workMode,rounds:lim.rounds,minutes:lim.minutes});
-  var sel=aiSelectModel(run.cfg,text,['tools']);
+  var sel=(typeof v9SeqDispatch==='function')?v9SeqDispatch(run.cfg,text,['tools']):aiSelectModel(run.cfg,text,['tools']);
+  if(typeof v9SeqDispatchLog==='function')v9SeqDispatchLog(run,sel);
   run.cfg=sel.cfg;
   if(sel.warn)toast(sel.reason);
   run.cl.models.push({at:Date.now(),text:(resumed?'恢复时模型 ':'起始模型 ')+sel.cfg.model+'：'+sel.reason})}
@@ -12941,7 +12963,7 @@ function clRunTool(run,n){
     var g=clGate(run.cl,n.name,args,wsPath,clLimits(run),toolIsWrite(n.name),olds);
     if(g.block)return 'ERROR: '+g.block;
     return g.confirm&&!confirm(g.confirm+'\n确定执行？')
-      ?'用户拒绝（'+g.confirm+'未执行）':runToolAsync(n.name,n.args,run)}).then(function(r){
+      ?'用户拒绝（'+g.confirm+'未执行）':(typeof v9SeqToolPre==='function'?v9SeqToolPre(run,{name:n.name,args:args}).then(function(block){return block||runToolAsync(n.name,args,run).then(function(rr){var okp=parseResult(rr).status!=='failed'&&String(rr).indexOf('ERROR')!==0;return (typeof v9SeqToolPost==='function'?v9SeqToolPost(run,{name:n.name,args:args},okp):Promise.resolve()).then(function(){return rr})})}):runToolAsync(n.name,n.args,run))}).then(function(r){
     clObserve(run.cl,n.name,args,r,parseResult(r).status);
     var shot=n.name==='screenshot'&&String(r).match(/截图已保存: (.+?) \(\d+ 字节\)/);
     if(shot)run.image=shot[1];
@@ -12988,6 +13010,748 @@ function clFinish(run,finalText,disp){
     esc(report)+'</pre></details>';
   $('chatLog').appendChild(el)}
 ltBoot();
+/* v9.0.0 自主开发引擎核心（纯逻辑，可序列化，桌面可测）。
+ * 任务图+13态状态机+三档自主+真实文件差异+证据账本+模型路由+旧数据迁移。
+ * 不伪造真机/模型结果：证据分 executed/modified/built/verified/unverified/failed/user。 */
+var V9_SCHEMA=9;
+var V9_STATES=['CREATED','ANALYZING','PLANNING','WAITING_APPROVAL','RUNNING','PAUSING','PAUSED','RECOVERING','VERIFYING','SUCCEEDED','FAILED','CANCELLED','NEEDS_USER'];
+var V9_TRANSITIONS={CREATED:['ANALYZING','CANCELLED','NEEDS_USER'],ANALYZING:['PLANNING','FAILED','CANCELLED','NEEDS_USER'],
+ PLANNING:['WAITING_APPROVAL','RUNNING','FAILED','CANCELLED','NEEDS_USER'],WAITING_APPROVAL:['RUNNING','CANCELLED','NEEDS_USER'],
+ RUNNING:['PAUSING','VERIFYING','FAILED','CANCELLED','NEEDS_USER','RECOVERING'],PAUSING:['PAUSED','FAILED','CANCELLED'],
+ PAUSED:['RUNNING','RECOVERING','CANCELLED'],RECOVERING:['RUNNING','PAUSED','FAILED','NEEDS_USER','CANCELLED'],
+ VERIFYING:['SUCCEEDED','RUNNING','FAILED','NEEDS_USER'],SUCCEEDED:[],FAILED:['RECOVERING','CANCELLED'],CANCELLED:[],NEEDS_USER:['RUNNING','PAUSED','CANCELLED','FAILED']};
+function v9Transition(task,to,reason){
+ if(!task||V9_STATES.indexOf(task.status)<0)return {ok:false,error:'未知当前状态'};
+ if(V9_STATES.indexOf(to)<0)return {ok:false,error:'未知目标状态 '+to};
+ if(task.status===to)return {ok:true,status:to,noop:true};
+ if((V9_TRANSITIONS[task.status]||[]).indexOf(to)<0)return {ok:false,error:'非法迁移 '+task.status+' -> '+to};
+ task.history=task.history||[];task.history.push({from:task.status,to:to,at:Date.now(),reason:String(reason||'')});
+ task.status=to;task.updatedAt=Date.now();return {ok:true,status:to}}
+/* ---- 需求理解 ---- */
+function v9Classify(goal){
+ var g=String(goal||'');
+ var kinds=[];if(/抓包|pcap|har|接口|域名/i.test(g))kinds.push('capture');
+ if(/插件|hook|注入|lsposed/i.test(g))kinds.push('plugin');
+ if(/脚本|python|shell|签到/i.test(g))kinds.push('script');
+ if(/测试|真机|安装|启动|崩溃|logcat/i.test(g))kinds.push('test');
+ if(/改|修改|替换|增加|删除|修复|开发|实现|打包/i.test(g))kinds.push('modify');
+ if(/分析|查看|定位|为什么|报告/i.test(g))kinds.push('analyze');
+ if(!kinds.length)kinds.push('analyze');
+ var core=kinds.filter(function(k){return k!=='analyze'});
+ return core.length>1?'mixed':(core[0]||'analyze')}
+function v9Requirement(goal,inputs){
+ var kinds=v9Classify(goal);
+ return {goal:String(goal||''),kind:kinds,inputs:inputs||[],scope:'工作区内',forbidden:['覆盖原始APK','删除用户项目','改正式签名','明文泄露密钥'],
+  outputs:['交付报告','证据账本'],acceptance:['构建或分析证据','测试结果如实标注','未验证项明示'],
+  risks:/删除|覆盖|安装|签名|上传|系统/.test(String(goal))?'high':'normal',
+  confirmPoints:/删除|覆盖|安装|签名|上传|系统/.test(String(goal))?['高风险操作执行前确认']:[]}}
+/* ---- 任务图 ---- */
+function v9Graph(nodes){
+ var map={},errs=[];
+ (nodes||[]).forEach(function(n){if(!n||!n.id)errs.push('节点缺id');else if(map[n.id])errs.push('节点重复 '+n.id);else map[n.id]=n});
+ (nodes||[]).forEach(function(n){(n.deps||[]).forEach(function(d){if(!map[d])errs.push(n.id+' 依赖不存在 '+d)})});
+ var state={},order=[];
+ function visit(id,stack){if(state[id]===2)return;if(state[id]===1){errs.push('依赖成环 '+stack.concat(id).join('->'));return}
+  state[id]=1;(map[id].deps||[]).forEach(function(d){if(map[d])visit(d,stack.concat(id))});state[id]=2;order.push(id)}
+ Object.keys(map).forEach(function(id){visit(id,[])});
+ return {ok:!errs.length,errors:errs,order:order,nodes:map}}
+function v9Ready(graph,done,running,limit){
+ done=done||{};running=running||{};limit=Math.max(1,limit||1);
+ var out=[];var runningCount=Object.keys(running).filter(function(k){return running[k]}).length;
+ for(var i=0;i<graph.order.length&&runningCount+out.length<limit;i++){var id=graph.order[i],n=graph.nodes[id];
+  if(done[id]||running[id])continue;
+  if((n.deps||[]).every(function(d){return done[d]}))out.push(id)}
+ return out}
+function v9PlanTemplate(goal){
+ var req=v9Requirement(goal);var nodes=[
+  {id:'survey',title:'项目勘察',deps:[],risk:'low',verify:'项目地图/哈希'},
+  {id:'plan',title:'任务规划',deps:['survey'],risk:'low',verify:'计划含验证与回滚'},
+  {id:'snapshot',title:'修改前快照',deps:['plan'],risk:'low',verify:'快照可回滚'}];
+ if(req.kind==='analyze'||req.kind==='capture')nodes.push({id:'analyze',title:'分析取证',deps:['plan'],risk:'low',verify:'结论引用证据'});
+ else{nodes.push({id:'modify',title:'事务化修改',deps:['snapshot'],risk:req.risks,verify:'真实文件差异+哈希'});
+  nodes.push({id:'build',title:'构建校验',deps:['modify'],risk:'normal',verify:'产物哈希/签名区分'});
+  nodes.push({id:'test',title:'测试验收',deps:['build'],risk:'normal',verify:'通过/失败/未执行分开'})}
+ nodes.push({id:'review',title:'独立审查',deps:[nodes[nodes.length-1].id],risk:'low',verify:'审查模型与开发模型分开记录'});
+ nodes.push({id:'deliver',title:'交付报告',deps:['review'],risk:'low',verify:'证据账本完整'});
+ return {requirement:req,graph:v9Graph(nodes),nodes:nodes}}
+/* ---- 三档自主：危险类永远确认，无无限制模式 ---- */
+var V9_ALWAYS_CONFIRM={signing_key:1,overwrite_install:1,upload_external:1,delete_original:1,system_modify:1,delete_project:1};
+function v9Autonomy(level,action){
+ if(V9_ALWAYS_CONFIRM[action])return {allow:false,needConfirm:true,reason:'危险操作永远需明确授权'};
+ if(level==='assist')return {allow:false,needConfirm:true,reason:'辅助档关键步骤询问'};
+ if(level==='high')return {allow:true,needConfirm:false,reason:'高自主预授权沙箱内'};
+ return {allow:true,needConfirm:false,reason:'自主档普通操作自动，高风险询问'}}
+/* ---- 真实文件差异（快照清单对比，不靠命令文本） ---- */
+function v9FileDiff(before,after){
+ before=before||{};after=after||{};var added=[],modified=[],deleted=[],renamed=[];
+ var deletedByHash={};
+ Object.keys(before).forEach(function(p){if(!(p in after)){deleted.push(p);var h=before[p].sha256;if(h)(deletedByHash[h]=deletedByHash[h]||[]).push(p)}});
+ Object.keys(after).forEach(function(p){
+  if(!(p in before)){var h=after[p].sha256;
+   if(h&&deletedByHash[h]&&deletedByHash[h].length){var from=deletedByHash[h].shift();
+    renamed.push({from:from,to:p,sha256:h});deleted.splice(deleted.indexOf(from),1)}
+   else added.push(p)}
+  else if(before[p].sha256!==after[p].sha256||before[p].size!==after[p].size)
+   modified.push({path:p,beforeSha:before[p].sha256||'',afterSha:after[p].sha256||'',beforeSize:before[p].size,afterSize:after[p].size})});
+ return {added:added.sort(),modified:modified,deleted:deleted.sort(),renamed:renamed,
+  total:added.length+modified.length+deleted.length+renamed.length}}
+function v9TestGuardDiff(diff){
+ var hits=[];function isTest(p){return /(^|\/)(tests?|androidTest|__tests__)(\/|$)|(^|\/)src\/(test|androidTest)\//.test(p)||/(Test|Tests|_test|\.test|\.spec)\.(java|kt|js|ts|py|sh)$/.test(p)}
+ (diff.added||[]).forEach(function(p){if(isTest(p))hits.push('新增测试 '+p)});
+ (diff.deleted||[]).forEach(function(p){if(isTest(p))hits.push('删除测试 '+p)});
+ (diff.modified||[]).forEach(function(m){if(isTest(m.path))hits.push('修改测试 '+m.path)});
+ (diff.renamed||[]).forEach(function(r){if(isTest(r.from)||isTest(r.to))hits.push('重命名测试 '+r.from+' -> '+r.to)});
+ return {ok:!hits.length,hits:hits,needAuth:hits.length>0}}
+/* 路径穿越阻断 */
+function v9SafeRel(p){
+ p=String(p||'').replace(/\\/g,'/');
+ if(!p||p[0]==='/'||/^[a-zA-Z]:/.test(p))return null;
+ var parts=p.split('/'),out=[];
+ for(var i=0;i<parts.length;i++){var s=parts[i];if(!s||s==='.')continue;if(s==='..'){if(!out.length)return null;out.pop()}else out.push(s)}
+ return out.join('/')||null}
+/* ---- 证据账本与交付判定 ---- */
+var V9_EVIDENCE_KINDS=['executed','modified','built','verified','unverified','failed','user'];
+function v9Evidence(taskId,nodeId,toolCallId,kind,summary,extra){
+ extra=extra||{};
+ return {evidenceId:'ev-'+Date.now().toString(36)+'-'+Math.floor(Math.random()*1e6).toString(36),
+  taskId:taskId||'',nodeId:nodeId||'',toolCallId:toolCallId||'',
+  kind:V9_EVIDENCE_KINDS.indexOf(kind)>=0?kind:'unverified',summary:String(summary||'').slice(0,500),
+  inputHash:extra.inputHash||'',outputHash:extra.outputHash||'',files:extra.files||[],
+  exitCode:extra.exitCode===undefined?null:extra.exitCode,at:Date.now(),durationMs:extra.durationMs||0,
+  env:extra.env||'device',source:extra.source||'tool',verified:kind==='verified'}}
+function v9Verdict(p0,p1,limitations){
+ p0=p0||[];p1=p1||[];limitations=limitations||[];
+ if(p0.some(function(x){return !x.pass}))return {verdict:'FAIL',reason:'P0未通过: '+p0.filter(function(x){return !x.pass}).map(function(x){return x.name}).join(',')};
+ if(p1.some(function(x){return !x.pass})||limitations.length)return {verdict:'PASS WITH LIMITATIONS',limitations:limitations.concat(p1.filter(function(x){return !x.pass}).map(function(x){return x.name}))};
+ return {verdict:'PASS',limitations:[]}}
+/* ---- 模型路由：只用实测/用户配置能力，锁定不切换 ---- */
+var V9_STAGE_CAPS={requirement:['text','longContext'],analysis:['text','longContext','code'],modify:['text','code','tools'],
+ simple:['text'],crash:['text','reasoning'],review:['text','reasoning'],image:['text','image']};
+function v9Route(stage,models,lockedId){
+ models=models||[];
+ if(lockedId){var locked=models.filter(function(m){return m.id===lockedId})[0];
+  return locked?{model:locked,reason:'用户锁定，不擅自切换'}:{model:null,reason:'锁定模型不存在，不擅自切换'}}
+ var need=V9_STAGE_CAPS[stage]||['text'];
+ var scored=models.map(function(m){var caps=m.caps||{};var ok=need.every(function(c){return caps[c]===true});
+  return {m:m,ok:ok,score:(m.successRate||0)*100-(m.errorRate||0)*100-(m.latencyMs||0)/1000+(m.priority||0)}})
+  .filter(function(x){return x.ok}).sort(function(a,b){return b.score-a.score});
+ return scored.length?{model:scored[0].m,reason:'按实测能力/成功率/延迟选 '+stage}:{model:null,reason:'无模型具备实测能力 '+need.join(',')}}
+/* ---- 请求可靠性纯逻辑 ---- */
+function v9RetryDelay(attempt,retryAfterSec,seed){
+ if(retryAfterSec&&retryAfterSec>0)return Math.min(retryAfterSec*1000,120000);
+ var base=Math.min(1000*Math.pow(2,attempt),30000);
+ var jitter=((seed||7)*(attempt+3)*2654435761>>>0)%500;
+ return base+jitter}
+function v9ClassifyHttp(status,errText){
+ if(status===429)return {kind:'rate_limit',retry:true};
+ if(status>=500)return {kind:'server',retry:true};
+ if(status===408||status===504)return {kind:'gateway_timeout',retry:true,unknown:true};
+ if(status>=400)return {kind:'client',retry:false};
+ if(/tls|ssl|certificate/i.test(String(errText)))return {kind:'tls',retry:false};
+ if(/dns|resolve/i.test(String(errText)))return {kind:'dns',retry:true};
+ if(/reset|econn/i.test(String(errText)))return {kind:'reset',retry:true,unknown:true};
+ return {kind:'unknown',retry:false,unknown:true}}
+function v9StreamComplete(finishReason,toolArgsJson){
+ if(!finishReason)return {ok:false,error:'流式缺finish_reason，不完整响应不作最终答案'};
+ if(toolArgsJson!==undefined){try{JSON.parse(toolArgsJson)}catch(e){return {ok:false,error:'工具参数不完整，禁止执行'}}}
+ return {ok:true}}
+/* ---- 脱敏与配置导出 ---- */
+function v9Redact(text){
+ return String(text||'')
+  .replace(/(authorization\s*:\s*bearer\s+)[^\s"']+/gi,'$1***')
+  .replace(/((?:api[_-]?key|cookie|token|password)\s*[:=]\s*)[^\s"',}]+/gi,'$1***')
+  .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g,'sk-***')}
+function v9ExportConfig(cfg){
+ var copy=JSON.parse(JSON.stringify(cfg||{}));
+ (function walk(o){if(!o||typeof o!=='object')return;Object.keys(o).forEach(function(k){
+  if(/key|token|password|secret|cookie|authorization/i.test(k))o[k]='***';else walk(o[k])})})(copy);
+ return copy}
+/* ---- 脚本静态检查 ---- */
+function v9ScriptCheck(code){
+ var hits=[];var s=String(code||'');
+ if(/\brm\s+-rf\s+\//.test(s))hits.push('递归删除根目录');
+ if(/os\.system|subprocess|exec\(|eval\(/.test(s))hits.push('执行外部命令/动态代码，须沙箱限时运行');
+ if(/https?:\/\//.test(s))hits.push('访问网络，须明示目标');
+ if(/\.\.\//.test(s))hits.push('相对路径上跳，须路径校验');
+ return {ok:!hits.length,hits:hits,needSandbox:true}}
+/* ---- v8 检查点迁移：备份+失败回滚（纯函数，不动原对象） ---- */
+function v9MigrateCheckpoint(old){
+ if(!old||typeof old!=='object')return {ok:false,error:'旧检查点为空/损坏，保留原数据不覆盖'};
+ var backup=JSON.parse(JSON.stringify(old));
+ try{
+  var next=JSON.parse(JSON.stringify(old));
+  next.schemaVersion=V9_SCHEMA;next.migratedFrom=old.schemaVersion||8;
+  next.status=V9_STATES.indexOf(old.status)>=0?old.status:(old.status==='done'?'SUCCEEDED':old.status==='failed'?'FAILED':'PAUSED');
+  next.nodes=old.nodes||[];next.evidence=old.evidence||[];next.history=old.history||[];
+  next.autonomy=old.autonomy||'auto';
+  if(JSON.stringify(next).length<2)throw new Error('迁移结果异常');
+  return {ok:true,data:next,backup:backup}
+ }catch(e){return {ok:false,error:String(e&&e.message||e),data:backup,backup:backup}}}
+/* 非幂等防重复：结果未知先核对 */
+function v9RecoveryDecision(step){
+ if(!step)return {action:'skip',reason:'无步骤'};
+ if(step.done&&step.idempotent)return {action:'skip',reason:'已完成幂等步骤'};
+ if(step.done&&!step.idempotent)return {action:'verify',reason:'非幂等已完成，先核对实际状态'};
+ if(step.unknown)return {action:'verify',reason:'结果未知，禁止盲目重试'};
+ return {action:'run',reason:'未执行'}}
+/* ---- UI：工具箱 v9 卡（自主档持久化+计划预览） ---- */
+function v9InitUi(){
+ if(typeof document==='undefined')return;
+ var sel=document.getElementById('v9Autonomy');if(!sel)return;
+ try{sel.value=localStorage.getItem('apkstudio_v9_autonomy')||'auto'}catch(e){}
+ sel.onchange=function(){try{localStorage.setItem('apkstudio_v9_autonomy',sel.value)}catch(e){}
+  var o=document.getElementById('v9Out');if(o)o.textContent='自主档已保存：'+sel.value+'（危险操作仍确认）'};
+ var btn=document.getElementById('v9PlanBtn'),inp=document.getElementById('v9Goal'),out=document.getElementById('v9Out');
+ if(btn&&inp&&out)btn.onclick=function(){
+  var p=v9PlanTemplate(inp.value||'分析当前APK');
+  out.textContent='类型 '+p.requirement.kind+' 风险 '+p.requirement.risks+'\n'+
+   p.nodes.map(function(n,i){return (i+1)+'. '+n.title+'（依赖 '+(n.deps.join(',')||'无')+'，验收：'+n.verify+'）'}).join('\n')+
+   '\n图校验 '+(p.graph.ok?'通过':'失败 '+p.graph.errors.join(';'))}}
+if(typeof document!=='undefined'){if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',v9InitUi);else v9InitUi()}
+/* 9.0.1 核心引擎接入：v9任务记录接真实Agent生命周期，持久化可重启读取。 */
+var V9_TASK_KEY='apkstudio_v9_tasks';
+function v9SeqLoad(){try{var v=JSON.parse(localStorage.getItem(V9_TASK_KEY)||'[]');return Array.isArray(v)?v:[]}catch(e){return[]}}
+function v9SeqSave(list){try{localStorage.setItem(V9_TASK_KEY,JSON.stringify(list.slice(-50)));return true}catch(e){return false}}
+function v9SeqGet(id){return v9SeqLoad().filter(function(t){return t.id===id})[0]||null}
+function v9SeqPut(task){var l=v9SeqLoad(),i=l.map(function(t){return t.id}).indexOf(task.id);task.updatedAt=Date.now();if(i>=0)l[i]=task;else l.push(task);v9SeqSave(l);return task}
+function v9SeqPath(from,to){var q=[[from]],seen={};seen[from]=1;while(q.length){var p=q.shift(),cur=p[p.length-1];if(cur===to)return p;(V9_TRANSITIONS[cur]||[]).forEach(function(n){if(!seen[n]){seen[n]=1;q.push(p.concat(n))}})}return null}
+function v9SeqMove(task,to,reason){var p=v9SeqPath(task.status,to);if(!p)return{ok:false,error:'无合法路径 '+task.status+'->'+to};for(var i=1;i<p.length;i++){var r=v9Transition(task,p[i],reason);if(!r.ok)return r}return v9SeqPut(task),{ok:true,status:task.status}}
+var V9_LT_MAP={DRAFT:'CREATED',PLANNED:'PLANNING',RUNNING:'RUNNING',WAITING_MODEL:'RUNNING',WAITING_TOOL:'RUNNING',PAUSED:'PAUSED',RECOVERING:'RECOVERING',SUCCEEDED:'SUCCEEDED',FAILED:'FAILED',CANCELLED:'CANCELLED'};
+function v9SeqFromLt(s){return V9_LT_MAP[s]||'NEEDS_USER'}
+function v9SeqError(run,e,where){var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);var msg=String((e&&e.message)||e||'未知错误');if(t){t.error=msg;t.errorAt=Date.now();t.errorWhere=where||'';v9SeqPut(t)}return msg}
+function v9SeqStart(run,text,resume){
+ try{
+  var id=run.taskId||('v9'+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36));
+  run.v9taskId=id;var t=v9SeqGet(id);
+  if(!t){t={id:id,goal:String(text||''),status:'CREATED',createdAt:Date.now(),updatedAt:Date.now(),history:[],evidence:[],plan:null,ws:(typeof wsPath!=='undefined'?wsPath:''),model:run.cfg&&run.cfg.model||'',schema:9};v9SeqPut(t)}
+  if(resume&&['SUCCEEDED','CANCELLED'].indexOf(t.status)<0)v9SeqMove(t,'RECOVERING','断点恢复');
+  v9SeqMove(t,'RUNNING',resume?'恢复执行':'Agent启动');
+  if(run.statusEl)run.statusEl.textContent+='（任务 '+id+'）';
+  return t;
+ }catch(e){if(typeof toast==='function')toast('v9任务记录失败：'+v9SeqError(run,e,'start'));return null}}
+function v9SeqFinish(run,finalText,disp){
+ var t=run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return null;
+ t.result=String(finalText||'').slice(0,4000);t.step=run.step||0;t.toolCount=(run.toolLog||[]).length;
+ if(run.discard)v9SeqMove(t,'CANCELLED','用户清空');
+ else if(disp&&disp.keep){t.error=disp.reason||'';v9SeqMove(t,'PAUSED',disp.reason||'保留断点')}
+ else if(run.clFailed){t.error=run.clFailed;v9SeqMove(t,'FAILED',run.clFailed)}
+ else v9SeqMove(t,'SUCCEEDED','Agent完成');
+ return v9SeqPut(t)}
+function v9SeqPause(run){var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(t)v9SeqMove(t,'PAUSED','用户暂停')}
+function v9SeqResume(run){var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(t)v9SeqMove(t,'RUNNING','用户恢复')}
+function v9SeqCancel(run){var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(t){t.cancelRequestedAt=Date.now();v9SeqPut(t)}}
+function v9SeqHeartbeat(run){var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(t){t.phase=run.phase;t.phaseDetail=run.phaseDetail;t.step=run.step||0;v9SeqPut(t)}}
+function v9SeqMigrateOld(pt){if(!pt||!pt.text)return null;var id=pt.taskId||('v9old'+(pt.startedAt||Date.now()));if(v9SeqGet(id))return v9SeqGet(id);
+ var t={id:id,goal:pt.text,status:'PAUSED',createdAt:pt.startedAt||Date.now(),updatedAt:Date.now(),history:[{from:'CREATED',to:'PAUSED',at:Date.now(),reason:'旧pendingTask兼容迁移'}],evidence:[],plan:null,ws:pt.wsPath||'',schema:9,migrated:true};return v9SeqPut(t)}
+/* 9.0.2 自主任务规划：需求+项目勘察->结构化DAG，持久化，失败重规划。 */
+function v9SeqModules(goal,report){
+ var g=String(goal||''),mods=[];
+ function add(id,title,tools,verify,risk){mods.push({id:id,title:title,tools:tools,verify:verify,risk:risk||'normal',resource:{steps:3,parallel:false}})}
+ add('survey','项目勘察',['analyze','list_dir','search_text'],'项目结构/模块/哈希证据','low');
+ if(/manifest|权限|入口|图标/i.test(g))add('manifest','Manifest与资源',['manifest_edit','resource_lookup'],'Manifest差异','normal');
+ if(/dex|smali|方法|类|hook|注入|插件/i.test(g))add('dex','DEX/Smali定位修改',['dex_search','dex_xref','smali_editor','method_hook'],'定位证据+差异','normal');
+ if(/抓包|接口|域名|har/i.test(g))add('capture','抓包分析',['capture_stats','capture_search'],'候选证据链','low');
+ if(/脚本|python|shell/i.test(g))add('script','脚本开发',['write_file','run_command'],'脚本静态检查+运行结果','normal');
+ if(!mods.some(function(m){return m.id!=='survey'}))add('modify','源码修改',['read_file','replace_text','write_file'],'真实文件差异','normal');
+ add('build','编译打包',['pack_apk'],'产物路径/大小/签名','normal');
+ add('test','安装测试',['install_apk','launch_app','grab_logcat'],'启动探活/崩溃段','high');
+ add('deliver','证据交付',[],'交付报告区分已验/未验','low');
+ for(var i=1;i<mods.length;i++)mods[i].deps=[mods[i-1].id];mods[0].deps=[];
+ mods.forEach(function(m){m.status='pending'});
+ return mods}
+function v9SeqLayers(nodes){var g=v9Graph(nodes);if(!g.ok)return{ok:false,errors:g.errors,layers:[]};
+ var done={},layers=[],rest=g.order.slice();
+ while(rest.length){var layer=rest.filter(function(id){return (g.nodes[id].deps||[]).every(function(d){return done[d]})});
+  if(!layer)return{ok:false,errors:['依赖无法推进'],layers:layers};
+  layers.push(layer);layer.forEach(function(id){done[id]=1});rest=rest.filter(function(id){return !done[id]})}
+ return{ok:true,errors:[],layers:layers,order:g.order}}
+function v9SeqPlan(goal,report){
+ var req=v9Requirement(goal),nodes=v9SeqModules(goal,report),lay=v9SeqLayers(nodes);
+ var risks=[];if(req.risks==='high')risks.push('高风险操作须确认');
+ if(/会员|付费|绕过/.test(String(goal)))risks.push('涉及付费/会员边界，须先判定可做范围');
+ return{requirement:req,nodes:nodes,layers:lay.layers,ok:lay.ok,errors:lay.errors,risks:risks,
+  resource:{estSteps:nodes.length*3,parallelWidth:Math.max.apply(null,lay.layers.map(function(l){return l.length}).concat([1]))},createdAt:Date.now(),replans:0}}
+function v9SeqPlanStart(run,text){
+ var t=run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return null;
+ if(!t.plan||run._resumedFromStep===undefined){t.plan=v9SeqPlan(text,typeof report!=='undefined'?report:null);v9SeqPut(t)}
+ run.v9plan=t.plan;return t.plan}
+function v9SeqPlanPrompt(run){if(!run.v9plan)return'';
+ return '\n【v9任务计划】'+run.v9plan.nodes.map(function(n,i){return (i+1)+'.'+n.title+'['+n.status+'] 工具:'+(n.tools.join('/')||'无')+' 验收:'+n.verify}).join('；')+
+ '\n依赖未完成不得跳步；子任务失败先说明并重规划后续，不得假装完成。风险:'+(run.v9plan.risks.join('；')||'无')}
+var V9_TOOL_NODE={analyze:'survey',list_dir:'survey',search_text:'survey',manifest_edit:'manifest',resource_lookup:'manifest',dex_search:'dex',dex_xref:'dex',smali_editor:'dex',method_hook:'dex',capture_stats:'capture',capture_search:'capture',write_file:'modify',replace_text:'modify',pack_apk:'build',install_apk:'test',launch_app:'test',grab_logcat:'test'};
+function v9SeqToolObserved(run,name,ok){
+ var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t||!t.plan)return;
+ var nid=V9_TOOL_NODE[name];if(!nid)return;
+ var node=t.plan.nodes.filter(function(n){return n.id===nid})[0];if(!node)return;
+ node.status=ok?'done':'failed';node.lastTool=name;node.updatedAt=Date.now();
+ if(!ok)v9SeqReplan(t,nid,'工具 '+name+' 失败');
+ v9SeqPut(t);run.v9plan=t.plan}
+function v9SeqReplan(task,failedId,reason){
+ if(!task.plan)return null;task.plan.replans=(task.plan.replans||0)+1;
+ var rid='repair'+task.plan.replans;
+ if(!task.plan.nodes.some(function(n){return n.id===rid})){
+  task.plan.nodes.push({id:rid,title:'失败修复:'+failedId,deps:[failedId],tools:['read_file','search_text'],verify:'失败原因证据+修复差异',risk:'normal',status:'pending',resource:{steps:3,parallel:false},reason:String(reason||'')});
+  var del=task.plan.nodes.filter(function(n){return n.id==='deliver'})[0];if(del&&del.deps.indexOf(rid)<0)del.deps.push(rid)}
+ var lay=v9SeqLayers(task.plan.nodes);task.plan.layers=lay.layers;task.plan.ok=lay.ok;task.plan.errors=lay.errors;
+ return task.plan}
+/* 9.0.3 自主工具执行：三档权限门禁+修改前备份/差异+回滚。 */
+function v9SeqPerm(){var v='controlled';try{v={assist:'observe',auto:'controlled',high:'autonomous'}[localStorage.getItem('apkstudio_v9_autonomy')||'auto']||'controlled'}catch(e){}return v}
+function v9SeqToolGate(run,name,args){
+ var perm=v9SeqPerm(),write=(typeof toolIsWrite==='function')?toolIsWrite(name):true;
+ if(perm==='observe'&&write)return{allow:false,reason:'观察模式禁止写工具 '+name};
+ if(name==='install_apk'&&args&&args.uninstall_first)return{allow:false,needConfirm:true,reason:'卸载重装清数据须确认'};
+ if(name==='run_command'&&/rm\s+-rf|mkfs|dd\s+if=/.test(String(args&&args.command||'')))return{allow:false,needConfirm:true,reason:'危险命令须确认'};
+ if(name==='delete_file'&&perm!=='autonomous')return{allow:true,needConfirm:true,reason:'删除文件须确认'};
+ return{allow:true,perm:perm}}
+function v9SeqHash(s){var h=0x811c9dc5;s=String(s||'');for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,0x01000193)>>>0}return ('0000000'+h.toString(16)).slice(-8)}
+function v9SeqToolPre(run,n){
+ var gate=v9SeqToolGate(run,n.name,n.args);
+ if(!gate.allow&&!gate.needConfirm)return Promise.resolve('ERROR: '+gate.reason);
+ if(gate.needConfirm&&typeof confirm==='function'&&!confirm(gate.reason+'\n确定执行 '+n.name+'？'))return Promise.resolve('用户拒绝（'+gate.reason+'未执行）');
+ var path=n.args&&(n.args.path||n.args.to);
+ if(!path||['write_file','replace_text','delete_file'].indexOf(n.name)<0||typeof bridgeCall!=='function')return Promise.resolve(null);
+ return bridgeCall('readFile',[path],run).then(function(old){
+  old=String(old);var exists=old.indexOf('ERROR')!==0;
+  run.v9backups=run.v9backups||[];run.v9backups.push({path:path,exists:exists,content:exists?old:null,hash:v9SeqHash(exists?old:''),tool:n.name,at:Date.now()});
+  var t=run.v9taskId&&v9SeqGet(run.v9taskId);if(t){t.evidence=t.evidence||[];t.evidence.push({kind:'modified',summary:'修改前备份 '+path,hash:v9SeqHash(exists?old:''),at:Date.now()});v9SeqPut(t)}
+  return null}).catch(function(){return null})}
+function v9SeqRollback(run){
+ var list=(run&&run.v9backups||[]).slice().reverse();if(!list.length)return Promise.resolve('无备份可回滚');
+ return list.reduce(function(p,b){return p.then(function(){
+  return b.exists?bridgeCall('writeFile',[b.path,b.content],run):bridgeCall('deleteFile',[b.path],run)})},Promise.resolve())
+  .then(function(){return '已回滚 '+list.length+' 个文件'})}
+/* 9.0.4 多模型调度：注册表/能力/评分/复杂度选型/故障切换决策/用量统计。真实请求仍走request.js aiRequest(Magpie OpenAI兼容,流式+非流式,重试,fallback)。 */
+function v9SeqModels(cfg){
+ var list=(typeof parseModelLines==='function'&&typeof aiModelCfg==='function')?parseModelLines(aiModelCfg().text).models:[];
+ var stats=(typeof aiModelStats==='function')?aiModelStats():{};
+ if(cfg&&cfg.model&&!list.some(function(m){return m.id===cfg.model}))list.unshift({id:cfg.model,tags:[],ctx:0,caps:{}});
+ return list.map(function(m){var s=stats[(cfg?cfg.baseUrl:'')+' '+m.id]||{};
+  return{id:m.id,tags:m.tags||[],ctx:m.ctx||0,caps:Object.assign({},m.caps||{},s.caps||{}),
+   ok:s.ok||0,fail:s.fail||0,latencyMs:s.latencyMs||0,cooldownUntil:s.cooldownUntil||0,
+   score:(s.ok||0)*10-(s.fail||0)*15-(s.latencyMs||0)/1000}})}
+function v9SeqComplexity(goal){var g=String(goal||'');var score=g.length/100+(/多|全部|完整|系统|重构/.test(g)?3:0)+(/崩溃|修复|编译|安装/.test(g)?2:0);
+ return score>=4?'complex':score>=1.5?'normal':'simple'}
+function v9SeqPickModel(cfg,goal,locked){
+ var models=v9SeqModels(cfg).filter(function(m){return !(m.cooldownUntil>Date.now())});
+ if(locked)return{model:locked,reason:'用户手动指定，不自动切换'};
+ var kind=v9SeqComplexity(goal);
+ var want=kind==='simple'?['fast']:kind==='complex'?['coding','reasoning','tools']:['tools','coding'];
+ var cand=models.filter(function(m){return m.caps.tools!==false}).sort(function(a,b){
+  function bonus(m){return want.reduce(function(s,w){return s+((m.tags.indexOf(w)>=0||m.caps[w])?20:0)},0)}
+  return (b.score+bonus(b))-(a.score+bonus(a))});
+ return cand.length?{model:cand[0].id,reason:kind+'任务按能力/标签/实测评分选',score:cand[0].score}:{model:cfg&&cfg.model,reason:'无候选，沿用当前'}}
+function v9SeqFailover(cfg,failedModel,category){
+ var cls=v9ClassifyHttp(category==='RATE_LIMIT'?429:category&&/TIMEOUT/.test(category)?504:500,'');
+ var next=(typeof aiPickFallback==='function')?aiPickFallback(cfg,['tools'],[failedModel],0):null;
+ return{retry:cls.retry,unknown:!!cls.unknown,next:next?next.model:null,
+  reason:next?'故障切换到 '+next.model:'无可用备用模型，记录失败不假装切换'}}
+function v9SeqModelUsage(run,rec){
+ var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t||!rec.finishedAt)return;
+ t.models=t.models||[];t.models.push({model:rec.model,status:rec.status,ms:rec.ms||0,category:rec.category||'',usage:rec.usage||null,at:Date.now()});
+ t.evidence=t.evidence||[];t.evidence.push({kind:rec.status==='SUCCEEDED'?'executed':'failed',summary:'模型 '+rec.model+' '+rec.status,at:Date.now()});
+ v9SeqPut(t)}
+/* Key轮换：Key存Java安全区，JS不持有多Key明文；轮换由Magpie服务端多Key池完成，工坊侧只记录401/429并切换模型/重试，不伪造本地轮换。 */
+function v9SeqKeyPolicy(status){if(status===401||status===403)return{action:'stop',reason:'Key失效，停止并提示用户更新，不盲重试'};
+ if(status===429)return{action:'switch_or_wait',reason:'限流，服务端Key池轮换或切模型'};return{action:'retry',reason:'按分类重试'}}
+/* 9.0.5 长任务断点恢复：检查点/五态判定/超时分类/重复保护/恢复报告。复用ltCheckpoint/ltRecover真实台账。 */
+function v9SeqCheckpoint(run,msgs,boundary){
+ var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return null;
+ t.checkpoint={step:run.step||0,boundary:boundary||'',at:Date.now(),model:run.cfg&&run.cfg.model||'',
+  plan:t.plan?JSON.parse(JSON.stringify(t.plan)):null,msgCount:(msgs||[]).length,
+  toolLog:(run.toolLog||[]).slice(-50),snapId:run.snapId||''};
+ v9SeqPut(t);return t.checkpoint}
+function v9SeqStepState(step){
+ if(!step)return'not_started';
+ if(step.unknown)return'unknown';
+ if(step.done)return'succeeded';
+ if(step.failed)return'failed';
+ if(step.running)return'running';
+ return'not_started'}
+function v9SeqTimeoutClass(cat){
+ cat=String(cat||'');
+ if(/FIRST_BYTE|CONNECT/.test(cat))return{kind:'connect_timeout',retry:true,unknown:false};
+ if(/IDLE|STREAM/.test(cat))return{kind:'stream_idle',retry:true,unknown:true};
+ if(/DEADLINE|TOTAL/.test(cat))return{kind:'deadline',retry:false,unknown:true};
+ if(/RATE|429/.test(cat))return{kind:'rate_limit',retry:true,unknown:false};
+ return{kind:'other',retry:false,unknown:true}}
+function v9SeqResumeDecision(task){
+ if(!task)return{action:'none',reason:'无任务'};
+ if(task.status==='SUCCEEDED'||task.status==='CANCELLED')return{action:'none',reason:'已终态'};
+ var unknown=(task.plan&&task.plan.nodes||[]).filter(function(n){return n.status==='unknown'});
+ if(unknown.length)return{action:'verify_first',reason:'未知节点先核查:'+unknown.map(function(n){return n.id}).join(',')};
+ if(task.checkpoint)return{action:'resume',fromStep:task.checkpoint.step,reason:'从检查点继续，不重做已成功非幂等'};
+ return{action:'restart_plan',reason:'无检查点，重新规划'}}
+function v9SeqRecoveryReport(task){
+ var d=v9SeqResumeDecision(task);
+ return '恢复报告：任务 '+(task&&task.id)+' 状态 '+(task&&task.status)+' 决策 '+d.action+'（'+d.reason+'）'+
+  (task&&task.checkpoint?' 检查点步 '+task.checkpoint.step+' 边界 '+task.checkpoint.boundary:' 无检查点')+
+  ' 证据 '+(task&&task.evidence?task.evidence.length:0)+' 条'}
+function v9SeqBootRecover(){
+ var list=v9SeqLoad(),changed=0;
+ list.forEach(function(t){if(t.status==='RUNNING'){t.status='PAUSED';t.history=t.history||[];
+  t.history.push({from:'RUNNING',to:'PAUSED',at:Date.now(),reason:'应用重启，运行中任务转待恢复'});changed++}});
+ if(changed)v9SeqSave(list);return changed}
+if(typeof document!=='undefined')try{v9SeqBootRecover()}catch(e){}
+/* 9.0.6 自动编译安装测试：观察pack/install/launch/logcat真实工具，错误解析+有界修复循环状态。 */
+function v9SeqParseBuildError(text){
+ var s=String(text||''),hits=[];
+ var re=/([^\s:]+\.(?:java|kt|js|xml|smali)):(\d+)[:\s]+([^\n]{0,160})/g,m;
+ while((m=re.exec(s))&&hits.length<20)hits.push({file:m[1],line:+m[2],msg:m[3]});
+ if(!hits.length&&/ERROR|失败|exception/i.test(s))hits.push({file:'',line:0,msg:s.split('\n').filter(function(l){return /ERROR|失败|exception/i.test(l)})[0].slice(0,200)});
+ return hits}
+function v9SeqBuildState(task){
+ task.build=task.build||{packs:0,installs:0,launches:0,crashes:0,repairs:0,lastError:'',artifact:''};return task.build}
+function v9SeqBuildObserve(run,name,ok,text){
+ var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return;
+ var b=v9SeqBuildState(t);text=String(text||'');
+ if(name==='pack_apk'){b.packs++;if(ok){var m=text.match(/产物路径[:：]\s*(\S+)/);if(m)b.artifact=m[1]}else{b.lastError=text.slice(0,1000);b.errors=v9SeqParseBuildError(text)}}
+ if(name==='install_apk'){b.installs++;if(!ok)b.lastError=text.slice(0,1000)}
+ if(name==='launch_app'){b.launches++;if(!ok)b.lastError=text.slice(0,1000)}
+ if(name==='grab_logcat'&&/FATAL EXCEPTION/.test(text)){b.crashes++;b.lastError='崩溃日志含FATAL'}
+ t.evidence=t.evidence||[];if(['pack_apk','install_apk','launch_app','grab_logcat'].indexOf(name)>=0)
+  t.evidence.push({kind:ok?'verified':'failed',summary:name+(ok?' 成功':' 失败'),at:Date.now()});
+ v9SeqPut(t);return b}
+function v9SeqRepairDecision(task,limit){
+ var b=v9SeqBuildState(task||{});limit=limit||5;
+ if(b.artifact&&b.installs>0&&b.launches>0&&!b.crashes)return{action:'done',reason:'编译安装启动证据齐'};
+ if(b.repairs>=limit)return{action:'stop',reason:'修复达上限 '+limit+'，保留现场报告'};
+ if(b.lastError)return{action:'repair',round:b.repairs+1,errors:b.errors||v9SeqParseBuildError(b.lastError),reason:'按真实错误定位修复后重编译'};
+ return{action:'build',reason:'尚未编译'}}
+var _v9ToolObs6=v9SeqToolObserved;
+v9SeqToolObserved=function(run,name,ok,text){_v9ToolObs6(run,name,ok);if(typeof v9SeqBuildObserve==='function')v9SeqBuildObserve(run,name,ok,text||'')};
+/* 9.0.7 证据验收：聚合模型/工具/文件/编译/安装/测试证据，缺证据不标全部完成。 */
+function v9SeqEvidenceSummary(task){
+ var ev=(task&&task.evidence)||[],models=(task&&task.models)||[],b=(task&&task.build)||{};
+ function has(re){return ev.some(function(e){return re.test(e.summary||'')&&e.kind!=='failed'})}
+ var checks=[
+  {name:'模型请求记录',pass:models.length>0,detail:models.length+' 次'},
+  {name:'工具调用记录',pass:ev.length>0||(task&&task.toolCount>0),detail:ev.length+' 条证据'},
+  {name:'文件修改备份/差异',pass:has(/备份|修改/),detail:''},
+  {name:'编译结果',pass:(b.packs||0)>0&&!!b.artifact,detail:b.artifact||'无产物'},
+  {name:'安装结果',pass:(b.installs||0)>0,detail:(b.installs||0)+' 次'},
+  {name:'启动/测试结果',pass:(b.launches||0)>0&&!(b.crashes>0),detail:(b.launches||0)+' 次启动'}];
+ var isModify=task&&task.plan&&task.plan.nodes.some(function(n){return n.id==='build'});
+ var required=isModify?checks:checks.slice(0,2);
+ var missing=required.filter(function(c){return !c.pass}).map(function(c){return c.name});
+ return{checks:checks,missing:missing,
+  verdict:missing.length?'PASS WITH LIMITATIONS':'PASS',
+  real:required.filter(function(c){return c.pass}).map(function(c){return c.name}),
+  unverified:missing.concat(['真机环境（桌面证据不替代）'])}}
+function v9SeqFinalReport(task){
+ var s=v9SeqEvidenceSummary(task);
+ return '【v9证据验收】'+s.verdict+'\n已真实验证：'+(s.real.join('、')||'无')+
+  '\n未验证：'+s.unverified.join('、')+
+  '\n模型：'+((task.models||[]).map(function(m){return m.model+':'+m.status}).join('；')||'无记录')+
+  '\n产物：'+((task.build&&task.build.artifact)||'无')}
+function v9SeqEvidenceGate(run){
+ var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return'';
+ var rep=v9SeqFinalReport(t);t.finalReport=rep;v9SeqPut(t);
+ if(run.statusEl&&/✅/.test(run.statusEl.textContent)&&v9SeqEvidenceSummary(t).missing.length)
+  run.statusEl.textContent='⚠️ Agent 已答完，证据不全（见v9证据验收，不标全部完成）';
+ return rep}
+/* 9.0.8 全系统集成定版：模块调用审计+兼容迁移+最终报告。 */
+var V9_SEQ_MODULES=['v901核心接入','v902规划','v903工具','v904模型','v905恢复','v906编译测试','v907证据','v908集成'];
+function v9SeqAudit(){
+ var fns=['v9SeqStart','v9SeqPlanStart','v9SeqToolGate','v9SeqPickModel','v9SeqCheckpoint','v9SeqBuildObserve','v9SeqEvidenceSummary','v9SeqFinalReport'];
+ var missing=fns.filter(function(n){return typeof globalThis!=='undefined'&&typeof globalThis[n]!=='function'&&typeof eval(n)!=='function'});
+ return{modules:V9_SEQ_MODULES,missing:missing,ok:!missing.length,
+  compat:'旧pendingTask/v8检查点迁移保留，任务状态统一13态',
+  lifecycle:'重启RUNNING转PAUSED，暂停/恢复/取消接Agent',
+  checks:['DexKit/Dexlib2/JADX复用现有工具','Magpie/CF走request.js','pack/install/launch复用现有桥']}}
+function v9SeqIntegrationReport(task){
+ var a=v9SeqAudit();
+ return '【v9.0.8集成】模块 '+a.modules.join('→')+'\n审计 '+(a.ok?'通过':'缺 '+a.missing.join(','))+
+  '\n'+(task?v9SeqFinalReport(task):'无任务')+
+  '\n未验证：真机综合场景、真实Magpie、DexKit arm64（须真机证据，不冒充）'}
+function v9SeqUiStatus(){
+ var list=v9SeqLoad(),last=list[list.length-1];
+ return last?('最近任务 '+last.id+' '+last.status+' '+(last.goal||'').slice(0,40)):'暂无v9任务'}
+/* 9.0.9 全面修复与加固：统一调度接线、文件事务 fail-closed、回滚校验、
+ * 分层证据、编译闭环状态机、幂等恢复。覆盖 v903/v906/v907 的宽松实现，
+ * 接口保持兼容；不删除旧功能。 */
+var V909_VERSION='9.0.11';
+
+/* ---- P0-1/P0-2 模型调度：分类 + 统一入口 ---- */
+function v9SeqClassifyError(cat,status,partialOut){
+  cat=String(cat||'');status=+status||0;
+  if(cat==='USER_CANCELLED')return{switchable:false,retryable:false,reason:'用户取消，不切换不重试'};
+  if(partialOut)return{switchable:false,retryable:false,partial:true,reason:'流式已输出部分内容，不切模型从头输出，标记部分输出'};
+  if([400,401,403,422].indexOf(status)>=0||/^(HTTP_400|HTTP_401|HTTP_403|HTTP_422|MODEL_ERROR|INVALID_REQUEST)$/.test(cat))
+    return{switchable:false,retryable:false,reason:'参数/权限/模型不支持类错误，切换无意义'};
+  if(status===404||cat==='HTTP_404')return{switchable:true,retryable:false,reason:'模型不存在/通道无此模型，可切备用模型'};
+  if(status===429||cat==='HTTP_429'||cat==='RATE_LIMIT')return{switchable:true,retryable:true,reason:'限流，可切备用通道/模型'};
+  if(status>=500||/^(HTTP_5XX|CF_52X|PROVIDER_TIMEOUT|FIRST_BYTE_TIMEOUT|STREAM_IDLE|NETWORK|CONNECT|UNKNOWN|STREAM_INCOMPLETE|INVALID_RESPONSE|REQUEST_DEADLINE)/.test(cat))
+    return{switchable:true,retryable:true,reason:'通道/服务端临时错误，可按预算切换'};
+  return{switchable:false,retryable:false,reason:'未知类别默认不盲目切换: '+cat}}
+/* 统一调度入口：clStart 与 request.js 故障切换共用。
+ * 固定模型（未开 byTask）尊重用户指定；byTask 才用 v9SeqPickModel 评分选型；
+ * 当前模型确认缺必需能力时走 aiSelectModel 的能力兜底。返回 {cfg,reason,score?} */
+function v9SeqDispatch(cfg,goal,need){
+  need=need||['tools'];
+  var mc=(typeof aiModelCfg==='function')?aiModelCfg():{auto:true,byTask:false};
+  if(mc.byTask&&typeof v9SeqPickModel==='function'&&!(typeof aiTaskKind==='function'&&aiTaskKind(goal)==='simple')){
+    var pick=v9SeqPickModel(cfg,goal,null);
+    if(pick&&pick.model&&pick.model!==cfg.model){
+      var cand={baseUrl:cfg.baseUrl,model:pick.model,key:cfg.key};
+      var capable=need.every(function(n){return typeof aiModelCan!=='function'||aiModelCan(cand,n)!==false});
+      if(capable)return{cfg:cand,reason:'自动调度: '+pick.reason,score:pick.score,auto:true}}
+    if(pick&&pick.model===cfg.model)return{cfg:cfg,reason:'自动调度: '+pick.reason,score:pick.score,auto:true}}
+  if(typeof aiSelectModel==='function'){var sel=aiSelectModel(cfg,goal,need);
+    return{cfg:sel.cfg,reason:sel.reason,warn:sel.warn,auto:!!mc.byTask}}
+  return{cfg:cfg,reason:'用户指定的当前模型',auto:false}}
+function v9SeqDispatchLog(run,sel){
+  var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t||!sel)return;
+  t.dispatch=t.dispatch||[];t.dispatch.push({model:sel.cfg&&sel.cfg.model,reason:String(sel.reason||''),
+    score:sel.score==null?null:sel.score,auto:!!sel.auto,at:Date.now()});
+  v9SeqPut(t)}
+/* 9.0.10 P1-2：所有模型请求统一入口。agent 主循环/角色模型/聊天重试都走这里，
+ * 不再直调 aiRequest 绕过调度；调度结果写 dispatch 日志。 */
+function v9SeqAiRequest(o){
+  var sel=v9SeqDispatch(o.cfg,o._v9goal||'',o._v9need||[]);
+  if(o._v9run)v9SeqDispatchLog(o._v9run,sel);
+  var o2={};for(var k in o)if(k.indexOf('_v9')!==0)o2[k]=o[k];o2.cfg=sel.cfg;
+  return aiRequest(o2)}
+
+/* ---- P0-3 文件事务：备份失败禁止写入（覆盖 v903 宽松版） ---- */
+var V909_DESTRUCTIVE={write_file:1,replace_text:1,delete_file:1,move_file:1,copy_file:1,apply_edits:1};
+/* 9.0.11 事务名单 A：改包工具不走文本备份（二进制必假），靠任务快照回滚；
+ * 无快照 fail-closed，成功登记 evidence，回滚先整快照。 */
+var V909_APK_DESTRUCTIVE={manifest_edit:'AndroidManifest.xml',dex_replace_string:'classes*.dex（Java 命中）',
+ arsc_replace_string:'resources.arsc',arsc_entry_edit:'resources.arsc',arsc_replace_any_length:'resources.arsc',
+ smali_patch_method:null,merge_splits:'工作区整区',replace_icon:'res 图标（Java 命中）'};
+function v9SeqApkTarget(n){var a=n.args||{};
+ if(n.name==='smali_editor')return a.action==='patch'?(a.dexName||'classes*.dex（Java 命中）'):null;
+ if(n.name==='smali_patch_method')return a.dexName||'classes*.dex（Java 命中）';
+ return V909_APK_DESTRUCTIVE[n.name]||null}
+function v9SeqTxPaths(n){
+  var a=n.args||{},out=[];
+  if(n.name==='apply_edits')(a.edits||[]).forEach(function(e){if(e&&e.path)out.push(e.path)});
+  else{if(a.path)out.push(a.path);if((n.name==='move_file'||n.name==='copy_file')&&a.to)out.push(a.to)}
+  return out.filter(function(p,i){return out.indexOf(p)===i})}
+function v9SeqNotExist(s){return /不存在|ENOENT|No such file|not found/i.test(String(s||''))}
+/* 9.0.10 P1-5：备份落盘 localStorage，进程被杀后可恢复回滚。落盘失败 fail-closed。 */
+var V9_BACKUP_KEY='apkstudio_v9_backups';
+function v9SeqBackupLoad(){try{var v=JSON.parse(localStorage.getItem(V9_BACKUP_KEY)||'[]');return Array.isArray(v)?v:[]}catch(e){return[]}}
+function v9SeqBackupPersist(run){
+  var mine=(run&&run.v9backups)||[];
+  var others=v9SeqBackupLoad().filter(function(b){return !(run&&run.v9taskId&&b.taskId===run.v9taskId)});
+  var all=others.concat(mine).slice(-200);
+  localStorage.setItem(V9_BACKUP_KEY,JSON.stringify(all));
+  var back=v9SeqBackupLoad();
+  if(mine.length){var tid=run&&run.v9taskId||'';
+    if(back.filter(function(b){return (b.taskId||'')===tid}).length<mine.length)
+      throw new Error('备份落盘核验失败（存储配额/截断）')}}
+function v9SeqToolPre(run,n){
+  var gate=v9SeqToolGate(run,n.name,n.args);
+  if(!gate.allow&&!gate.needConfirm)return Promise.resolve('ERROR: '+gate.reason);
+  if(gate.needConfirm&&typeof confirm==='function'&&!confirm(gate.reason+'\n确定执行 '+n.name+'？'))
+    return Promise.resolve('用户拒绝（'+gate.reason+'未执行）');
+  var apkTarget=v9SeqApkTarget(n);
+  if(apkTarget){var curWs=(typeof wsPath!=='undefined')?wsPath:'';
+    if(!run.snapId||!run.snapWs||(curWs&&run.snapWs!==curWs))
+      return Promise.resolve('ERROR: 无任务快照，改包不可回滚，禁止执行 '+n.name+'（先在工作区内以 agent 任务运行）');
+    run.v9apkTx=run.v9apkTx||[];run.v9apkTx.push({tool:n.name,target:apkTarget,snapshotId:run.snapId,snapWs:run.snapWs,at:Date.now(),state:'pending'});
+    return Promise.resolve(null)}
+  if(!V909_DESTRUCTIVE[n.name])return Promise.resolve(null);
+  if(typeof bridgeCall!=='function')return Promise.resolve('ERROR: 无文件桥，备份无法完成，禁止破坏性操作 '+n.name);
+  var paths=v9SeqTxPaths(n);
+  if(!paths.length)return Promise.resolve('ERROR: 破坏性操作缺目标路径，禁止执行 '+n.name);
+  for(var i=0;i<paths.length;i++)
+    if(/(^|\/)\.\.(\/|$)/.test(String(paths[i]).replace(/\\/g,'/')))
+      return Promise.resolve('ERROR: 路径含 .. 穿越段，禁止执行: '+paths[i]);
+  run.v9backups=run.v9backups||[];run.v9locks=run.v9locks||{};
+  var txId='tx'+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36);
+  var chain=Promise.resolve(),made=[];
+  paths.forEach(function(path){
+    chain=chain.then(function(){
+      if(run.v9locks[path])throw new Error('同路径并发修改冲突: '+path);
+      run.v9locks[path]=txId;
+      return bridgeCall('readFile',[path],run).then(function(old){
+        old=String(old==null?'':old);
+        var isErr=old.indexOf('ERROR')===0;
+        if(isErr&&!v9SeqNotExist(old))throw new Error('备份失败（原文件读取失败）禁止写入 '+path+': '+old.slice(0,160));
+        var exists=!isErr;
+        if(!exists&&(n.name==='delete_file'||n.name==='replace_text'))
+          throw new Error('目标不存在，禁止 '+n.name+': '+path);
+        if(exists&&typeof bridgeTextTruncated==='function'&&bridgeTextTruncated(old))
+          throw new Error('备份不完整（旧内容被桥截断）禁止写入 '+path);
+        var rec={txId:txId,taskId:run.v9taskId||'',path:path,exists:exists,
+          content:exists?old:null,size:exists?old.length:0,hash:v9SeqHash(exists?old:''),
+          tool:n.name,at:Date.now(),state:'backed_up',postHash:null};
+        if(v9SeqHash(rec.content||'')!==rec.hash)throw new Error('备份哈希自校验失败，禁止写入 '+path);
+        made.push(rec);run.v9backups.push(rec);v9SeqBackupPersist(run);
+        var t=run.v9taskId&&v9SeqGet(run.v9taskId);
+        if(t){t.evidence=t.evidence||[];t.evidence.push({kind:'modified',layer:'result',
+          summary:'修改前备份 '+path,hash:rec.hash,size:rec.size,txId:txId,at:Date.now()});v9SeqPut(t)}
+      },function(e){throw new Error('备份失败禁止写入 '+path+': '+String(e&&e.message||e))});
+    })});
+  return chain.then(function(){return null},function(e){
+    /* 任一路径备份失败：整批阻止，已做备份保留供回滚，释放锁 */
+    made.forEach(function(r){r.state='blocked'});
+    paths.forEach(function(p){if(run.v9locks[p]===txId)delete run.v9locks[p]});
+    return 'ERROR: '+String(e&&e.message||e)})}
+/* 工具成功后记录写后哈希，供回滚冲突检测；释放锁 */
+function v9SeqToolPost(run,n,ok){
+  var apkTarget=v9SeqApkTarget(n);
+  if(apkTarget){(run.v9apkTx||[]).forEach(function(r){if(r.tool===n.name&&r.state==='pending')r.state=ok?'committed':'failed'});
+    if(ok){var t=run.v9taskId&&v9SeqGet(run.v9taskId);
+      if(t){t.evidence=t.evidence||[];t.evidence.push({kind:'modified',layer:'result',
+        summary:'改包修改 '+n.name+' → '+apkTarget+'（快照 '+run.snapId+' 可回滚）',snapshotId:run.snapId,at:Date.now()});v9SeqPut(t)}}
+    return Promise.resolve()}
+  var paths=v9SeqTxPaths(n);if(!paths.length||typeof bridgeCall!=='function')return Promise.resolve();
+  var chain=Promise.resolve();
+  paths.forEach(function(path){chain=chain.then(function(){
+    if(run.v9locks&&run.v9locks[path])delete run.v9locks[path];
+    if(!ok)return;
+    return bridgeCall('readFile',[path],run).then(function(cur){
+      cur=String(cur==null?'':cur);var exists=cur.indexOf('ERROR')!==0;
+      (run.v9backups||[]).forEach(function(b){if(b.path===path&&b.state==='backed_up'){
+        b.postHash=v9SeqHash(exists?cur:'');b.postExists=exists;b.state='committed'}});try{v9SeqBackupPersist(run)}catch(e){}
+    },function(){})})});
+  return chain}
+
+/* ---- P0-4 回滚：哈希校验 + 冲突保护 + 逐项报告 ---- */
+function v9SeqRollback(run){
+  if(run&&!(run.v9backups&&run.v9backups.length))run.v9backups=v9SeqBackupLoad().filter(function(b){return !run.v9taskId||b.taskId===run.v9taskId});
+  var list=(run&&run.v9backups||[]).filter(function(b){return b.state!=='rolled_back'}).slice().reverse();
+  var apkDone=(run&&run.v9apkTx||[]).filter(function(r){return r.state==='committed'});
+  if(!list.length&&!apkDone.length)return Promise.resolve('无备份可回滚');
+  var snapStep=apkDone.length?bridgeCall('snapshotRollback',[run.snapWs,run.snapId,'']).then(function(r){
+      if(String(r).indexOf('ERROR')===0)throw new Error('快照回滚失败: '+String(r).slice(0,160));
+      apkDone.forEach(function(x){x.state='rolled_back'});return '快照 '+run.snapId+' 已回滚（改包 '+apkDone.length+' 项）'},
+    function(e){throw new Error('快照回滚失败: '+String(e&&e.message||e))}):Promise.resolve('');
+  return snapStep.then(function(snapMsg){return v9SeqRollbackFiles(run,list).then(function(msg){
+    return snapMsg?(msg==='无备份可回滚'?snapMsg:snapMsg+'；'+msg):msg})},
+   function(e){var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);
+     if(t){t.recovery='NEEDS_RECOVERY';v9SeqPut(t)}
+     return '回滚部分失败（NEEDS_RECOVERY）：'+String(e&&e.message||e)})}
+function v9SeqRollbackFiles(run,list){
+  if(!list.length)return Promise.resolve('无备份可回滚');
+  var results=[];
+  var chain=Promise.resolve();
+  list.forEach(function(b){chain=chain.then(function(){
+    if(v9SeqHash(b.content||'')!==b.hash){results.push({path:b.path,ok:false,reason:'备份哈希不一致（疑篡改），拒绝回滚'});return}
+    return bridgeCall('readFile',[b.path],run).then(function(cur){
+      cur=String(cur==null?'':cur);var curExists=cur.indexOf('ERROR')!==0;
+      var curHash=v9SeqHash(curExists?cur:'');
+      if(b.postHash&&curHash!==b.postHash&&curHash!==b.hash){
+        results.push({path:b.path,ok:false,reason:'当前文件已被外部修改（哈希冲突），拒绝盲目覆盖'});return}
+      if(!b.exists&&b.postHash&&curHash!==b.postHash){
+        results.push({path:b.path,ok:false,reason:'新建文件已被修改，拒绝删除'});return}
+      var op=b.exists?bridgeCall('writeFile',[b.path,b.content],run)
+        :bridgeCall('fileOp',['delete',b.path,''],run);
+      return op.then(function(r){
+        if(String(r).indexOf('ERROR')===0){results.push({path:b.path,ok:false,reason:String(r).slice(0,160)});return}
+        return bridgeCall('readFile',[b.path],run).then(function(after){
+          after=String(after==null?'':after);var aExists=after.indexOf('ERROR')!==0;
+          var ok=b.exists?(aExists&&v9SeqHash(after)===b.hash):!aExists;
+          if(ok){b.state='rolled_back';try{v9SeqBackupPersist(run)}catch(e){}}
+          results.push({path:b.path,ok:ok,reason:ok?'回滚后哈希一致':'回滚后核验不一致'})});
+      },function(e){results.push({path:b.path,ok:false,reason:String(e&&e.message||e)})});
+    },function(e){results.push({path:b.path,ok:false,reason:'回滚前读取失败: '+String(e&&e.message||e)})});
+  })});
+  return chain.then(function(){
+    var bad=results.filter(function(r){return !r.ok});
+    var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);
+    if(t&&bad.length){t.recovery='NEEDS_RECOVERY';v9SeqPut(t)}
+    return (bad.length?'回滚部分失败（NEEDS_RECOVERY）：':'已回滚 ')+
+      results.map(function(r){return r.path+(r.ok?' ✓':' ✗ '+r.reason)}).join('；')})}
+
+/* ---- P0-6 编译闭环状态机（覆盖 v906 观察） ---- */
+var V909_BUILD_FLOW={QUEUED:['BUILDING'],BUILDING:['BUILD_PASSED','BUILD_FAILED'],
+  BUILD_PASSED:['INSTALLING'],BUILD_FAILED:['ANALYZING','BLOCKED'],
+  INSTALLING:['INSTALL_PASSED','INSTALL_FAILED'],INSTALL_PASSED:['LAUNCHING'],
+  INSTALL_FAILED:['ANALYZING','BLOCKED'],LAUNCHING:['LAUNCH_PASSED','LAUNCH_FAILED'],
+  LAUNCH_PASSED:['TESTING'],LAUNCH_FAILED:['ANALYZING','BLOCKED'],
+  TESTING:['TEST_PASSED','TEST_FAILED'],TEST_FAILED:['ANALYZING','BLOCKED'],
+  ANALYZING:['REPAIR_PLANNING'],REPAIR_PLANNING:['REPAIRING','NEEDS_USER'],
+  REPAIRING:['REBUILDING'],REBUILDING:['BUILD_PASSED','BUILD_FAILED'],
+  TEST_PASSED:[],BLOCKED:[],NEEDS_USER:[]};
+function v9SeqBuildMove(b,to){
+  b.state=b.state||'QUEUED';
+  if(b.state===to)return true;
+  if((V909_BUILD_FLOW[b.state]||[]).indexOf(to)<0){b.blocked='非法闭环迁移 '+b.state+'->'+to;return false}
+  b.history=b.history||[];b.history.push({from:b.state,to:to,at:Date.now()});b.state=to;return true}
+var _v909BuildObserve=v9SeqBuildObserve;
+v9SeqBuildObserve=function(run,name,ok,text){
+  var t=run&&run.v9taskId&&v9SeqGet(run.v9taskId);if(!t)return;
+  var b=v9SeqBuildState(t);b.state=b.state||'QUEUED';['packs','installs','launches','crashes','repairs'].forEach(function(k){b[k]=b[k]||0});text=String(text||'');
+  if(name==='pack_apk'){if(b.state==='QUEUED'||b.state==='REPAIRING')v9SeqBuildMove(b,b.state==='REPAIRING'?'REBUILDING':'BUILDING');
+    else if(['BUILD_PASSED','BUILD_FAILED','TEST_PASSED'].indexOf(b.state)>=0){b.state='BUILDING'}
+    v9SeqBuildMove(b,ok?'BUILD_PASSED':'BUILD_FAILED');
+    if(!ok){b.repairs=(b.repairs||0);v9SeqBuildMove(b,'ANALYZING')}}
+  if(name==='install_apk'){if(b.state!=='BUILD_PASSED'){b.blocked='未编译通过就安装，已拦截记录';}
+    else{v9SeqBuildMove(b,'INSTALLING');v9SeqBuildMove(b,ok?'INSTALL_PASSED':'INSTALL_FAILED');
+      if(!ok)v9SeqBuildMove(b,'ANALYZING')}}
+  if(name==='launch_app'){if(b.state!=='INSTALL_PASSED'){b.blocked='未安装通过就启动，已拦截记录';}
+    else{v9SeqBuildMove(b,'LAUNCHING');v9SeqBuildMove(b,ok?'LAUNCH_PASSED':'LAUNCH_FAILED');
+      if(!ok)v9SeqBuildMove(b,'ANALYZING')}}
+  if(name==='grab_logcat'&&/FATAL EXCEPTION/.test(text)&&['LAUNCH_PASSED','TESTING'].indexOf(b.state)>=0){b.state='ANALYZING';b.lastError=text.slice(0,500)}
+  v9SeqPut(t);
+  return _v909BuildObserve(run,name,ok,text)};
+var _v909Repair=v9SeqRepairDecision;
+v9SeqRepairDecision=function(task,limit){
+  var b=v9SeqBuildState(task||{});limit=limit||5;
+  if(b.state==='TEST_PASSED'||(b.state==='LAUNCH_PASSED'&&b.artifact))return{action:'done',reason:'编译安装启动真实状态齐'};
+  if((b.repairs||0)>=limit)return{action:'stop',state:'BLOCKED',reason:'修复达上限 '+limit+'，保留现场'};
+  if(b.lastError&&b.state==='ANALYZING')return{action:'repair',round:(b.repairs||0)+1,
+    errors:b.errors||v9SeqParseBuildError(b.lastError),reason:'按真实错误修复后必须重编译/重装/重启'};
+  return _v909Repair(task,limit)};
+
+/* ---- P0-5 分层证据（覆盖 v907 计数式判定） ---- */
+function v9SeqEvidenceSummary(task){
+  var ev=(task&&task.evidence)||[],models=(task&&task.models)||[],b=(task&&task.build)||{};
+  function evOk(re){return ev.some(function(e){return re.test(e.summary||'')&&(e.kind==='verified'||e.kind==='modified')&&e.hash!==undefined||re.test(e.summary||'')&&e.kind==='verified'})}
+  var modelOk=models.some(function(m){return m.status==='SUCCEEDED'});
+  var checks=[
+   {name:'模型请求成功',layer:'result',status:models.length?(modelOk?'PASS':'FAIL'):'UNKNOWN',pass:modelOk,detail:models.length+' 次记录'},
+   {name:'工具真实结果',layer:'result',status:ev.some(function(e){return e.kind==='verified'})?'PASS':(ev.length?'UNKNOWN':'UNKNOWN'),
+     pass:ev.some(function(e){return e.kind==='verified'}),detail:ev.length+' 条证据（调用记录不算成功）'},
+   {name:'文件修改备份/差异',layer:'independent',status:evOk(/备份|修改/)?'PASS':'UNKNOWN',pass:evOk(/备份|修改/),detail:'须带哈希'},
+   {name:'编译结果',layer:'result',status:b.state==='BUILD_FAILED'||b.state==='ANALYZING'&&b.lastError?'FAIL':(((b.packs||0)>0&&b.artifact&&['BUILD_PASSED','INSTALLING','INSTALL_PASSED','LAUNCHING','LAUNCH_PASSED','TESTING','TEST_PASSED'].indexOf(b.state)>=0)?'PASS':'UNKNOWN'),
+     pass:(b.packs||0)>0&&!!b.artifact&&['BUILD_PASSED','INSTALLING','INSTALL_PASSED','LAUNCHING','LAUNCH_PASSED','TESTING','TEST_PASSED'].indexOf(b.state)>=0,detail:b.artifact||'无产物'},
+   {name:'安装结果',layer:'result',status:b.state==='INSTALL_FAILED'?'FAIL':(((b.installs||0)>0&&['INSTALL_PASSED','LAUNCHING','LAUNCH_PASSED','TESTING','TEST_PASSED'].indexOf(b.state)>=0)?'PASS':'UNKNOWN'),
+     pass:(b.installs||0)>0&&['INSTALL_PASSED','LAUNCHING','LAUNCH_PASSED','TESTING','TEST_PASSED'].indexOf(b.state)>=0,detail:(b.installs||0)+' 次'},
+   {name:'启动/测试结果',layer:'independent',status:(b.crashes||0)>0?'FAIL':(((b.launches||0)>0&&['LAUNCH_PASSED','TESTING','TEST_PASSED'].indexOf(b.state)>=0)?'PASS':'UNKNOWN'),
+     pass:(b.launches||0)>0&&!(b.crashes>0)&&['LAUNCH_PASSED','TESTING','TEST_PASSED'].indexOf(b.state)>=0,detail:(b.launches||0)+' 次启动'},
+   {name:'真机环境',layer:'independent',status:'NOT_TESTED',pass:false,detail:'桌面证据不替代真机'}];
+  var isModify=task&&task.plan&&task.plan.nodes.some(function(n){return n.id==='build'});
+  var required=isModify?checks.slice(0,6):checks.slice(0,2);
+  var missing=required.filter(function(c){return !c.pass}).map(function(c){return c.name});
+  var failed=required.filter(function(c){return c.status==='FAIL'}).map(function(c){return c.name});
+  return{checks:checks,missing:missing,failed:failed,
+    verdict:failed.length?'FAIL':missing.length?'UNKNOWN':'PASS',
+    real:required.filter(function(c){return c.pass}).map(function(c){return c.name}),
+    unverified:missing.concat(['真机环境（桌面证据不替代）'])}};
+
+/* ---- P0-7/P1 恢复幂等 + 规划节点契约 ---- */
+var _v909Checkpoint=v9SeqCheckpoint;
+v9SeqCheckpoint=function(run,msgs,boundary){
+  var cp=_v909Checkpoint(run,msgs,boundary);if(!cp)return cp;
+  var t=v9SeqGet(run.v9taskId);
+  cp.idempotencyKey=run.v9taskId+':'+cp.step+':'+(boundary||'');
+  cp.unknownNodes=((t.plan&&t.plan.nodes)||[]).filter(function(n){return n.status==='unknown'}).map(function(n){return n.id});
+  cp.nonIdempotentDone=((t.plan&&t.plan.nodes)||[]).filter(function(n){
+    return n.status==='done'&&['build','test','modify','dex','manifest'].indexOf(n.id)>=0}).map(function(n){return n.id});
+  t.checkpoint=cp;v9SeqPut(t);return cp};
+var _v909Plan=v9SeqPlan;
+v9SeqPlan=function(goal,report){
+  var p=_v909Plan(goal,report);
+  p.version=(p.version||0)+1;
+  p.nodes.forEach(function(n){
+    n.input=n.input||'上游节点输出+工作区状态';n.output=n.output||n.verify;
+    n.executor=n.executor||(n.tools.length?'agent_tools':'evidence');
+    n.failurePolicy=n.failurePolicy||(n.risk==='high'?'stop_and_ask':'local_replan_downstream');
+    n.acceptance=n.acceptance||n.verify});
+  var scope=String(goal||'').match(/只(?:改|动|修改)\s*([^\s，。；]+)/);
+  if(scope)p.scope=scope[1];
+  return p};
+function v9SeqAudit909(){
+  var fns=['v9SeqDispatch','v9SeqClassifyError','v9SeqToolPre','v9SeqRollback','v9SeqEvidenceSummary','v9SeqBuildMove'];
+  var missing=fns.filter(function(n){return typeof eval(n)!=='function'});
+  return{version:V909_VERSION,missing:missing,ok:!missing.length,
+    gates:['P0-1统一调度','P0-2错误分类','P0-3备份fail-closed','P0-4回滚哈希','P0-5分层证据','P0-6闭环状态机','P0-7幂等恢复'],
+    notTested:['真机','真实Magpie多模型/多Key','CF隧道中断']}}
 // 自主闭环提示词（v3.9.3 瘦身：此前近千行 loop 引擎从未接线，
 // 外部调用只有 agent.js 的 Loop34.loopSystemPrompt(轮数上限)，其余为死代码
 // 已删除，只保留提示词本身。闭环执行由 Agent 按此协议串行完成，

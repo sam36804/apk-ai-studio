@@ -210,7 +210,7 @@ public class V520CaptureTest {
     assertTrue(tpl.contains("构建变体锁定")
      &&!tpl.contains("id=\"capMode\""),"口径锁定无下拉");
     String core=src("app/web/core.js");
-    assertTrue(core.contains("APP_VERSION='8.0.0'"),"APP_VERSION");
+    assertTrue(core.contains("APP_VERSION='9.0.11'"),"APP_VERSION");
     assertTrue(core.contains("capture:'抓包定位屏蔽'"),"页标题");
     String chat=src("app/web/chat.js");
     assertTrue(chat.contains("function openCapture()"),"openCapture");
@@ -220,8 +220,8 @@ public class V520CaptureTest {
     assertTrue(main.contains("withHeavyLock(\"capture_locate\""),"定位走重型锁");
     assertTrue(main.contains("public String captureRevoke"),"桥撤销");
     String bs=src("build.sh");
-    assertTrue(bs.contains("VERSION_NAME:-8.0.0}")
-     &&bs.contains("VERSION_CODE:-156}"),"build版本");
+    assertTrue(bs.contains("VERSION_NAME:-9.0.11}")
+     &&bs.contains("VERSION_CODE:-168}"),"build版本");
    }catch(Exception e){throw new AssertionError(e);}
   });
   System.out.println("V520: "+pass+" pass / "+fail+" fail");

@@ -155,6 +155,13 @@
     <div class="tool" onclick="switchPage('term')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-term"/></svg></span><b>终端</b><span>shell / root</span></div>
     <div class="tool" onclick="switchPage('exp')"><span class="ico"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg></span><b>实验功能</b><span>注入 / 沙箱预留</span></div>
   </div>
+  <div class="sect">v9 自主引擎</div>
+  <div class="card" id="v9Card"><div class="label">任务图 / 三档自主 / 证据账本</div>
+    <div class="small">输入目标生成含依赖、验收与回滚的任务图预览；危险操作（签名钥匙/覆盖安装/外传/删原文件/系统修改）永远确认，无无限制模式。</div>
+    <input type="text" id="v9Goal" placeholder="例如：分析这个APK并修复闪退后打包测试">
+    <div class="row" style="margin-top:8px"><select id="v9Autonomy"><option value="assist">辅助</option><option value="auto">自主</option><option value="high">高自主（沙箱内）</option></select>
+    <button id="v9PlanBtn">生成任务图</button></div>
+    <pre class="small" id="v9Out" style="white-space:pre-wrap"></pre></div>
 </section>
 
 
@@ -741,6 +748,6 @@
 <button class="grow" id="lspScopeBtn" onclick="lspScopeRequest()">一键勾选</button>
 <button class="ghost" onclick="hideLspScopePop()">稍后</button>
 </div></div>
-<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@loop.js*/</script>
+<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@v900.js*//*@v901.js*//*@v902.js*//*@v903.js*//*@v904.js*//*@v905.js*//*@v906.js*//*@v907.js*//*@v908.js*//*@v909.js*//*@loop.js*/</script>
 </body>
 </html>

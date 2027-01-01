@@ -2194,7 +2194,7 @@ test('v4427','只读白名单收紧:路径命令/环境赋值/sort-o/tail-F绕�
  assert(ro('tail -n 5 app.log'),'tail -n仍只读');
  assert(ro('tail --lines=5 app.log'),'tail --lines仍只读');
  assert(ro('ls -la; du -sh .'),'普通ls/du仍只读');
- assert(html.indexOf("CAPABILITY_VERSION='cap-38'")>=0,'cap-14能力版本');
+ assert(html.indexOf("CAPABILITY_VERSION='cap-48'")>=0,'cap-14能力版本');
 });
 
 

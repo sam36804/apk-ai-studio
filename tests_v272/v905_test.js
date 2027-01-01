@@ -1,0 +1,12 @@
+const assert=require('assert'),fs=require('fs'),vm=require('vm');let store={};
+const sb={console,Date,Math,JSON,localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v}};
+vm.createContext(sb);['v900.js','v901.js','v902.js','v903.js','v904.js','v905.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
+let run={taskId:'r1',cfg:{model:'m'},toolLog:['a'],step:5};sb.v9SeqStart(run,'长任务');sb.v9SeqPlanStart(run,'长任务');
+let ck=sb.v9SeqCheckpoint(run,[{},{}],'tool');assert.strictEqual(ck.step,5);
+assert.strictEqual(sb.v9SeqStepState({unknown:true}),'unknown');assert.strictEqual(sb.v9SeqStepState({done:true}),'succeeded');
+assert(sb.v9SeqTimeoutClass('STREAM_IDLE').unknown);assert(!sb.v9SeqTimeoutClass('CONNECT_TIMEOUT').unknown);
+let t=sb.v9SeqGet('r1');assert.strictEqual(sb.v9SeqResumeDecision(t).action,'resume');
+t.plan.nodes[0].status='unknown';store.apkstudio_v9_tasks=JSON.stringify([t]);assert.strictEqual(sb.v9SeqResumeDecision(sb.v9SeqGet('r1')).action,'verify_first');
+assert(sb.v9SeqRecoveryReport(sb.v9SeqGet('r1')).includes('恢复报告'));
+const lt=fs.readFileSync(__dirname+'/../app/web/longtask.js','utf8');assert(lt.includes('v9SeqCheckpoint'));
+console.log('V905_PASS 8');

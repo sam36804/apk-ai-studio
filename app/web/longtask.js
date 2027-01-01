@@ -58,7 +58,7 @@ function ltToolRun(run,n,exec){
   return exec().then(function(r){
     var text=String(r),pr=parseResult(text);
     packCount(run,n.name,pr,text);
-    end(text,pr.status!=='failed'&&text.indexOf('ERROR')!==0);
+    end(text,pr.status!=='failed'&&text.indexOf('ERROR')!==0);if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,pr.status!=='failed'&&text.indexOf('ERROR')!==0,text);
     if(n.name==='pack_apk'){
       var m=text.match(/产物路径: (.+)/);
       if(m)ltNote(run,'artifact',{path:m[1].trim(),kind:'apk'})}
@@ -66,6 +66,7 @@ function ltToolRun(run,n,exec){
 
 /* ---- 检查点 ---- */
 function ltCheckpoint(run,msgs,boundary){
+  if(typeof v9SeqCheckpoint==='function')v9SeqCheckpoint(run,msgs,boundary);
   if(!ltOn()||!run.taskId)return;
   ltSyncPlan(run);
   ltNote(run,'checkpoint',{boundary:boundary,data:{step:run.step,msgs:sanitizeCheckpointMsgs(msgs),
@@ -75,6 +76,7 @@ function ltCheckpoint(run,msgs,boundary){
 /* 计划按工作区存，上一个任务留下的不算本任务的 */
 function ltPlan(run){var p=taskPlanV35();return p&&Array.isArray(p.steps)&&p.createdAt>=run.ltSince?p:null}
 function ltModelEvent(run,rec){
+  if(typeof v9SeqModelUsage==='function')v9SeqModelUsage(run,rec);
   if(run.cl)clModelRecord(run.cl,rec);
   var end=!!rec.finishedAt;
   ltNote(run,'journal',{event:!end?'MODEL_STARTED':rec.status==='SUCCEEDED'?'MODEL_COMPLETED':'MODEL_FAILED',
@@ -149,9 +151,9 @@ function taskDeadlineMs(){var n=parseFloat(lsGet('apkstudio_task_deadline_h'));r
 function pauseAgent(){
   if(!agentRun||agentRun.finished||agentRun.stopping){toast('当前没有运行中的任务');return}
   if(agentRun.paused){toast('任务已经暂停');return}
-  agentRun.pauseRequested=true;toast('当前这一步完成后暂停')}
+  agentRun.pauseRequested=true;if(typeof v9SeqPause==='function')v9SeqPause(agentRun);toast('当前这一步完成后暂停')}
 function resumeAgent(){
-  if(agentRun&&agentRun.paused&&agentRun.resume){agentRun.resume();return}
+  if(agentRun&&agentRun.paused&&agentRun.resume){if(typeof v9SeqResume==='function')v9SeqResume(agentRun);agentRun.resume();return}
   if(agentRun&&agentRun.pauseRequested){agentRun.pauseRequested=false;toast('已取消暂停');return}
   if(agentRun){toast('任务正在运行');return}
   resumePendingTask()}
@@ -261,7 +263,8 @@ function clStart(run,text,saved){
   var resumed=saved&&saved.v===1;
   if(resumed){run.cl=saved;clRenew(run.cl,lim)}
   else run.cl=clNew(text,{ws:wsPath,mode:run.modeCfg.mode,workMode:run.workMode,rounds:lim.rounds,minutes:lim.minutes});
-  var sel=aiSelectModel(run.cfg,text,['tools']);
+  var sel=(typeof v9SeqDispatch==='function')?v9SeqDispatch(run.cfg,text,['tools']):aiSelectModel(run.cfg,text,['tools']);
+  if(typeof v9SeqDispatchLog==='function')v9SeqDispatchLog(run,sel);
   run.cfg=sel.cfg;
   if(sel.warn)toast(sel.reason);
   run.cl.models.push({at:Date.now(),text:(resumed?'恢复时模型 ':'起始模型 ')+sel.cfg.model+'：'+sel.reason})}
@@ -275,7 +278,7 @@ function clRunTool(run,n){
     var g=clGate(run.cl,n.name,args,wsPath,clLimits(run),toolIsWrite(n.name),olds);
     if(g.block)return 'ERROR: '+g.block;
     return g.confirm&&!confirm(g.confirm+'\n确定执行？')
-      ?'用户拒绝（'+g.confirm+'未执行）':runToolAsync(n.name,n.args,run)}).then(function(r){
+      ?'用户拒绝（'+g.confirm+'未执行）':(typeof v9SeqToolPre==='function'?v9SeqToolPre(run,{name:n.name,args:args}).then(function(block){return block||runToolAsync(n.name,args,run).then(function(rr){var okp=parseResult(rr).status!=='failed'&&String(rr).indexOf('ERROR')!==0;return (typeof v9SeqToolPost==='function'?v9SeqToolPost(run,{name:n.name,args:args},okp):Promise.resolve()).then(function(){return rr})})}):runToolAsync(n.name,n.args,run))}).then(function(r){
     clObserve(run.cl,n.name,args,r,parseResult(r).status);
     var shot=n.name==='screenshot'&&String(r).match(/截图已保存: (.+?) \(\d+ 字节\)/);
     if(shot)run.image=shot[1];

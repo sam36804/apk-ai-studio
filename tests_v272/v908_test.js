@@ -1,0 +1,10 @@
+const assert=require('assert'),fs=require('fs'),vm=require('vm');let store={};
+const sb={console,Date,Math,JSON,localStorage:{getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v}};
+sb.globalThis=sb;vm.createContext(sb);
+['v900.js','v901.js','v902.js','v903.js','v904.js','v905.js','v906.js','v907.js','v908.js'].forEach(f=>vm.runInContext(fs.readFileSync(__dirname+'/../app/web/'+f,'utf8'),sb));
+let a=sb.v9SeqAudit();assert(a.ok,a.missing.join(','));assert.strictEqual(a.modules.length,8);
+let run={taskId:'f1',cfg:{model:'m'},toolLog:[]};sb.v9SeqStart(run,'综合修改打包测试');sb.v9SeqPlanStart(run,'综合修改打包测试');
+assert(sb.v9SeqIntegrationReport(sb.v9SeqGet('f1')).includes('v9.0.8集成'));
+assert(sb.v9SeqUiStatus().includes('f1'));
+const tpl=fs.readFileSync(__dirname+'/../app/web/index.tpl.html','utf8');for(let i=1;i<=8;i++)assert(tpl.includes('v90'+i+'.js'));
+console.log('V908_PASS 5');
