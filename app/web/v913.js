@@ -1,12 +1,46 @@
 /* 9.1.3 补充任务：目标 APK 安装后启动闪退诊断与修复闭环（JS 侧状态模型）。
  * 与 Java RuntimeVerify 同口径：安装成功!=启动成功!=功能正常；闪退 FAILED
  * 不得 partial 当成功；设备不可用 BLOCKED 不误报崩溃；S5.1-S5.7 分段。 */
-var V913_VERSION='9.1.4';
+var V913_VERSION='10.0.0';
 var V913_STATES=['APK_BUILT','SIGNATURE_VERIFIED','INSTALLED','LAUNCH_PASSED',
   'RUNTIME_STABLE','SMOKE_TEST_PASSED','FAILED','BLOCKED','NOT_TESTED'];
 var V913_S5=['S5.1 APK产物完整性','S5.2 签名验证','S5.3 安装验证','S5.4 启动验证',
   'S5.5 崩溃监控','S5.6 功能冒烟测试','S5.7 结果归档'];
 
+/* 9.1.5 状态归一（与 Java RuntimeVerify.normalizeStatus 同表）：
+ * 大小写/别名/旧值映射，未知/空保守 UNKNOWN，绝不映射成功。 */
+function v913NormalizeStatus(raw){
+  if(raw==null)return 'UNKNOWN';
+  var v=String(raw).trim().toUpperCase().replace(/[- ]/g,'_');
+  if(['PASS','PASSED','SUCCESS','SUCCEEDED','VERIFIED','OK'].indexOf(v)>=0)return 'PASS';
+  if(['FAIL','FAILED','ERROR'].indexOf(v)>=0)return 'FAIL';
+  if(v==='BLOCKED')return 'BLOCKED';
+  if(['NOT_TESTED','UNVERIFIED','PENDING','RUNNING','PARTIAL'].indexOf(v)>=0)return 'NOT_TESTED';
+  if(['NOT_APPLICABLE','NA','N/A','SKIPPED'].indexOf(v)>=0)return 'NOT_APPLICABLE';
+  return 'UNKNOWN'}
+/* 9.1.5 唯一最终验收入口（与 Java evaluateFinal 同口径）：
+ * 空清单不 DONE；必需项须 PASS+证据引用；非必需 NA 须理由；
+ * FAIL/BLOCKED/UNKNOWN 阻断。工具 verified 不在此提升为项目完成。 */
+function v913EvaluateFinal(items){
+  var blockers=[],anyFail=false,anyBlocked=false;
+  if(!items||!items.length)return{doneAllowed:false,finalState:'NOT_TESTED',
+    items:[],blockers:['验收项为空，不得默认全部通过']};
+  var norm=items.map(function(it){return{name:String(it.name||''),
+    required:!!it.required,status:v913NormalizeStatus(it.status),
+    evidenceRef:String(it.evidenceRef||'').trim(),
+    reason:String(it.reason||'').trim()}});
+  norm.forEach(function(it){
+    if(it.status==='FAIL'){anyFail=true;blockers.push(it.name+' FAIL')}
+    else if(it.status==='BLOCKED'){anyBlocked=true;blockers.push(it.name+' BLOCKED')}
+    else if(it.status==='UNKNOWN')blockers.push(it.name+' 状态未知（保守阻断）');
+    else if(it.status==='NOT_APPLICABLE'){
+      if(it.required)blockers.push(it.name+' 必需项不得 NOT_APPLICABLE');
+      else if(!it.reason)blockers.push(it.name+' NOT_APPLICABLE 缺理由')}
+    else if(it.status==='NOT_TESTED'){if(it.required)blockers.push(it.name+' 必需项未测试')}
+    else if(it.status==='PASS'&&!it.evidenceRef)blockers.push(it.name+' PASS 缺证据引用')});
+  var done=!blockers.length;
+  return{doneAllowed:done,finalState:done?'DONE':anyFail?'FAILED':anyBlocked?'BLOCKED':'NOT_TESTED',
+    items:norm,blockers:blockers}}
 /* 输入同 Java RuntimeVerify.Input（布尔/true/false/null=未测） */
 function v913Evaluate(inp){
   inp=inp||{};
@@ -14,13 +48,22 @@ function v913Evaluate(inp){
   var state='NOT_TESTED',errorCode='NONE',summary='';
   function finish(){
     if(inp.archived===true)steps[6]='PASS';else if(inp.archived===false)steps[6]='FAIL';
-    var anyFail=steps.indexOf('FAIL')>=0,anyBlocked=steps.indexOf('BLOCKED')>=0;
-    var done=false;
-    if(!anyFail&&!anyBlocked&&steps[6]==='PASS'&&inp.smokeRequiredKnown!==false
-        &&inp.smokeRequired!=null){
-      done=inp.smokeRequired?state==='SMOKE_TEST_PASSED'
-        :(state==='RUNTIME_STABLE'||state==='SMOKE_TEST_PASSED')}
-    return {steps:steps,state:state,errorCode:errorCode,doneAllowed:done,summary:summary}}
+    var refs=inp.evidenceRefs||[];
+    var items=V913_S5.map(function(name,i){
+      if(i===5&&inp.smokeRequiredKnown===true&&!inp.smokeRequired
+          &&steps[i]!=='PASS'&&steps[i]!=='FAIL')
+        return{name:name,required:false,status:'NOT_APPLICABLE',
+          evidenceRef:refs[i]||'',reason:'调用方声明未定义核心路径'};
+      return{name:name,required:true,status:steps[i],evidenceRef:refs[i]||'',reason:''}});
+    var known=inp.smokeRequiredKnown===true&&inp.smokeRequired!=null;
+    var levelOk=known&&(inp.smokeRequired?state==='SMOKE_TEST_PASSED'
+      :(state==='RUNTIME_STABLE'||state==='SMOKE_TEST_PASSED'));
+    items.push({name:'最终状态层级',required:true,
+      status:levelOk?'PASS':'NOT_TESTED',evidenceRef:levelOk?'state='+state:'',
+      reason:known?'':'调用方未声明是否要求冒烟'});
+    var fin=v913EvaluateFinal(items);
+    return {steps:steps,state:state,errorCode:errorCode,
+      doneAllowed:fin.doneAllowed,finalAcceptance:fin,summary:summary}}
   if(!inp.apkBuilt){steps[0]='FAIL';state='FAILED';errorCode='APK_INVALID';
     summary='APK 产物完整性未通过，后续未执行';return finish()}
   steps[0]='PASS';state='APK_BUILT';
@@ -154,4 +197,11 @@ function v913Report(inp){
     +' doneAllowed='+r.doneAllowed];
   V913_S5.forEach(function(name,i){lines.push(name+': '+r.steps[i])});
   lines.push(r.summary);
+  if(r.finalAcceptance){lines.push('finalAcceptance doneAllowed='+r.finalAcceptance.doneAllowed
+    +' finalState='+r.finalAcceptance.finalState);
+    r.finalAcceptance.items.forEach(function(it){lines.push('验收项 '+it.name
+      +' required='+it.required+' status='+it.status
+      +' evidenceRef='+(it.evidenceRef||'(缺失)')
+      +(it.reason?' reason='+it.reason:''))});
+    r.finalAcceptance.blockers.forEach(function(b){lines.push('阻断: '+b)})}
   return lines.join('\n')}

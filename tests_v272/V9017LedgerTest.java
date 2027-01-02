@@ -16,14 +16,14 @@ public class V9017LedgerTest {
     }
     public static void main(String[] a) throws Exception {
         String ts = src("app/src/com/lvmancang/apkaistudio/TaskStore.java");
-        ok(ts.contains("VERSION = 2"), "TaskStore schema v2");
+        ok(ts.contains("VERSION = 3"), "TaskStore schema v3（10.0.0）");
         ok(ts.contains("ALTER TABLE tool_calls ADD COLUMN operation_id"), "v1->v2 迁移加 operation_id");
         ok(ts.contains("idx_tool_op"), "operation_id 索引");
         ok(ts.contains("TOOL_DUPLICATE_REUSE") && ts.contains("TOOL_DUPLICATE_VERIFY"),
                 "重复 operationId 复用/核查分开记账");
         ok(ts.contains("case \"recoverPlan\""), "recoverPlan 入口");
         ok(ts.contains("unknownOps") && ts.contains("workspaceExists"), "恢复核对未知操作与工作区");
-        ok(ts.contains("schema > 2"), "未来检查点 schema 拒绝");
+        ok(ts.contains("checkpointSchemaOk"), "未来检查点 schema 拒绝");
         ok(ts.contains("NEEDS_RECOVERY") && ts.contains("非幂等操作结果未知"),
                 "中断含未知非幂等转 NEEDS_RECOVERY");
         String lt = src("app/web/longtask.js");

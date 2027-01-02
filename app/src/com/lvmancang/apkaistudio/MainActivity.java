@@ -18,6 +18,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.ValueCallback;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -51,6 +52,10 @@ import io.github.libxposed.service.XposedService;
 import io.github.libxposed.service.XposedServiceHelper;
 
 public class MainActivity extends ActivityProcessBase {
+    /** 10.0.0 Skill 导入文件选择回调：WebView 无 onShowFileChooser 时
+     *  HTML input[type=file] 点击无反应（真机 bug）。单选，取消回 null。 */
+    private ValueCallback<Uri[]> fileChooserCallback;
+    static final int REQ_FILE_CHOOSER = 1004;
     static volatile XposedService xposedService;
     static boolean xposedListenerRegistered=false;
     /** 当前 Activity 弱引用（v5.0.1）：Xposed 监听器只注册一次，
@@ -314,7 +319,7 @@ public class MainActivity extends ActivityProcessBase {
             synchronized (MainActivity.class) { seq = ++activitySeq; }
             long used0 = MemoryGuard.usedHeap();
             long max0 = MemoryGuard.maxHeap();
-            flightLogSync("SESSION", "START 工坊闪退记录 v9.1.4 设备="
+            flightLogSync("SESSION", "START 工坊闪退记录 v10.0.0 设备="
                     + android.os.Build.MANUFACTURER + " "
                     + android.os.Build.MODEL + " 安卓"
                     + android.os.Build.VERSION.RELEASE + "(API"
@@ -518,7 +523,35 @@ public class MainActivity extends ActivityProcessBase {
                 drainJsQueue();
             }
         });
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view,
+                    ValueCallback<Uri[]> callback,
+                    FileChooserParams params) {
+                // 重复触发：先取消旧回调，防 input 永久卡死无响应
+                if (fileChooserCallback != null)
+                    fileChooserCallback.onReceiveValue(null);
+                fileChooserCallback = callback;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                // .md 在各文件管理器 MIME 不一（text/markdown/text/plain/
+                // octet-stream），都放行，扩展名由 JS userSkillImport 再验
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                        "text/markdown", "text/x-markdown", "text/plain",
+                        "application/octet-stream"});
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
+                try {
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Throwable e) {
+                    // 无可用文件管理器：回 null 让 input 复位，不卡死
+                    fileChooserCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+            }
+        });
         recoverTransactions();
         bridge = new Bridge(this);
         webView.addJavascriptInterface(bridge, "AndroidBridge");
@@ -588,6 +621,10 @@ public class MainActivity extends ActivityProcessBase {
                 if (flightActive == flight) flightActive = null;
             }
         } catch (Throwable ignored) {}
+        if (fileChooserCallback != null) {
+            fileChooserCallback.onReceiveValue(null);
+            fileChooserCallback = null;
+        }
         KeepAliveService.setWanted(false);
         try { stopService(new Intent(this, KeepAliveService.class)); } catch (Exception ignored) {}
         try { if (bridge != null) bridge.shutdown(); } catch (Exception ignored) {}
@@ -823,6 +860,17 @@ public class MainActivity extends ActivityProcessBase {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER) {
+            ValueCallback<Uri[]> cb = fileChooserCallback;
+            fileChooserCallback = null;
+            if (cb != null) {
+                // 取消/无选择 parseResult 返回 null，input 复位可再点
+                Uri[] result = WebChromeClient.FileChooserParams
+                        .parseResult(resultCode, data);
+                cb.onReceiveValue(result);
+            }
+            return;
+        }
         if (requestCode == 1002) {
             String text = "";
             if (resultCode == RESULT_OK && data != null) {

@@ -30,7 +30,7 @@ public class V4428JavaTest{
   });
   test("断点恢复前端接线/版本一致",()->{
    String core=src("app/web/core.js"),agent=src("app/web/agent.js"),chat=src("app/web/chat.js");
-   assertTrue(core.contains("APP_VERSION='9.1.4'"),"APP_VERSION 5.1.1");
+   assertTrue(core.contains("APP_VERSION='10.0.0'"),"APP_VERSION 5.1.1");
    assertTrue(core.contains("CAPABILITY_VERSION='cap-48'"),"cap-14");
    assertTrue(core.contains("function persistCheckpoint"),"persistCheckpoint");
    assertTrue(core.contains("if(m.role==='system')return;"),"system不落盘");
@@ -42,7 +42,7 @@ public class V4428JavaTest{
    assertTrue(main.contains("中断任务/断点摘要"),"合并导出摘要");
    assertTrue(core.contains("function renderDiagnose"),"renderDiagnose");
    String build=src("build.sh");
-   assertTrue(build.contains("VERSION_NAME:-9.1.4")&&build.contains("VERSION_CODE:-180"),"build版本118");
+   assertTrue(build.contains("VERSION_NAME:-10.0.0")&&build.contains("VERSION_CODE:-186"),"build版本118");
   });
   System.out.println("V4428: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

@@ -1,7 +1,7 @@
 /* 9.0.9 全面修复与加固：统一调度接线、文件事务 fail-closed、回滚校验、
  * 分层证据、编译闭环状态机、幂等恢复。覆盖 v903/v906/v907 的宽松实现，
  * 接口保持兼容；不删除旧功能。 */
-var V909_VERSION='9.1.4';
+var V909_VERSION='10.0.0';
 
 /* ---- P0-1/P0-2 模型调度：分类 + 统一入口 ---- */
 function v9SeqClassifyError(cat,status,partialOut){

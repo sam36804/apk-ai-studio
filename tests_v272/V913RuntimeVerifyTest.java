@@ -30,6 +30,7 @@ public class V913RuntimeVerifyTest {
         in.installOk = Boolean.TRUE; in.launchOk = Boolean.TRUE;
         in.crashFree = Boolean.TRUE; in.archived = Boolean.TRUE;
         in.smokeRequiredKnown = true; in.smokeRequired = false;
+        in.evidenceRefs = new String[]{"apk-sha256:x","signatureProblems:[]","pm:com.x@1","pid:1","logcat:no-crash","smoke:core-path","archive-record:op1"};
         return in;
     }
     static RuntimeVerify.Attempt attempt(String id, String key, boolean failed) {

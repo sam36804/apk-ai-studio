@@ -8,12 +8,12 @@ function ok(c, m) { assert(c, m); pass++; console.log('PASS [v912] ' + m); }
 const root = __dirname + '/..';
 const srcDir = root + '/app/src/com/lvmancang/apkaistudio/';
 const bs = fs.readFileSync(root + '/build.sh', 'utf8');
-ok(bs.includes('VERSION_NAME:-9.1.4') && bs.includes('VERSION_CODE:-180'),
+ok(bs.includes('VERSION_NAME:-10.0.0') && bs.includes('VERSION_CODE:-186'),
    'build.sh 版本 9.1.4/code180');
 const core = fs.readFileSync(root + '/app/web/core.js', 'utf8');
-ok(core.includes("APP_VERSION='9.1.4'"), 'APP_VERSION 9.1.4');
+ok(core.includes("APP_VERSION='10.0.0'"), 'APP_VERSION 9.1.4');
 for (const f of ['BuildLoop.java', 'Integration.java'])
-  ok(fs.readFileSync(srcDir + f, 'utf8').includes('VERSION = "9.1.4"'),
+  ok(fs.readFileSync(srcDir + f, 'utf8').includes('VERSION = "10.0.0"'),
      f + ' VERSION 9.1.4');
 
 const chain = ['Bridge','BridgeMiscUpdate','BridgeAnalysis','BridgeDexTools',

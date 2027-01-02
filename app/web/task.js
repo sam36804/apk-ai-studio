@@ -1125,6 +1125,7 @@ var TaskEngine = (function () {
     var holder = null; // {owner,label,since,token}
     var queue = [];    // [{owner,label,resolve,reject,cancelled}]
     function grant(entry) {
+      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
       var token = {};
       holder = { owner: entry.owner, label: entry.label, since: Date.now(), token: token };
       var released = false;
@@ -1144,13 +1145,22 @@ var TaskEngine = (function () {
        * .cancel()：排队等待时可取消（移出队列并 reject LOCK_CANCELLED，
        * 未执行）；已持有时 cancel 返回 false（不强夺）。FIFO：后来者
        * 不得越过队列，即使锁恰好空闲但队列非空也排队。 */
-      acquire: function (owner, label, onWait) {
+      acquire: function (owner, label, onWait, opts) {
         var entry = { owner: String(owner || 'anon'), label: String(label || ''),
           resolve: null, reject: null, cancelled: false };
         var promise = new Promise(function (resolve, reject) {
           entry.resolve = resolve; entry.reject = reject;
           if (!holder && !queue.length) { grant(entry); return; }
           queue.push(entry);
+          /* 10.0.0 锁等待超时：只取消等待者不强夺持有者，未执行明示 */
+          var timeoutMs = opts && +opts.timeoutMs > 0 ? +opts.timeoutMs : 0;
+          if (timeoutMs) entry.timer = setTimeout(function () {
+            var idx = queue.indexOf(entry);
+            if (idx < 0 || entry.cancelled) return;
+            entry.cancelled = true; queue.splice(idx, 1);
+            entry.reject(makeError('LOCK_TIMEOUT',
+              '等待写串行锁超时 ' + timeoutMs + 'ms，未执行: ' + entry.label));
+          }, timeoutMs);
           if (typeof onWait === 'function') {
             try { onWait({ holder: holder ? assign({}, holder) : null, queueLength: queue.length }); } catch (e) {}
           }
@@ -1158,6 +1168,7 @@ var TaskEngine = (function () {
         promise.cancel = function () {
           var idx = queue.indexOf(entry);
           if (idx < 0 || entry.cancelled) return false;
+          if (entry.timer) clearTimeout(entry.timer);
           entry.cancelled = true;
           queue.splice(idx, 1);
           entry.reject(makeError('LOCK_CANCELLED',

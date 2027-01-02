@@ -16,7 +16,7 @@ import java.nio.file.Files;
 
 /** 长任务持久化：任务、步骤、检查点、事件日志、工具台账、产物。大结果存文件，库里只留引用。 */
 final class TaskStore extends SQLiteOpenHelper {
-    static final int VERSION = 2; // 9.0.17 operation_id 台账
+    static final int VERSION = 3; // 9.1.8 step_id/attempt 台账 + 恢复三分类
     private static final int INLINE_MAX = 8000;
     private static final String[] CHILDREN =
             {"steps", "checkpoints", "journal", "tool_calls", "artifacts"};
@@ -55,7 +55,8 @@ final class TaskStore extends SQLiteOpenHelper {
                 + " expected_fp TEXT NOT NULL, status TEXT NOT NULL,"
                 + " result TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '',"
                 + " started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL DEFAULT 0,"
-                + " operation_id TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '')");
+                + " operation_id TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',"
+                + " step_id TEXT NOT NULL DEFAULT '', attempt INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE artifacts(task_id TEXT NOT NULL, path TEXT NOT NULL,"
                 + " sha TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL,"
                 + " PRIMARY KEY(task_id, path))");
@@ -64,11 +65,17 @@ final class TaskStore extends SQLiteOpenHelper {
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int from, int to) {
-        // 9.0.17 v1->v2：工具台账加 operation_id/category，旧行留空不伪造
-        if (from == 1 && to == 2) {
+        // 9.0.17 v1->v2 operation_id/category；9.1.8 v2->v3 step_id/attempt。
+        // 旧行留空/0 不伪造身份。
+        if (from == 1 && to >= 2) {
             db.execSQL("ALTER TABLE tool_calls ADD COLUMN operation_id TEXT NOT NULL DEFAULT ''");
             db.execSQL("ALTER TABLE tool_calls ADD COLUMN category TEXT NOT NULL DEFAULT ''");
             db.execSQL("CREATE INDEX idx_tool_op ON tool_calls(task_id, operation_id)");
+        }
+        if (from <= 2 && to == 3) {
+            db.execSQL("ALTER TABLE tool_calls ADD COLUMN step_id TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE tool_calls ADD COLUMN attempt INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("CREATE INDEX idx_tool_step ON tool_calls(task_id, step_id)");
             return;
         }
         throw new IllegalStateException("没有从 " + from + " 到 " + to + " 的迁移");
@@ -209,10 +216,17 @@ final class TaskStore extends SQLiteOpenHelper {
     private Object checkpoint(SQLiteDatabase db, String id, JSONObject a) throws Exception {
         status(db, id);
         int schema = a.getJSONObject("data").optInt("schemaVersion", 1);
-        if (schema > 2) throw new IllegalArgumentException(
-                "检查点 schema v" + schema + " 高于本版 v2，拒绝保存/恢复");
+        if (!TaskRecovery.checkpointSchemaOk(schema)) throw new IllegalArgumentException(
+                "检查点 schema v" + schema + " 高于本版 v"
+                        + TaskRecovery.CHECKPOINT_SCHEMA + "，拒绝保存/恢复");
         byte[] data = a.getJSONObject("data").toString().getBytes("UTF-8");
+        if (!TaskRecovery.checkpointSizeOk(data.length)) throw new IOException(
+                "检查点过大/为空（" + data.length + " 字节，上限 "
+                        + TaskRecovery.CHECKPOINT_MAX_BYTES + "），未保存，不假装已落盘");
         String ref = writeBlob(id, "ck-" + System.nanoTime(), data);
+        // 9.1.8 落盘回读校验：回读哈希不一致不登记检查点
+        if (!TaskRules.sha256(data).equals(TaskRules.fingerprint(new File(blobs, ref))))
+            throw new IOException("检查点回读哈希不一致，未登记");
         ContentValues v = new ContentValues();
         v.put("task_id", id);
         v.put("at", System.currentTimeMillis());
@@ -266,7 +280,7 @@ final class TaskStore extends SQLiteOpenHelper {
         // 9.0.17 幂等台账：非只读同 operationId 已登记 -> 不重复执行。
         // 已 VERIFIED 复用结果；RUNNING/partial/unverified 结果未知先核查。
         if (!operationId.isEmpty() && !a.getBoolean("readOnly")) {
-            Cursor dup = db.rawQuery("SELECT status, result, ref, name FROM tool_calls"
+            Cursor dup = db.rawQuery("SELECT status, result, ref, name, step_id FROM tool_calls"
                     + " WHERE task_id=? AND operation_id=? AND operation_id<>''",
                     new String[]{id, operationId});
             try {
@@ -278,6 +292,7 @@ final class TaskStore extends SQLiteOpenHelper {
                     return new JSONObject().put("duplicate", true)
                             .put("action", reuse ? "REUSE" : "VERIFY")
                             .put("status", st).put("operationId", operationId)
+                            .put("stepId", dup.getString(4))
                             .put("result", dup.getString(2).isEmpty()
                                     ? dup.getString(1) : readBlob(dup.getString(2)));
                 }
@@ -300,9 +315,13 @@ final class TaskStore extends SQLiteOpenHelper {
         v.put("status", "RUNNING");
         v.put("operation_id", operationId);
         v.put("category", a.optString("category"));
+        v.put("step_id", a.optString("stepId"));
+        v.put("attempt", Math.max(0, a.optInt("attempt")));
         v.put("started_at", System.currentTimeMillis());
         db.insertOrThrow("tool_calls", null, v);
-        log(db, id, "TOOL_STARTED", name + " " + target + (operationId.isEmpty() ? "" : " operationId=" + operationId));
+        log(db, id, "TOOL_STARTED", name + " " + target
+                + (a.optString("stepId").isEmpty() ? "" : " stepId=" + a.optString("stepId"))
+                + (operationId.isEmpty() ? "" : " operationId=" + operationId));
         return "";
     }
 
@@ -393,14 +412,18 @@ final class TaskStore extends SQLiteOpenHelper {
                 + " AND status IN ('RUNNING','PARTIAL','UNVERIFIED') ORDER BY started_at", id);
         JSONArray done = rows(db, "SELECT COUNT(*) AS n FROM tool_calls"
                 + " WHERE task_id=? AND status IN ('VERIFIED','SUCCEEDED')", id);
+        boolean wsExists = !ws.isEmpty() && new File(ws).isDirectory();
+        TaskRecovery.Decision decision = TaskRecovery.classify(
+                task.optString("status"), unknown.length(), ws.isEmpty() || wsExists, true);
         JSONObject r = new JSONObject().put("taskId", id)
                 .put("status", task.optString("status"))
                 .put("workspace", ws)
-                .put("workspaceExists", !ws.isEmpty() && new File(ws).isDirectory())
+                .put("workspaceExists", wsExists)
+                .put("recoveryClass", decision.classification.name())
+                .put("recoveryReason", decision.reason)
                 .put("unknownOps", unknown)
                 .put("finishedOps", done.length() > 0 ? done.getJSONObject(0).optLong("n") : 0)
-                .put("resumable", !"CANCELLED".equals(task.optString("status"))
-                        && !"VERIFIED".equals(task.optString("status")));
+                .put("resumable", decision.resumable);
         log(db, id, "RECOVERY_PLAN", "status=" + task.optString("status")
                 + " unknownOps=" + unknown.length() + " wsExists=" + r.getBoolean("workspaceExists"));
         return r;
@@ -498,6 +521,10 @@ final class TaskStore extends SQLiteOpenHelper {
         v.put("event", event);
         v.put("detail", detail.length() > 1000 ? detail.substring(0, 1000) : detail);
         db.insertOrThrow("journal", null, v);
+        // 9.1.8 日志上限：每任务保留最近 JOURNAL_MAX_ROWS 条，防无限增长
+        db.execSQL("DELETE FROM journal WHERE task_id=? AND id NOT IN"
+                + " (SELECT id FROM journal WHERE task_id=? ORDER BY id DESC LIMIT "
+                + TaskRecovery.JOURNAL_MAX_ROWS + ")", new Object[]{id, id});
     }
 
     private static String key(String id, String callId) throws Exception {
@@ -508,12 +535,17 @@ final class TaskStore extends SQLiteOpenHelper {
         if (!id.matches("[A-Za-z0-9_-]+")) throw new IOException("任务 ID 不合法");
         File dir = new File(blobs, id);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建 " + dir);
-        FileOutputStream o = new FileOutputStream(new File(dir, name));
+        // 9.1.8 原子写：临时文件+fsync+回读哈希+原子改名，进程中断不留半文件冒充
+        File tmp = new File(dir, name + ".tmp-" + System.nanoTime());
+        File dst = new File(dir, name);
         try {
-            o.write(data);
-            o.getFD().sync();
+            FileOutputStream o = new FileOutputStream(tmp);
+            try { o.write(data); o.getFD().sync(); } finally { o.close(); }
+            if (!TaskRules.sha256(data).equals(TaskRules.fingerprint(tmp)))
+                throw new IOException("blob 回读哈希不一致，未落盘 " + name);
+            if (!tmp.renameTo(dst)) throw new IOException("blob 原子改名失败 " + name);
         } finally {
-            o.close();
+            if (tmp.exists()) tmp.delete();
         }
         return id + "/" + name;
     }

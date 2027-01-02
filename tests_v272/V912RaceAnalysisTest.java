@@ -81,7 +81,7 @@ public class V912RaceAnalysisTest {
         } else {
             String fx = System.getenv("FIXTURE_APK");
             File fixture = fx != null && !fx.isEmpty() ? new File(fx)
-                    : new File("output/APK_AI工坊_v9.1.4.apk");
+                    : new File("output/APK_AI工坊_v10.0.0.apk");
             ok(fixture.isFile(), "夹具 APK 存在 " + fixture);
             byte[] manifest = entry(fixture, "AndroidManifest.xml");
             byte[] dex = entry(fixture, "classes.dex");

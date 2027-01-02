@@ -198,11 +198,11 @@ public class V4427JavaTest{
     .contains("FIXTURE_APK=\"$FIXTURE_ABS\""),"run_all传FIXTURE_APK");
   });
   test("版本6.6.0/code142三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.4'"),
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='10.0.0'"),
     "core版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.4}")
-    &&bs.contains("VERSION_CODE:-180}"),"build.sh版本");
+   assertTrue(bs.contains("VERSION_NAME:-10.0.0}")
+    &&bs.contains("VERSION_CODE:-186}"),"build.sh版本");
   });
   System.out.println("V4427JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

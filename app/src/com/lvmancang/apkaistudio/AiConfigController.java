@@ -70,6 +70,11 @@ final class AiConfigController {
             o.put("status", r.status).put("category", r.category)
                     .put("complete", r.complete).put("sse", r.sse)
                     .put("bytes", r.bytes).put("events", r.events)
+                    .put("heartbeats", r.heartbeats)
+                    .put("connectAtMs", r.connectAtMs)
+                    .put("writeAtMs", r.writeAtMs)
+                    .put("firstByteAtMs", r.firstByteAtMs)
+                    .put("bodyAtMs", r.bodyAtMs)
                     .put("firstByteMs", r.firstByteMs)
                     .put("totalMs", r.totalMs)
                     .put("phase", r.failedPhase == null ? ""

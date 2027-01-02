@@ -37,7 +37,7 @@ function sendChat(prefill,fromPump,resumeToken){
   var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')，工作区 '+wsPath):'未选择')+'\n';
   if(report&&reportForWs===wsPath)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+'（模式 '+(typeof editMode!=='undefined'?editMode:'?')+(typeof editMode!=='undefined'&&editMode!=='text-full'?'，非完整文本、勿当全文':'')+'）内容：\n'+$('editor').value.slice(0,6000);
-  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
+  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+(typeof userSkillsPrompt==='function'?userSkillsPrompt():'')+ctx}]
     .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
   $('chatCtxInfo').textContent='上下文：报告 '+((report&&reportForWs===wsPath)?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
   var payload={model:s.model,temperature:0,messages:msgs,stream:true};
@@ -1443,7 +1443,7 @@ function askUserTool(args,run){
       left--;
       if(left>0)note.textContent='等待选择…（剩 '+left+' 秒）';
     },1000);
-  });
+  },{timeoutMs:600000});
 }
 function roleProfileName(role){return lsGet('apkstudio_role_'+role+'_profile')||''}
 function roleModelConfig(role){
@@ -1526,7 +1526,9 @@ function saveSysPrompt(){
      * 盖戳假确认会让旧提示词警告消失；点「保存提示词」才记新版本 */
     lsSet('apkstudio_sys_prompt',$('sysPrompt').value)});
   if($('skillSel').addEventListener)$('skillSel').addEventListener('change',function(){
-    lsSet('apkstudio_skill',$('skillSel').value)});
+    lsSet('apkstudio_skill',$('skillSel').value);
+    if(typeof userSkillSelectUi==='function')
+      userSkillSelectUi($('skillSel').value)});
   if($('chatInput').addEventListener)$('chatInput').addEventListener('input',function(){
     lsSet('apkstudio_chat_draft',$('chatInput').value)});
 })();
@@ -4178,13 +4180,33 @@ function snapList(){
 function snapClean(){
   var gate=manualGateReason('清理快照');if(gate){toast(gate);return}
   if(!wsPath){toast('先打开工作区');return}
-  if(!confirm('清理快照，只保留最近 5 个？'))return;
   var myWs=wsPath;
   return guardOnce('snapClean',function(){
-    return bridgeCall('snapshotClean',[myWs,5]).then(function(r){
-      toast(String(r).slice(0,200));
-      if(wsPath===myWs)snapList();
-      renderProjects()});
+    /* 10.0.0 清理保护：pending 任务/在跑 Agent 引用的快照永不删，
+     * 桥只保护 active 一个，JS 先列表算 keep 抬到覆盖引用。 */
+    return bridgeCall('snapshotList',[myWs]).then(function(r){
+      if(String(r).indexOf('ERROR')===0){toast(String(r).slice(0,200));return}
+      var ids=String(r||'').split('\n').filter(Boolean)
+        .map(function(l){return l.split('\t')[0]});
+      var refs=[];
+      try{var pt=pendingTask();if(pt&&pt.snapId)refs.push(pt.snapId)}catch(e){}
+      try{if(typeof agentRun!=='undefined'&&agentRun&&agentRun.snapId)
+        refs.push(agentRun.snapId)}catch(e){}
+      var plan=(typeof v919SnapKeep==='function')
+        ?v919SnapKeep(ids,refs,5):{keep:5,protectedIds:[],missingIds:[]};
+      var msg='清理快照，只保留最近 5 个？';
+      if(plan.protectedIds.length)
+        msg+='\n被任务引用的快照 '+plan.protectedIds.join(', ')
+          +' 受保护不删（实际保留最近 '+plan.keep+' 个）。';
+      if(plan.missingIds.length)
+        msg+='\n注意：引用快照 '+plan.missingIds.join(', ')
+          +' 已不在列表中（可能已被删，回滚点缺失）。';
+      if(!confirm(msg))return;
+      return bridgeCall('snapshotClean',[myWs,plan.keep]).then(function(r2){
+        toast(String(r2).slice(0,200));
+        if(wsPath===myWs)snapList();
+        renderProjects()});
+    });
   },'清理快照');
 }
 function snapUnescapeRel(escRel){
@@ -4899,6 +4921,15 @@ function diffOutcome(el,path,okLabel,failLabel,ok){
  * 锁实现 TaskEngine.createWriteLock（task.js 纯逻辑，有单测）。 */
 var toolWriteLock=(typeof TaskEngine!=='undefined'&&TaskEngine.createWriteLock)
   ?TaskEngine.createWriteLock():null;
+/* 10.0.0 同工作区写串行、不同工作区可并行；未知工作区用全局锁保守串行。
+ * toolWriteLock 保留为全局/兼容锁与状态展示。 */
+var toolWriteLocks={};
+function toolWriteLockFor(ws){
+  if(!toolWriteLock)return null;
+  var key=ws?String(ws):'__global__';
+  if(key==='__global__')return toolWriteLock;
+  if(!toolWriteLocks[key])toolWriteLocks[key]=TaskEngine.createWriteLock();
+  return toolWriteLocks[key]}
 function toolIsWrite(name){
   name=String(name||'');
   if(name.indexOf('mcp__')===0)return true;
@@ -4908,9 +4939,10 @@ function toolIsWrite(name){
 }
 function runToolAsync(name,args,run){
   if(run&&run.stopped)return Promise.resolve('ERROR: 已取消（未执行 '+name+'）');
-  if(!toolWriteLock||!toolIsWrite(name))return runToolAsyncInner(name,args,run);
-  var owner=(run&&run.snapOwner)||'manual';
-  var acquireP=toolWriteLock.acquire(owner,String(name),function(wait){
+  var wsLock=toolWriteLockFor(typeof wsPath!=='undefined'?wsPath:'');
+  if(!wsLock||!toolIsWrite(name))return runToolAsyncInner(name,args,run);
+  var owner=(run&&run.taskId)||(run&&run.snapOwner)||'manual';
+  var acquireP=wsLock.acquire(owner,String(name),function(wait){
     chatSink.html='<div class="queue-item queue-head">⏳ 写操作排队等待串行锁（FIFO）：'+esc(name)+
       '（当前持有 '+(wait.holder?esc(wait.holder.label):'?')+
       '，队列 '+wait.queueLength+'；点停止可取消等待，未执行不假装）</div>';
@@ -4927,6 +4959,8 @@ function runToolAsync(name,args,run){
   },function(e){
     if(e&&e.code==='LOCK_CANCELLED')
       return 'ERROR: 已取消（等待写串行锁时停止，未执行 '+name+'）';
+    if(e&&e.code==='LOCK_TIMEOUT')
+      return 'ERROR: 等待同工作区写串行锁超时，未执行 '+name+'（不强夺持有者）';
     throw e;
   });
 }
@@ -5308,6 +5342,11 @@ function agentInFlight(run){
   if(run.httpPending||run.toolPending>0||pendingBridgeCount(run)>0)return true;
   return Object.keys(mcpPending).some(function(id){return mcpPending[id].run===run});
 }
+/* 10.0.0 CANCEL：真取消不可续跑（区别 STOP 保留断点、PAUSE 保存后暂停） */
+function cancelAgent(){
+  if(!agentRun||agentRun.finished){toast('当前没有运行中的任务');return}
+  if(!confirm('取消当前任务？取消后不可续跑，已改文件保留。'))return;
+  agentRun.cancelRequested=true;stopAgent()}
 function stopAgent(){
   if(!agentRun||agentRun.finished)return;
   var run=agentRun;
@@ -5926,7 +5965,7 @@ function taskCenterPause(){if(typeof pauseAgent==='function')pauseAgent();
   else toast('当前无可暂停的 Agent 任务（暂停在对话页 Agent 运行时可用）')}
 function taskCenterResume(){if(typeof resumeAgent==='function')resumeAgent();
   else toast('当前无暂停任务可继续')}
-function taskCenterCancel(){if(agentRun)stopAgent();else toast('当前无运行中 Agent 任务')}
+function taskCenterCancel(){if(agentRun)cancelAgent();else toast('当前无运行中 Agent 任务')}
 function showPre(id,text){var e=$(id);if(!e)return;e.style.display='block';e.textContent=String(text)}
 function rebuildAiMemory(){
   if(!wsPath){toast('先打开工作区');return}

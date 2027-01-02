@@ -111,7 +111,7 @@ test('普通聊天：断流后自动恢复；没有结束标记时如实标注',
   for (const [script, want] of [[['cut', 'text'], /✅ 已完成/], [['noend'], /可能不完整/]]) {
     const g = await start(0, script), c = load({ storage: ai(g.port, { apkstudio_agent_mode: '0' }) });
     c.sb.sendChat('问题'); const r = c.sb.activeReq; assert(await until(() => !c.sb.activeReq)); g.close();
-    assert(want.test(r.doneLabel), r.doneLabel); if (script[0] === 'cut') assert.strictEqual(r.answer, '全部完成');
+    assert(want.test(r.doneLabel), r.doneLabel); if (script[0] === 'cut') assert(r.answer.includes('断流续接') && r.answer.endsWith('全部完成'), r.answer); /* 10.0.0 分段标记 */
   }
 });
 test('Key 迁进加密区：localStorage 和日志里都没有明文', async () => {

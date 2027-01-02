@@ -148,12 +148,12 @@ public class V531CaptureChannelTest {
    assertTrue(tpl.contains("无默认")&&tpl.contains("X-Capture-Token"),"设置说明");
   });
   test("版本6.6.0/code142一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.4'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='10.0.0'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.4}")
-    &&bs.contains("VERSION_CODE:-180}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-10.0.0}")
+    &&bs.contains("VERSION_CODE:-186}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v9.1.4"),"飞行记录版本");
+    .contains("闪退记录 v10.0.0"),"飞行记录版本");
   });
   System.out.println("V531: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

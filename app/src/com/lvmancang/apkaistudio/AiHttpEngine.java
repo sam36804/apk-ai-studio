@@ -49,8 +49,11 @@ final class AiHttpEngine {
         final Map<String, String> headers = new LinkedHashMap<String, String>();
         long bytes;
         long events;
+        long heartbeats; // 9.1.8 SSE 注释心跳计数（不冒充模型内容）
         long firstByteMs = -1;
         long totalMs;
+        // 9.1.8 各阶段进入时刻（相对开始 ms），-1 未进入
+        long connectAtMs = -1, writeAtMs = -1, firstByteAtMs = -1, bodyAtMs = -1;
 
         boolean ok() {
             return complete && status >= 200 && status < 300;
@@ -91,9 +94,20 @@ final class AiHttpEngine {
             if (c != null) c.disconnect();
         }
 
+        private Result resultRef;
         private void enter(Phase p, Sink sink) {
             phase = p;
             phaseAt = System.nanoTime();
+            if (resultRef != null) { // 9.1.8 阶段时间戳
+                long ms = elapsedMs();
+                switch (p) {
+                    case CONNECT: resultRef.connectAtMs = ms; break;
+                    case WRITE: resultRef.writeAtMs = ms; break;
+                    case FIRST_BYTE: resultRef.firstByteAtMs = ms; break;
+                    case BODY: resultRef.bodyAtMs = ms; break;
+                    default: break;
+                }
+            }
             if (sink != null) sink.phase(p);
         }
 
@@ -137,6 +151,7 @@ final class AiHttpEngine {
 
         Result execute(Sink sink) {
             Result r = new Result();
+            resultRef = r;
             Thread watchdog = startWatchdog();
             try {
                 enter(Phase.CONNECT, sink);
@@ -253,7 +268,8 @@ final class AiHttpEngine {
                     total += line.length();
                     if (total > opt.maxStreamChars)
                         throw new ResponseTooLargeException();
-                    if (line.startsWith("data:")) hasData = true;
+                    if (line.startsWith(":")) r.heartbeats++;
+                    else if (line.startsWith("data:")) hasData = true;
                     else if (line.isEmpty() && hasData) {
                         r.events++;
                         hasData = false;

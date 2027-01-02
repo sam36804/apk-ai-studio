@@ -199,6 +199,10 @@ function v9016Diagnostics(now){
     return{endpoint:a.endpointId,provider:a.provider,model:a.model,
       authRef:a.authRef,keyMask:a.keyMask,profile:a.profile,
       capabilities:a.capabilities,context:a.context,priority:a.priority,
+      /* 10.0.0 成功率（无记录 UNVERIFIED 不编造） */
+      successRate:(typeof v917SuccessRate==='function')
+        ?v917SuccessRate(logs,a.model,a.endpointId)
+        :{total:0,ok:0,rate:null,state:'UNVERIFIED'},
       health:st.state,failures:st.failures||0,
       lastError:st.lastError||last.category||'',
       lastLatencyMs:(lastOk.ms!==undefined?lastOk.ms:st.latencyMs),
@@ -213,6 +217,9 @@ function v9016DiagnosticsText(now){
       (r.lastError?' · 最近错误 '+r.lastError:'')+
       (r.lastLatencyMs>=0&&r.lastLatencyMs!==undefined?' · 最近成功延迟 '+r.lastLatencyMs+'ms':'')+
       (r.lastOkAt?' · 最近成功 '+new Date(r.lastOkAt).toLocaleString():' · 尚无成功记录')+
+      (r.successRate&&r.successRate.rate!==null
+        ?' · 成功率 '+r.successRate.rate+'%（'+r.successRate.ok+'/'+r.successRate.total+'）'
+        :' · 成功率 UNVERIFIED')+
       ' · 能力 '+['stream','tools','json','vision'].map(function(c){
         return c+(r.capabilities[c]===undefined?'?':r.capabilities[c]?'✓':'✗')}).join(' ')}).join('\n')}
 function v9016DiagnosticsUi(){

@@ -6,7 +6,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='9.1.4'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='10.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
@@ -170,7 +170,7 @@ function validCheckpoint(t){
   if(!isObj(t)||!isObj(t.checkpoint))return null;
   var c=t.checkpoint;
   if(!Array.isArray(c.msgs)||!c.msgs.length)return null;
-  if((+c.schemaVersion||1)>2)return null; /* 未来 schema 不猜 */
+  if((+c.schemaVersion||1)>3)return null; /* 10.0.0 未来 schema 不猜 */
   return {schemaVersion:+c.schemaVersion||1,step:Math.max(0,+c.step||0),phase:String(c.phase||''),
     snapId:String(c.snapId||t.snapId||''),
     toolLog:Array.isArray(c.toolLog)?c.toolLog.filter(function(x){
@@ -182,7 +182,10 @@ function persistCheckpoint(run,msgs,phase){
   try{
     var pt=pendingTask();
     if(!pt||pt.kind!=='agent'||pt.text!==run.text)return false;
-    pt.checkpoint={schemaVersion:2,taskId:run.taskId||pt.taskId||'',
+    pt.checkpoint={schemaVersion:3,checkpointVersion:3,taskId:run.taskId||pt.taskId||'',
+      currentStepId:(typeof v916StepId==='function')?v916StepId(run.taskId||pt.taskId,run.step):'',
+      runningOperationId:run.currentOperationId||'',snapshotId:run.snapId||pt.snapId||'',
+      retryCount:run.emptyRetries||0,createdAt:Date.now(),
       goal:String(run.text||'').slice(0,1000),workspace:(typeof wsPath!=='undefined')?wsPath:'',
       summary:(typeof v9017StructuredSummary==='function')?v9017StructuredSummary(run,msgs):null,
       step:run.step||0,phase:phase||run.phase||'',
@@ -219,6 +222,7 @@ function recordTaskEvent(run,phase,detail){
   }catch(e){}}
 function agentEndDisposition(finalText,run){
   run=run||{};
+  if(run.cancelRequested)return {keep:false,reason:'用户取消任务'};
   if(run.discard)return {keep:false,reason:'用户清空对话'};
   if(run.unconfirmedStop)return {keep:true,reason:'未确认停止（进程树可能仍在运行）'};
   if(run.aborted)return {keep:true,reason:'快照创建失败中止'};
@@ -2437,10 +2441,21 @@ if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData
 }
 /* v4.1 Agent 流式：增量拼 content/reasoning/tool_calls（按 index 拼 arguments） */
 var streamHandlers={};
-function newStreamAcc(){return {sawDone:false,usage:null,content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[],sawChoice:false,badPayload:''}}
+function newStreamAcc(){return {sawDone:false,usage:null,content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[],sawChoice:false,badPayload:'',dupDone:0,postDone:0,heartbeats:0,sseEvent:'',bufferOverflow:false}}
 function streamAccDispatch(acc,payload){
   payload=String(payload||'').trim(); if(!payload)return;
-  if(payload==='[DONE]'){acc.sawDone=true;return}
+  /* 10.0.0 重复结束标志/[DONE] 后数据：计数丢弃，不再拼进正文/工具参数 */
+  if(payload==='[DONE]'){if(acc.sawDone)acc.dupDone++;acc.sawDone=true;return}
+  if(acc.sawDone){acc.postDone++;return}
+  /* 10.0.0 服务端 error 事件：event:error 的 data 即错误，不当正文 */
+  if(acc.sseEvent==='error'){acc.sseEvent='';
+    var ed=null;try{ed=JSON.parse(payload)}catch(e){}
+    acc.error=(ed&&aiErrorOf(ed))||payload.slice(0,500);return}
+  acc.sseEvent='';
+  if(acc.content.length+acc.reasoning.length>
+      (typeof V917_SSE_CONTENT_MAX==='number'?V917_SSE_CONTENT_MAX:4194304)){
+    acc.bufferOverflow=true;
+    if(!acc.error)acc.error='流式内容超过上限，已中断不报完成';return}
   var d;try{d=JSON.parse(payload)}catch(e){if(!acc.badPayload)acc.badPayload=payload.slice(0,500);return}
   var err=aiErrorOf(d); if(err){acc.error=err;return}
   if(isObj(d.usage))acc.usage=d.usage;
@@ -2486,15 +2501,23 @@ function streamAccDispatch(acc,payload){
 }
 function streamAccFeed(acc,data,flush){
   data=String(data||'');
+  /* 10.0.0 缓冲上限：半行/单事件无限增长直接明示溢出，不假完成 */
+  var bufMax=typeof V917_SSE_BUF_MAX==='number'?V917_SSE_BUF_MAX:1048576;
+  if(acc.sseBuf.length+data.length>bufMax&&data.indexOf('\n')<0){
+    acc.bufferOverflow=true;acc.sseBuf='';
+    if(!acc.error)acc.error='SSE 缓冲超过上限，已中断不报完成';return}
   if(!flush&&data.indexOf('\n')<0){acc.sseBuf+=data;return}
   acc.sseBuf+=data; var lines=acc.sseBuf.split('\n'); acc.sseBuf=flush?'':lines.pop();
   lines.forEach(function(raw){var line=raw.replace(/\r$/,'');
-    if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}return}
-    if(line.charAt(0)===':')return;
+    if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}acc.sseEvent='';return}
+    if(line.charAt(0)===':'){acc.heartbeats++;return} /* 心跳注释：只计数不冒充内容 */
     if(line.indexOf('data:')===0){acc.sseData.push(line.slice(5).replace(/^ /,''));
-      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){acc.sawDone=true;acc.sseData=[];return}
+      if(acc.sseData.join('').length>bufMax){acc.bufferOverflow=true;acc.sseData=[];
+        if(!acc.error)acc.error='SSE 单事件超过上限，已中断不报完成';return}
+      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){if(acc.sawDone)acc.dupDone++;acc.sawDone=true;acc.sseData=[];return}
       if(/[}\]]$/.test(j))try{JSON.parse(j);streamAccDispatch(acc,j);acc.sseData=[]}catch(e){} return}
-    if(/^(event|id|retry):/.test(line))return;
+    if(line.indexOf('event:')===0){acc.sseEvent=line.slice(6).trim();return}
+    if(/^(id|retry):/.test(line))return;
     if(acc.sseData.length){acc.sseData[acc.sseData.length-1]+=line;
       var j2=acc.sseData.join('\n').trim();
       if(/[}\]]$/.test(j2))try{JSON.parse(j2);streamAccDispatch(acc,j2);acc.sseData=[]}catch(e){} return}
@@ -2595,6 +2618,9 @@ function chatRecover(r,note,plain){
     var c=aiChoiceOf(JSON.parse(res.body)),m=c.msg;
     chatShow(r,{content:aiTextOf(m.content),
       reasoning:aiTextOf(m.reasoning_content)||aiTextOf(m.reasoning)||aiTextOf(m.thinking)});
+    /* 10.0.0 断流续接标分段来源，不无提示拼成连续答案 */
+    if(before&&res.segmentMark)r.answer=before+res.segmentMark+r.answer;
+    else if(before)r.answer=before+'\n【断流续接：上段未完成，以下为重新生成的完整回复】\n'+r.answer;
     if(!r.answer)r.answer='（只有思考过程，无正文回答）';
     if(c.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
     finishReq(r,'ok')})}

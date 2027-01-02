@@ -2,9 +2,9 @@
  * 事实以持久化任务记录/文件状态/工具台账为准，不依赖模型记忆：
  * 每步 intent(toolBegin 台账) 先落库再执行、result(toolEnd) 后落库；
  * 非幂等工具带确定性 operationId，恢复/重放先查台账，已完成复用、
- * 结果未知进 NEEDS_RECOVERY 核查，绝不直接重放。检查点 schema v2。 */
+ * 结果未知进 NEEDS_RECOVERY 核查，绝不直接重放。检查点 schema v3（10.0.0）。 */
 var V9017_VERSION='9.0.17';
-var V9017_CHECKPOINT_SCHEMA=2;
+var V9017_CHECKPOINT_SCHEMA=3; /* 10.0.0 检查点 v3 身份字段 */
 /* 工具幂等分类：只读可重试；写/删/安装/提交等非幂等须查台账+实际状态。
  * 未知工具（含 MCP）保守按非幂等写。 */
 function v9017ClassifyTool(name){

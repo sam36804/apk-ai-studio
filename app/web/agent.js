@@ -43,7 +43,7 @@ function sendAgent(text,s,resumeToken){
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt(modeCfg.repairRounds);
   var resumeCkpt=(resumeState&&typeof validCheckpoint==='function')
     ?validCheckpoint({checkpoint:resumeState.checkpoint,snapId:resumeState.snapId}):null;
-  var sysMsg={role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx};
+  var sysMsg={role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n'+(typeof userSkillsPrompt==='function'?userSkillsPrompt():'')+'【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx};
   var msgs=resumeCkpt
     ?[sysMsg].concat(resumeCkpt.msgs).concat([{role:'user',content:
       '【断点恢复】上次任务在第 '+resumeCkpt.step+' 步附近中断（进程被杀/闪退/重装等），'+
@@ -91,6 +91,7 @@ function sendAgent(text,s,resumeToken){
     if(typeof recordTaskEvent==='function')
       recordTaskEvent(run,run.phase,run.phaseDetail);
       if(typeof v9SeqHeartbeat==='function')v9SeqHeartbeat(run);
+      if(typeof v919Sample==='function')v919Sample(run); /* 10.0.0 资源采样 */
   },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
@@ -133,6 +134,8 @@ function sendAgent(text,s,resumeToken){
       return;
     }
     run.finished=true;run.phase='done';
+    if(typeof v919Sample==='function')v919Sample(run,Date.now(),true);
+    if(typeof v919ResourceSummary==='function')run.resourceSummary=v919ResourceSummary(run);
     if(run.heartbeatTimer)clearInterval(run.heartbeatTimer);
     clearPartialForRun(run); /* 含 Planner/Reviewer 角色半截 owner */
     if(run.stopTimer)clearInterval(run.stopTimer);
@@ -388,12 +391,19 @@ function sendAgent(text,s,resumeToken){
     if(overdue&&Date.now()-run.startedAt>overdue){
       finishAgent('(任务总时长超过设定的 '+overdue/3600000+' 小时，断点已保留，可继续)');return}
     if(run.pauseRequested){
+      /* 10.0.0 持久化优先：检查点+状态落盘成功后才更新 UI 为已暂停 */
+      var ckSaved=persistCheckpoint(run,msgs,'paused');
+      var moved=ltMove(run,'PAUSED','用户暂停');
+      if(!ckSaved&&!moved){run.pauseRequested=false;
+        statusEl.textContent='⚠️ 暂停保存失败（检查点与任务状态均未落盘），未假装已暂停，继续执行…';
+        toast('暂停保存失败，未暂停');}
+      else{
       run.pauseRequested=false;run.paused=true;run.phase='paused';
-      persistCheckpoint(run,msgs,'paused');ltMove(run,'PAUSED','用户暂停');
       statusEl.textContent='⏸ 已暂停在第 '+run.step+' 步之后，可在任务中心继续';
       run.resume=function(){
         if(agentRun!==run||run.finished||run.stopped||!run.paused)return;
         run.paused=false;ltMove(run,'RUNNING','用户继续');loop()};
+      }
       return}
     if(run.pendingInject&&run.pendingInject.length){
       var injects=run.pendingInject.splice(0);

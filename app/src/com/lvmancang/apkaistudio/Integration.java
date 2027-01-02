@@ -9,7 +9,7 @@ import java.util.List;
  * 门禁如实 BLOCKED，不以桌面检查冒充正式发布。
  */
 final class Integration {
-    static final String VERSION = "9.1.4";
+    static final String VERSION = "10.0.0";
 
     private Integration() {}
 

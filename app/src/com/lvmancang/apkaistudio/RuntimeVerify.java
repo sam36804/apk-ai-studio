@@ -39,6 +39,8 @@ public final class RuntimeVerify {
 
     public static final String PASS = "PASS";
     public static final String FAIL = "FAIL";
+    public static final String NOT_APPLICABLE = "NOT_APPLICABLE";
+    public static final String UNKNOWN = "UNKNOWN";
     // BLOCKED / NOT_TESTED 同上复用
 
     public static final String ERR_NONE = "NONE";
@@ -73,6 +75,87 @@ public final class RuntimeVerify {
         public boolean smokeRequired;       // 任务定义了核心路径才要求冒烟
         public boolean smokeRequiredKnown;  // false=调用方未声明，不得臆造未定义
         public Boolean archived;            // S5.7 null=未测
+        /** 9.1.5 每步证据引用（S5.1..S5.7），PASS 无引用不计最终 DONE。 */
+        public String[] evidenceRefs = new String[7];
+    }
+
+    /** 9.1.5 统一最终验收项：required/status/evidenceRef/reason。 */
+    public static final class Item {
+        public final String name; public final boolean required;
+        public final String status; public final String evidenceRef;
+        public final String reason;
+        public Item(String name, boolean required, String status,
+                    String evidenceRef, String reason) {
+            this.name = name == null ? "" : name; this.required = required;
+            this.status = normalizeStatus(status);
+            this.evidenceRef = evidenceRef == null ? "" : evidenceRef.trim();
+            this.reason = reason == null ? "" : reason.trim();
+        }
+    }
+    public static final class FinalAcceptance {
+        public boolean doneAllowed;
+        public String finalState = NOT_TESTED;
+        public final List<Item> items = new ArrayList<Item>();
+        public final List<String> blockers = new ArrayList<String>();
+        public String toText() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("finalAcceptance doneAllowed=").append(doneAllowed)
+              .append(" finalState=").append(finalState).append('\n');
+            for (Item it : items) sb.append("验收项 ").append(it.name)
+                .append(" required=").append(it.required)
+                .append(" status=").append(it.status)
+                .append(" evidenceRef=").append(it.evidenceRef.isEmpty() ? "(缺失)" : it.evidenceRef)
+                .append(it.reason.isEmpty() ? "" : " reason=" + it.reason).append('\n');
+            for (String b : blockers) sb.append("阻断: ").append(b).append('\n');
+            return sb.toString();
+        }
+    }
+    /** 状态归一（Java/JS 同表）：大小写/别名/旧值映射，未知/空保守 UNKNOWN，绝不映射成功。 */
+    public static String normalizeStatus(String raw) {
+        if (raw == null) return UNKNOWN;
+        String v = raw.trim().toUpperCase(java.util.Locale.ROOT)
+                .replace('-', '_').replace(' ', '_');
+        if (v.equals("PASS") || v.equals("PASSED") || v.equals("SUCCESS")
+                || v.equals("SUCCEEDED") || v.equals("VERIFIED") || v.equals("OK"))
+            return PASS;
+        if (v.equals("FAIL") || v.equals("FAILED") || v.equals("ERROR")) return FAIL;
+        if (v.equals("BLOCKED")) return BLOCKED;
+        if (v.equals("NOT_TESTED") || v.equals("UNVERIFIED") || v.equals("PENDING")
+                || v.equals("RUNNING") || v.equals("PARTIAL")) return NOT_TESTED;
+        if (v.equals("NOT_APPLICABLE") || v.equals("NA") || v.equals("N/A")
+                || v.equals("SKIPPED")) return NOT_APPLICABLE;
+        return UNKNOWN;
+    }
+    /** 唯一最终验收入口：空清单不 DONE；必需项须 PASS+证据引用；
+     *  非必需 NA 须理由；FAIL/BLOCKED/UNKNOWN 一律阻断（工具 verified 不在此提升）。 */
+    public static FinalAcceptance evaluateFinal(List<Item> items) {
+        FinalAcceptance f = new FinalAcceptance();
+        if (items == null || items.isEmpty()) {
+            f.blockers.add("验收项为空，不得默认全部通过");
+            return f;
+        }
+        f.items.addAll(items);
+        boolean anyFail = false, anyBlocked = false;
+        for (Item it : items) {
+            if (FAIL.equals(it.status)) { anyFail = true;
+                f.blockers.add(it.name + " FAIL"); }
+            else if (BLOCKED.equals(it.status)) { anyBlocked = true;
+                f.blockers.add(it.name + " BLOCKED"); }
+            else if (UNKNOWN.equals(it.status))
+                f.blockers.add(it.name + " 状态未知（保守阻断）");
+            else if (NOT_APPLICABLE.equals(it.status)) {
+                if (it.required) f.blockers.add(it.name + " 必需项不得 NOT_APPLICABLE");
+                else if (it.reason.isEmpty())
+                    f.blockers.add(it.name + " NOT_APPLICABLE 缺理由");
+            } else if (NOT_TESTED.equals(it.status)) {
+                if (it.required) f.blockers.add(it.name + " 必需项未测试");
+            } else if (PASS.equals(it.status) && it.evidenceRef.isEmpty())
+                f.blockers.add(it.name + " PASS 缺证据引用");
+        }
+        f.doneAllowed = f.blockers.isEmpty();
+        f.finalState = f.doneAllowed ? "DONE" : anyFail ? FAILED
+                : anyBlocked ? BLOCKED : NOT_TESTED;
+        return f;
     }
 
     public static final class Pipeline {
@@ -81,6 +164,7 @@ public final class RuntimeVerify {
         public String errorCode = ERR_NONE;
         public boolean doneAllowed;
         public String summary = "";
+        public FinalAcceptance finalAcceptance;
 
         public String toText() {
             StringBuilder sb = new StringBuilder();
@@ -90,6 +174,8 @@ public final class RuntimeVerify {
             for (int i = 0; i < 7; i++)
                 sb.append(S5_STEPS[i]).append(": ").append(steps[i]).append('\n');
             sb.append(summary);
+            if (finalAcceptance != null)
+                sb.append('\n').append(finalAcceptance.toText());
             return sb.toString();
         }
     }
@@ -200,25 +286,31 @@ public final class RuntimeVerify {
     private static Pipeline finish(Pipeline p, Input in) {
         // S5.7 归档：已归档 PASS；未测 NOT_TESTED（不掩盖前面的 FAIL/BLOCKED）
         if (in.archived != null) p.steps[6] = in.archived ? PASS : FAIL;
-        // DONE 门槛：无 FAIL/BLOCKED，且达到任务要求的最高状态
-        boolean anyFail = false, anyBlocked = false;
-        for (String s : p.steps) {
-            if (FAIL.equals(s)) anyFail = true;
-            if (BLOCKED.equals(s)) anyBlocked = true;
+        // 9.1.5 统一最终验收：S5.6 仅在声明未定义核心路径时非必需 NA(带理由)；
+        // 未声明/要求冒烟均为必需。PASS 必须带真实证据引用才计 DONE。
+        List<Item> items = new ArrayList<Item>();
+        for (int i = 0; i < 7; i++) {
+            String ref = in.evidenceRefs != null && i < in.evidenceRefs.length
+                    && in.evidenceRefs[i] != null ? in.evidenceRefs[i] : "";
+            if (i == 5 && in.smokeRequiredKnown && !in.smokeRequired
+                    && !PASS.equals(p.steps[i]) && !FAIL.equals(p.steps[i])) {
+                items.add(new Item(S5_STEPS[i], false, NOT_APPLICABLE, ref,
+                        "调用方声明未定义核心路径"));
+            } else {
+                items.add(new Item(S5_STEPS[i], true, p.steps[i], ref, ""));
+            }
         }
-        if (anyFail || anyBlocked) { p.doneAllowed = false; return p; }
-        if (!in.smokeRequiredKnown) {
-            p.doneAllowed = false;
-        } else if (in.smokeRequired) {
-            p.doneAllowed = SMOKE_TEST_PASSED.equals(p.state)
-                    && PASS.equals(p.steps[6]);
-        } else {
-            // 未定义冒烟：只允许以 LAUNCH/RUNTIME 口径收尾，
-            // 调用方不得宣称功能正常；归档未做同样不 DONE
-            p.doneAllowed = (RUNTIME_STABLE.equals(p.state)
-                    || SMOKE_TEST_PASSED.equals(p.state))
-                    && PASS.equals(p.steps[6]);
-        }
+        // 状态层级门槛：未达 RUNTIME_STABLE/SMOKE_TEST_PASSED 不得 DONE
+        // （冒烟要求时须 SMOKE_TEST_PASSED），作为必需项进入同一入口。
+        boolean levelOk = in.smokeRequiredKnown && (in.smokeRequired
+                ? SMOKE_TEST_PASSED.equals(p.state)
+                : (RUNTIME_STABLE.equals(p.state)
+                        || SMOKE_TEST_PASSED.equals(p.state)));
+        items.add(new Item("最终状态层级", true, levelOk ? PASS : NOT_TESTED,
+                levelOk ? "state=" + p.state : "",
+                in.smokeRequiredKnown ? "" : "调用方未声明是否要求冒烟"));
+        p.finalAcceptance = evaluateFinal(items);
+        p.doneAllowed = p.finalAcceptance.doneAllowed;
         return p;
     }
 
@@ -631,6 +723,77 @@ public final class RuntimeVerify {
             out.getFD().sync();
         }
         return sha256File(archive);
+    }
+
+    /** 9.1.5 S5.7 两阶段事务归档结果。 */
+    public static final class ArchiveResult {
+        public File file; public String sha256 = ""; public boolean idempotent;
+    }
+    /**
+     * 事务式归档：同目录临时文件写入+fsync+回读哈希核验后原子改名落盘；
+     * 目标已存在且内容哈希相同=幂等成功（重复归档），内容不同=冲突失败
+     * 不覆盖；任何失败清理临时文件并抛错，调用方不得标 archived=true。
+     * payload 须含候选最终状态：归档成功才采用该状态，失败则重算，
+     * 故归档内容与界面最终报告一致。
+     */
+    public static ArchiveResult archiveFinalReport(File dir, String recordId,
+            String payload) throws Exception {
+        if (dir == null) throw new Exception("归档目录为空");
+        if (recordId == null || !recordId.matches("[A-Za-z0-9._-]{1,120}")
+                || recordId.contains(".."))
+            throw new Exception("归档记录 ID 不合法: " + recordId);
+        if (payload == null || payload.isEmpty())
+            throw new Exception("归档内容为空，拒绝假归档");
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory())
+            throw new Exception("归档目录创建失败: " + dir);
+        File target = new File(dir, recordId + ".log");
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        String want = sha256Bytes(bytes);
+        if (target.isFile()) {
+            String have = sha256File(target);
+            if (want.equals(have)) {
+                ArchiveResult r = new ArchiveResult();
+                r.file = target; r.sha256 = have; r.idempotent = true;
+                return r;
+            }
+            throw new Exception("归档记录已存在且内容不同（冲突拒绝覆盖）: " + target);
+        }
+        File tmp = new File(dir, "." + recordId + ".tmp-"
+                + System.nanoTime() + "-" + Thread.currentThread().getId());
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(bytes); out.flush(); out.getFD().sync();
+            }
+            String back = sha256File(tmp);
+            if (!want.equals(back))
+                throw new Exception("归档回读哈希不一致 want=" + want + " got=" + back);
+            if (!tmp.renameTo(target)) {
+                // 并发下目标可能已被同内容归档：复核幂等，否则失败
+                if (target.isFile() && want.equals(sha256File(target))) {
+                    ArchiveResult r = new ArchiveResult();
+                    r.file = target; r.sha256 = want; r.idempotent = true;
+                    return r;
+                }
+                throw new Exception("归档原子落盘失败: " + target);
+            }
+            String landed = sha256File(target);
+            if (!want.equals(landed))
+                throw new Exception("归档落盘后回读哈希不一致: " + target);
+            ArchiveResult r = new ArchiveResult();
+            r.file = target; r.sha256 = landed; r.idempotent = false;
+            return r;
+        } finally {
+            if (tmp.isFile()) tmp.delete();
+        }
+    }
+    public static String sha256Bytes(byte[] bytes) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest(bytes == null ? new byte[0] : bytes))
+                sb.append(String.format("%02x", b & 0xff));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
     }
 
     /** 文件快照：相对路径 -> sha256（只记文件，目录结构由路径表达）。 */

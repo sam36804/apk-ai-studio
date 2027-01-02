@@ -1,3 +1,43 @@
+## v10.0.0（versionCode 186：最终定版，任务书最终阶段，功能冻结）
+- Skill 注入口径改「下拉选中即用」（Eva v9.1.9 定版补修口径）：只注入对话页下拉选中单个导入 Skill，选内置/无不注入；导入/启用即选中、其余停用，停用/删除清选中，同名覆盖后选中新内容。
+- 最终门禁层（v1000.js + Java FinalRelease）：六大类别 A-F、十项硬门禁、评分六维不越门禁；交付报告恒带门禁节，缺真机/LIVE/正式签名证据如实 BLOCKED，不宣称正式稳定发布。
+- 真机/正式签名/Magpie LIVE/升级迁移 NOT_TESTED/BLOCKED。详见 TEST_REPORT_10.0.0.md。
+
+## v9.1.9（versionCode 185：全系统整合/磨合/压力，任务书阶段五）
+- Skill 存储满假成功修复（lsSet 返回值+回读）、WebView onShowFileChooser 单选 .md（取消回 null 不卡死，真机导入无反应修复）。
+- 资源采样接 Agent 心跳进交付报告（峰值/均值/趋势，无 heap API 明示 UNVERIFIED）；快照清理保护 pending/Agent 引用快照。
+- Skill 全链探针：导入→启用→对话/Agent 请求体真含标记，停用不注入，同名覆盖新内容生效。
+- 4 小时真机/兼容矩阵/故障注入真机 NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.9.md。
+
+## v9.1.8（versionCode 184：APK 修改/构建/签名/安装/运行闭环，任务书阶段四 + Skill 安装新增项）
+- 结构化 APK 画像（ApkChain）：SHA-256/包名/版本/minSdk/targetSdk/DEX 数量与头校验/Native ABI/组件权限计数/入口/split 声明/资源摘要，未知字段明示不猜测。
+- 构建产物验证接 BridgePack：ZIP/Manifest/DEX 可读、预期包名版本、新鲜度（旧产物冒充拒绝），不只看文件存在。
+- 安装前预检接 BridgeInstall：签名兼容（不一致未授权卸载 block、不偷偷换签名）/minSdk/ABI/降级明示，block 时未卸载未安装。
+- 冒烟计划校验（Java/JS 同口径）：步骤须预期+超时，未授权支付/发送/删除/发布拒绝；未执行标 NOT_TESTED。
+- 新增项 Skill 安装：设置页文件选择器导入 .md（单文件 256KB/最多 50 个），列表启用/停用/删除，同名覆盖先确认，启用后注入 Agent/对话上下文（总上限 65536 字超限明示截断），只存本机。
+- 真机安装/启动/冒烟/Skill 文件选择器 NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.8.md。
+
+## v9.1.7（versionCode 183：AI 请求、Magpie、多模型与网络稳定性，任务书阶段三）
+- 请求生命周期 CREATED→CONNECTING→WAITING_FIRST_BYTE→STREAMING→COMPLETED/FAILED/CANCELLED/TIMEOUT 入记录带阶段时间戳，非法跃迁拒绝、终态只进一次；Java AiHttpEngine 阶段时刻+SSE 心跳计数入 meta，心跳不冒充内容。
+- 超时钳上限（连接120s/首字节600s/空闲600s/总1800s），不用数小时超时规避代理限制；故障域细化 TUNNEL/MAGPIE_GATEWAY/KEY/MODEL/REQUEST/NETWORK。
+- 429 带 Retry-After 先退避（上限120s）不立即切 Key 绕过限流，超上限停下明示；用户关自动切换/手动模型时不切模型/端点（同模型切 Key 允许），修 v9016 切换绕过 auto 设置。
+- SSE 守卫：重复 [DONE]/[DONE] 后数据计数丢弃不拼正文与工具参数，event:error 如实报错，半行/单事件/正文缓冲上限溢出明示不假完成；断流续接标分段来源不无提示拼接。
+- 网络/隧道故障恢复单飞健康门（同端点并发只查一次 /models，30s 内不重复），诊断加成功率（无记录 UNVERIFIED）。
+- 真实 Magpie+Cloudflare Tunnel 链路、真机断流/Key 切换 NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.7.md。
+
+## v9.1.6（versionCode 182：长任务、任务引擎和恢复稳定性，任务书阶段二）
+- 任务/步骤/操作身份贯通：stepId 入工具台账（TaskStore v3 step_id/attempt），检查点 schema v3（currentStepId/completedStepIds/runningOperationId/inputDigest/snapshotId/lastEvidenceId/retryCount/createdAt），旧 v1/v2 迁移、未来版拒绝。
+- 持久化优先与原子落盘：暂停先检查点+状态落盘成功才显示已暂停；工具结果台账写失败明示结果未知不重复执行；blob 临时文件+fsync+回读哈希+原子改名，检查点 8MB 上限、journal 每任务 2000 条上限。
+- 安全恢复三分类（Java TaskRecovery + JS v916 同口径）：SAFE_RESUME/NEEDS_CONFIRMATION/UNRECOVERABLE，未知副作用/工作区不一致须确认，取消/已验证/坏检查点不可恢复。
+- 幂等与并发：同工作区写 FIFO 串行、不同工作区并行，锁等待 10 分钟超时只取消等待者不强夺；PAUSE/STOP 保留断点，CANCEL 真取消不可续跑。
+- 真机 4 小时/设备重启/Magpie LIVE NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.6.md。
+
+## v9.1.5（versionCode 181：核心状态、验收门禁和证据一致性，任务书阶段一）
+- 统一最终验收入口（Java RuntimeVerify.evaluateFinal + JS v913EvaluateFinal 同口径）：必需项 required/status/evidenceRef，空清单/PASS缺证据/未知状态/FAIL/BLOCKED 一律不 DONE，非必需 NOT_APPLICABLE 须理由；Java/JS 状态归一同表（别名大小写旧值，未知保守 UNKNOWN）。
+- doneAllowed 真控生产链：BridgeInstall 探活 verified 但最终验收未满足降 partial，closedloop install 须 doneAllowed=true 才计 pass，工具步骤成功不提升项目完成。
+- S5.7 两阶段事务归档：候选最终报告临时文件+fsync+回读哈希+原子落盘，重复同内容幂等、异内容冲突拒绝，失败 archived=false 重算；归档含 operationId/时间/版本/证据引用，与交付报告一致。install/launch 证据须 operationId 关联。
+- 真机/Magpie LIVE NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.5.md。
+
 ## v9.1.4（versionCode 180：v9.1.3 五组 P1 直接修复）
 - releases 交付补齐（9.1.2/9.1.3/9.1.4 桥清单随包，缺件明示 FAIL）；C/D 接生产调用方（Java analyze+账本落盘、JS 闭环连败停/新崩溃回滚代码强制）；S5 去硬编码假 PASS（产物/签名/归档实测，冒烟未声明不 DONE）；基线空日志=证据缺失不当未崩；未确认 partial 与已证实闪退分开（LAUNCH_UNCONFIRMED/LAUNCH_NO_ENTRY/LAUNCH_CRASH）。真机阶段 E BLOCKED/NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.4.md。
 
@@ -23,7 +63,7 @@
 ## v9.1.0（versionCode 176：全系统集成与发布门禁，任务书版本八）
 - 跨模块集成层（app/web/v910.js + Java Integration）：模块接口审计、同一 taskId/stepId/transactionId 贯穿一致性（VERIFIED 须证据 PASS、未知非幂等操作须 NEEDS_RECOVERY、UI 与持久化状态一致、迁移失败保留原数据）、端到端场景 A-G 判定（缺证据 NOT_RUN 不假 PASS）、压力有界性（日志/历史封顶、同工作区串行异区并行、队列超限拒绝）、正式发布门禁（P0/P1/回归/专项/真实 Magpie/真机/E2E/独立构建/凭据扫描任一非 PASS 即 BLOCKED 列明）。
 - 带 Eva v9.0.18 定版三处补修（JS+Java 同口径）：①命令 cwd `..` 穿越归一化后判界拒绝；②flavor release bundle（如 bundleFreeRelease）同 bundleRelease 人工门；③多 flavor 括号配对解析全识别（嵌套/字符串内括号不误报）。
-- cap-48。真机验收/真实 Magpie LIVE/多小时压力 NOT_TESTED，发布门禁因此如实 BLOCKED（见 TEST_REPORT_9.1.0.md），待 Eva/合作方真机与 LIVE 实测后才可宣称正式发布。
+- cap-48。真机验收/真实 Magpie LIVE/多小时压力 NOT_TESTED，发布门禁因此如实 BLOCKED（见 TEST_REPORT_9.1.0.md），待 Eva/坂本真机与 LIVE 实测后才可宣称正式发布。
 
 ## v9.0.18（versionCode 175：自主编译测试安装诊断修复闭环，任务书版本七）
 - 项目画像实查（settings/build.gradle/gradle.properties/AndroidManifest/modules/variants，未知明示）+ 受控构建命令：只从 Gradle Wrapper+任务白名单生成参数数组，任意 Shell/未知模块拒绝，发布签名任务人工确认；命令规格 cwd 工作区内、环境白名单、超时/输出上限/进程组终止、stdout/stderr 分流落日志文件。

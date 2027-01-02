@@ -61,13 +61,14 @@ test('401 切备用 Key 后成功，日志只有掩码', async () => {
   assert(!/secret-1234|backup-2222|other-3333/.test(dump), '凭据明文泄漏');
 });
 
-test('429 优先切 Key，不等 Retry-After', async () => {
+test('429 遵守 Retry-After 退避，不立即切 Key（10.0.0）', async () => {
   const g = await start(0, [st(429, { 'Retry-After': '30' }), 'text']);
   const c = load({ port: g.port, storage: ai(g.port, profilesStore(g.port)) });
   c.sb.sendAgent('测试任务', c.sb.aiConfig());
   assert(await until(() => !c.sb.agentRun, 8000)); g.close();
   assert.strictEqual(g.log.length, 2);
-  assert.strictEqual(c.sb.aiLogAll()[0].switchedKind, 'key');
+  assert.strictEqual(c.sb.aiLogAll()[0].switchedKind, undefined);
+  assert.strictEqual(c.sb.aiLogAll()[1].keyMask, '****1234');
 });
 
 test('无备用 Key 时 401 停下不盲重试', async () => {
@@ -138,14 +139,14 @@ test('流式已输出后断开不切模型续写', async () => {
   assert(g.log.every(x => x.model === 'm1'), JSON.stringify(g.log.map(x => x.model)));
 });
 
-test('连续切换：401 换 Key 后 429 再换下一通道', async () => {
+test('连续切换：401 换 Key 后 429 守 Retry-After 同 Key 重试（10.0.0）', async () => {
   const g = await start(0, [st(401), st(429, { 'Retry-After': '30' }), 'text']);
   const c = load({ port: g.port, storage: ai(g.port, profilesStore(g.port)) });
   c.sb.sendAgent('测试任务', c.sb.aiConfig());
   assert(await until(() => !c.sb.agentRun, 8000)); g.close();
   assert.strictEqual(g.log.length, 3);
   const masks = c.sb.aiLogAll().map(r => r.keyMask);
-  assert.strictEqual(masks.join(','), '****1234,****2222,****3333');
+  assert.strictEqual(masks.join(','), '****1234,****2222,****2222');
 });
 
 test('端点故障同网关备用耗尽后切异端点配置', async () => {

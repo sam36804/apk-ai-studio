@@ -315,6 +315,33 @@ public abstract class BridgeInstall extends BridgeManifestDexEdit {
                 return Verify.failed("包名不一致：传入 " + pkg + "，APK 实际是 " + apkPkg
                         + "。已拒绝，未卸载任何应用。");
             StringBuilder notes = new StringBuilder();
+            // 9.1.8 安装前预检：画像/签名兼容/minSdk/ABI/降级，
+            // block 时未卸载未安装直接拒绝
+            {
+                ApkChain.Profile prof = ApkChain.profile(apkFile);
+                int flags = android.os.Build.VERSION.SDK_INT >= 28
+                        ? PackageManager.GET_SIGNING_CERTIFICATES
+                        : PackageManager.GET_SIGNATURES;
+                String apkCert = "", instCert = ""; long instCode = -1;
+                try {
+                    PackageInfo a = host.getPackageManager()
+                            .getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+                    if (a != null) apkCert = certSha(a);
+                } catch (Exception ignored) {}
+                try {
+                    PackageInfo b = host.getPackageManager()
+                            .getPackageInfo(apkPkg, flags);
+                    instCert = certSha(b); instCode = versionCodeOf(b);
+                } catch (Exception ignored) {}
+                ApkChain.Preflight pf = ApkChain.preflight(prof, instCode,
+                        instCert, apkCert, android.os.Build.VERSION.SDK_INT,
+                        android.os.Build.SUPPORTED_ABIS, uninstallFirst);
+                notes.append(prof.summary()).append("\n")
+                     .append(pf.text()).append("\n");
+                if (!pf.blocks.isEmpty())
+                    return Verify.failed("安装前预检未通过，未卸载、未安装："
+                            + pf.blocks + "\n" + notes);
+            }
             int beforeCode = -1;
             long beforeUpdate = -1;
             try {
@@ -823,9 +850,11 @@ public abstract class BridgeInstall extends BridgeManifestDexEdit {
                                         boolean secondProbe,
                                         java.io.File apkFile,
                                         Boolean smokeRequired) {
+        String pmRef = "";
         try {
             android.content.pm.PackageInfo installed =
                     host.getPackageManager().getPackageInfo(apkPkg, 0);
+            pmRef = "pm:" + installed.packageName + "@" + installed.versionCode;
             msg = "设备安装结果: SUCCESS 包名=" + installed.packageName
                     + " versionCode=" + installed.versionCode + "\n" + msg;
         } catch (Exception e) {
@@ -886,7 +915,7 @@ public abstract class BridgeInstall extends BridgeManifestDexEdit {
         // S5 实测填入（9.1.4 去硬编码）：产物 zip/清单/哈希、签名实测、
         // 归档回传、冒烟要求由调用方声明；二次探活后重算，不矛盾。
         RuntimeVerify.Input s5in = new RuntimeVerify.Input();
-        String artifactNote = "";
+        String artifactNote = ""; String apkSha = "";
         try {
             boolean zipOk = false, hasManifest = false;
             if (apkFile != null && apkFile.isFile()) {
@@ -902,6 +931,7 @@ public abstract class BridgeInstall extends BridgeManifestDexEdit {
                 } finally { zf.close(); }
             }
             String sha = apkFile == null ? "" : RuntimeVerify.sha256File(apkFile);
+            apkSha = sha;
             s5in.apkBuilt = zipOk && hasManifest && sha.length() == 64;
             artifactNote = "S5.1实测 apk=" + (apkFile == null ? "（无路径）"
                     : apkFile.getAbsolutePath()) + " zipParseable=" + zipOk
@@ -929,28 +959,60 @@ public abstract class BridgeInstall extends BridgeManifestDexEdit {
         s5in.smokeOk = null;
         s5in.smokeRequiredKnown = smokeRequired != null;
         s5in.smokeRequired = smokeRequired != null && smokeRequired.booleanValue();
+        // 9.1.5 证据引用：每步 PASS 必须指向真实实测来源，缺失不计 DONE。
+        String opId = apkPkg + "-" + probe[4] + "-"
+                + (apkSha.length() >= 12 ? apkSha.substring(0, 12) : "nosha");
+        s5in.evidenceRefs[0] = s5in.apkBuilt ? "apk-sha256:" + apkSha : "";
+        s5in.evidenceRefs[1] = Boolean.TRUE.equals(s5in.signatureOk)
+                ? "signatureProblems:[]" : "";
+        s5in.evidenceRefs[2] = pmRef;
+        s5in.evidenceRefs[3] = Verify.VERIFIED.equals(probe[0])
+                ? "pid:" + probe[3] : "";
+        s5in.evidenceRefs[4] = Verify.VERIFIED.equals(probe[0])
+                ? "logcat-window:" + probe[4] + ":no-crash-segment" : "";
+        s5in.evidenceRefs[5] = "";
         s5in.archived = archived;
-        RuntimeVerify.Pipeline pipe = RuntimeVerify.evaluate(s5in);
-        // S5.7 结果归档实测：报告落盘成功才 PASS，失败 FAIL 重算
-        try {
-            java.io.File arch = new java.io.File(
-                    new java.io.File(host.storageRoot(), "crash-evidence"),
-                    apkPkg + "-s5.log");
-            String h = RuntimeVerify.appendRawLog(arch,
-                    "pkg=" + apkPkg + " at=" + System.currentTimeMillis(),
-                    artifactNote + "\n" + pipe.toText() + "\n");
-            if (!Boolean.FALSE.equals(archived)) {
-                s5in.archived = Boolean.TRUE;
+        RuntimeVerify.Pipeline initialPipe = RuntimeVerify.evaluate(s5in);
+        // 9.1.5 S5.7 两阶段事务归档：先算候选最终状态（archived=PASS+
+        // 归档记录引用），归档事务成功才采用；失败 archived=false 重算，
+        // 归档文件不存在/不完整，界面与归档不出现两套最终状态。
+        RuntimeVerify.Pipeline pipe = initialPipe;
+        String archiveNote;
+        if (Boolean.FALSE.equals(archived)) {
+            archiveNote = "S5.7结果归档: 崩溃证据归档已失败，S5.7 FAIL，不再假归档";
+        } else {
+            s5in.archived = Boolean.TRUE;
+            s5in.evidenceRefs[6] = "archive-record:" + opId;
+            RuntimeVerify.Pipeline candidate = RuntimeVerify.evaluate(s5in);
+            String payload = "taskId=UNAVAILABLE_IN_BRIDGE stepId=install_apk"
+                    + " operationId=" + opId + " pkg=" + apkPkg
+                    + " timeMs=" + probe[4] + " appVersion=9.1.8\n"
+                    + "initialReport:\n" + artifactNote + "\n"
+                    + initialPipe.toText() + "\nfinalReport:\n"
+                    + artifactNote + "\n" + candidate.toText() + "\n";
+            try {
+                RuntimeVerify.ArchiveResult ar = RuntimeVerify.archiveFinalReport(
+                        new java.io.File(host.storageRoot(), "crash-evidence"),
+                        opId + "-s5", payload);
+                pipe = candidate;
+                archiveNote = "S5.7结果归档: " + ar.file.getAbsolutePath()
+                        + " sha256=" + ar.sha256
+                        + (ar.idempotent ? "（幂等重复归档，内容一致）" : "");
+            } catch (Exception e) {
+                s5in.archived = Boolean.FALSE;
+                s5in.evidenceRefs[6] = "";
                 pipe = RuntimeVerify.evaluate(s5in);
+                archiveNote = "S5.7结果归档失败: " + e.getMessage()
+                        + "（归档失败如实 FAIL，不假 PASS，archived=false）";
             }
-            artifactNote += "\nS5.7结果归档: " + arch.getAbsolutePath()
-                    + " sha256=" + h;
-        } catch (Exception e) {
-            s5in.archived = Boolean.FALSE;
-            pipe = RuntimeVerify.evaluate(s5in);
-            artifactNote += "\nS5.7结果归档失败: " + e.getMessage()
-                    + "（归档失败如实 FAIL，不假 PASS）";
-            if (Verify.VERIFIED.equals(status)) status = Verify.PARTIAL;
+        }
+        artifactNote += "\noperationId=" + opId + "\n" + archiveNote;
+        // 9.1.5 doneAllowed 真控最终档位：工具探活 verified 只是步骤成功，
+        // 必需验收未满足（冒烟未声明/必需未测/证据缺失/归档失败）降 partial，
+        // 不得被闭环/交付提升为项目完成。
+        if (Verify.VERIFIED.equals(status) && !pipe.doneAllowed) {
+            status = Verify.PARTIAL;
+            checks.add("最终验收未满足（doneAllowed=false），工具步骤成功不等于项目完成");
         }
         String launchWord = crashObserved ? "FAILED"
                 : Verify.VERIFIED.equals(probe[0]) ? "SUCCESS" : "UNCONFIRMED";
@@ -1014,7 +1076,9 @@ public abstract class BridgeInstall extends BridgeManifestDexEdit {
             String devLine = "设备启动结果: " + word
                     + " 包名=" + pkg + " pid=" + probe[3]
                     + (err.isEmpty() ? "" : " errorCode=" + err);
-            return Verify.result(status, devLine + "\n" + probe[1]
+            return Verify.result(status, devLine
+                    + "\noperationId=" + pkg + "-" + probe[4] + "-launch"
+                    + "\n" + probe[1]
                     + (probe.length > 6 && !probe[6].isEmpty()
                             ? "\n" + probe[6] : "")
                     + (crash ? "\nS5.4 启动验证: FAIL errorCode=LAUNCH_CRASH"

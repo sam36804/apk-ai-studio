@@ -85,7 +85,7 @@ test('全部阶段有证据时报告为已验证完成', async () => {
   const r = await agent([call('list_dir', {}, 'r1'), call('task_plan', { goal: 'g', steps: [{ id: 's1', title: '改标题', verify: '安装启动' }] }, 'pl'),
     edit('smali/a.smali', 1), pack(1), call('install_apk', { path: '/ws/out/a.apk', pkg: 'com.a' }, 'i1'),
     call('task_step', { id: 's1', status: 'done', output: '已打包安装' }, 'st'), 'text'],
-    { packs: [packed], bridge: m => m === 'installApk' ? ok : undefined });
+    { packs: [packed], bridge: m => m === 'installApk' ? ok + '\ndoneAllowed=true' : undefined });
   assert(/^# 交付报告：已验证完成/.test(r.report), r.report.slice(0, 1500));
   assert(await until(() => r.task.status === 'UNVERIFIED'), r.task.status); /* 闭环已验但证据未独立复核，不标 VERIFIED */
 });

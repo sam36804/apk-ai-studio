@@ -676,7 +676,11 @@
   <div class="card settings-group"><div class="label">技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认，自动保存到本机）">
-    <button class="ghost" onclick="saveSysPrompt()">保存提示词</button></div>
+    <button class="ghost" onclick="saveSysPrompt()">保存提示词</button>
+    <div class="label" style="margin-top:14px">用户 Skill 安装</div>
+    <div class="small">自己选择 .md 文件安装为 Skill，启用后注入 Agent 上下文（对话与 Agent 均生效）。单文件上限 256KB、最多 50 个、注入总上限 65536 字超限明示截断；同名导入先确认覆盖。只存本机，不上传。</div>
+    <label class="chip" style="display:inline-block;margin-top:8px">导入 .md<input type="file" id="userSkillFile" accept=".md,.markdown,text/markdown" style="display:none" onchange="userSkillFileUi(this)"></label>
+    <div id="userSkillList"></div></div>
   <div class="card settings-group"><div class="label">Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
@@ -749,6 +753,6 @@
 <button class="ghost" onclick="hideLspScopePop()">稍后</button>
 </div></div>
 <script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@v900.js*//*@v901.js*//*@v902.js*//*@v903.js*//*@v904.js*//*@v905.js*//*@v906.js*//*@v907.js*//*@v908.js*//*@v909.js*//*@v9015.js*//*@v9013.js*//*@v9014.js*//*@v9016.js*//*@v9017.js*//*@v9018.js*//*@v910.js*/
-/*@v913.js*//*@loop.js*/</script>
+/*@v913.js*//*@v916.js*//*@v917.js*//*@v918.js*//*@v919.js*//*@v1000.js*//*@loop.js*/</script>
 </body>
 </html>

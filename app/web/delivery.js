@@ -122,6 +122,18 @@ function clReport(s,ctx){
     '## 构建命令和结果\n'+list(checks(['validate','build'])),
     '## 测试项目和结果\n'+list(checks(['test','install','launch','crash'])),
     '## 生成产物与 SHA-256\n'+list(s.artifacts.map(function(a){return a.path+'\n  SHA-256 '+(a.sha||'工具未返回')})),
+    ...(s.finalAcceptance?['## 最终验收（9.1.5）\n'
+      +'doneAllowed='+s.finalAcceptance.doneAllowed
+      +' operationId='+(s.finalAcceptance.operationId||'(缺失)')
+      +'\n归档引用 '+(s.finalAcceptance.archiveRef||'(缺失)')
+      +(s.finalAcceptance.archiveSha256?' sha256='+s.finalAcceptance.archiveSha256:'')
+      +'\n阻断项：'+list(s.finalAcceptance.blockers||[])
+      +'\n（工具步骤成功不等于项目完成；doneAllowed=false 不得宣称 DONE）']:[]),
+    ...(ctx.resourceSummary?['## 资源采样（10.0.0）\n'+ctx.resourceSummary.text]:[]),
+    ...(typeof v1000FinalReport==='function'
+      ?[v1000FinalReport({gate:{apkLoopDevice:'NOT_TESTED',
+          formalSignature:'BLOCKED',dataMigration:'NOT_TESTED',
+          deviceRequired:'NOT_TESTED',magpieTunnel:'NOT_TESTED'}}).markdown]:[]),
     '## 已知问题\n'+list(known),
     '## 未完成事项\n'+list(missing),
     '## 风险与回滚方式\n'+list(risk),

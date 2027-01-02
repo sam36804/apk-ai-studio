@@ -76,6 +76,12 @@ node tests_v272/v912_race_test.js || note_fail "[js] v912_race_test.js"
 node tests_v272/v912_magpie_test.js || note_fail "[js] v912_magpie_test.js"
 node tests_v272/v913_test.js || note_fail "[js] v913_test.js"
 node tests_v272/v914_test.js || note_fail "[js] v914_test.js"
+node tests_v272/v915_test.js || note_fail "[js] v915_test.js"
+node tests_v272/v916_test.js || note_fail "[js] v916_test.js"
+node tests_v272/v917_test.js || note_fail "[js] v917_test.js"
+node tests_v272/v918_test.js || note_fail "[js] v918_test.js"
+node tests_v272/v919_test.js || note_fail "[js] v919_test.js"
+node tests_v272/v1000_test.js || note_fail "[js] v1000_test.js"
 python3 tests_v272/v912_mcp_client_test.py || note_fail "[py] v912_mcp_client_test.py"
 node tests_v272/web_iter6_10_test.js "$HTML" || note_fail "[js] web_iter6_10_test.js"
 
@@ -230,7 +236,13 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V912Mcp13Test.java" \
     "$ROOT/tests_v272/V912RecoveryTest.java" \
     "$ROOT/tests_v272/V913RuntimeVerifyTest.java" \
-    "$ROOT/tests_v272/V914RuntimeVerifyFixTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V914RuntimeVerifyFixTest.java" \
+    "$ROOT/tests_v272/V915FinalAcceptanceTest.java" \
+    "$ROOT/tests_v272/V916RecoveryTest.java" \
+    "$ROOT/tests_v272/V917AiHttpTest.java" \
+    "$ROOT/tests_v272/V918ApkChainTest.java" \
+    "$ROOT/tests_v272/V919IntegrationTest.java" \
+    "$ROOT/tests_v272/V1000FinalReleaseTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -589,6 +601,30 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
      -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
      com.lvmancang.apkaistudio.V914RuntimeVerifyFixTest) \
     || note_fail "[java] V914RuntimeVerifyFixTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V915FinalAcceptanceTest) \
+    || note_fail "[java] V915FinalAcceptanceTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V916RecoveryTest) \
+    || note_fail "[java] V916RecoveryTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V917AiHttpTest) \
+    || note_fail "[java] V917AiHttpTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V918ApkChainTest) \
+    || note_fail "[java] V918ApkChainTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V919IntegrationTest) \
+    || note_fail "[java] V919IntegrationTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V1000FinalReleaseTest) \
+    || note_fail "[java] V1000FinalReleaseTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

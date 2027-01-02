@@ -66,7 +66,7 @@ function v9013Evidence(taskId,stepId,type,fields){
    'exitCode','buildTask','logPath','artifactPath','artifactHash','artifactSize',
    'zipParseable','signatureParseable','deviceResult','packageName','versionCode',
    'observedPackage','observedVersionCode','toolName','toolStatus','model','modelStatus','summary',
-   'buildMode','buildStatus','pid','certSha256']
+   'buildMode','buildStatus','pid','certSha256','operationId','doneAllowed','archiveRef']
    .forEach(function(k){if(fields[k]!==undefined)ev[k]=fields[k]});
   return ev}
 function v9013IsHash(s){return typeof s==='string'&&/^[0-9a-f]{64}$/.test(s)}
@@ -173,6 +173,7 @@ function v9013ValidateEvidence(ev,ctx){
     else if(ev.deviceResult!=='SUCCESS')bad('DEVICE_RESULT_NOT_SUCCESS');
     if(!ev.packageName)bad('MISSING_PACKAGE');
     if(t==='install'&&!(ev.versionCode>0))bad('MISSING_VERSION_CODE');
+    if(!ev.operationId)bad('MISSING_OPERATION_ID');
     /* observed 只认独立设备查询注入（ctx.observedDevice），
      * 证据自带 observedPackage/observedVersionCode 不参与判定 */
     var dev=ctx.observedDevice&&ev.packageName
@@ -484,16 +485,21 @@ v9SeqBuildObserve=function(run,name,ok,text){
   }
   if(name==='install_apk'||name==='launch_app'){
     var im=text.match(/设备安装结果[:：]\s*(SUCCESS|UNVERIFIED|FAILED)\s+包名=(\S+)\s+versionCode=(\d+)/);
+    var _op=(text.match(/operationId=(\S+)/)||[])[1]||'';
+    var _done=(text.match(/doneAllowed=(true|false)/)||[])[1];
+    var _arch=(text.match(/S5\.7结果归档: (\S+) sha256=([0-9a-f]{64})/)||[]);
     if(name==='install_apk')t.evidence.push(v9013Evidence(run.v9taskId,'install','install',{
       producer:'device',verificationMethod:'device_pm_result',
-      deviceResult:im?im[1]:'UNVERIFIED',
+      deviceResult:im?im[1]:'UNVERIFIED',operationId:_op,
+      doneAllowed:_done===undefined?null:_done==='true',
+      archiveRef:_arch[1]||'',
       packageName:im?im[2]:'',versionCode:im?+im[3]:0,
       resource:im?im[2]:'',summary:'安装设备实查行'+(im?'':'缺失，未验证')}));
     var lm2=text.match(/设备启动结果[:：]\s*(SUCCESS|FAILED)\s+包名=(\S+)\s+pid=(\d+)/);
     if(lm2||name==='launch_app')
       t.evidence.push(v9013Evidence(run.v9taskId,'launch','launch',{
         producer:'device',verificationMethod:'device_probe',
-        deviceResult:lm2?lm2[1]:'UNVERIFIED',
+        deviceResult:lm2?lm2[1]:'UNVERIFIED',operationId:_op,
         packageName:lm2?lm2[2]:'',pid:lm2?+lm2[3]:0,
         resource:lm2?lm2[2]:'',summary:'启动设备实查行'+(lm2?'':'缺失，未验证')}));
   }

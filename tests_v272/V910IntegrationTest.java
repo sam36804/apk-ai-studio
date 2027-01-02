@@ -15,8 +15,8 @@ public class V910IntegrationTest {
         return new String(Files.readAllBytes(Paths.get(p)), "UTF-8");
     }
     public static void main(String[] a) throws Exception {
-        ok("9.1.4".equals(Integration.VERSION), "版本 9.1.0");
-        ok("9.1.4".equals(BuildLoop.VERSION), "BuildLoop 版本同步 9.1.0");
+        ok("10.0.0".equals(Integration.VERSION), "版本 9.1.0");
+        ok("10.0.0".equals(BuildLoop.VERSION), "BuildLoop 版本同步 9.1.0");
         ok(!Integration.inside("/ws/proj", "/ws/proj/../etc"),
                 "补修① cwd .. 穿越归一化拒绝");
         ok(Integration.inside("/ws/proj", "/ws/proj/sub/.."),
@@ -46,7 +46,7 @@ public class V910IntegrationTest {
         ok("PASS".equals(Integration.crossCheck("VERIFIED", "PASS", 0,
                 "VERIFIED", "VERIFIED")), "一致性 PASS");
         String js = src("app/web/v910.js");
-        ok(js.contains("V910_VERSION='9.1.4'") && js.contains("v910ReleaseGate"),
+        ok(js.contains("V910_VERSION='10.0.0'") && js.contains("v910ReleaseGate"),
                 "JS 集成模块在源码");
         String js18 = src("app/web/v9018.js");
         ok(js18.contains("v9018NormPath") && js18.contains("bundle[A-Z]"),

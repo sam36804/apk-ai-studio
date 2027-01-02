@@ -928,7 +928,11 @@ body.dark .hl-fn,body.dark .hl-op{color:#d2a8ff}body.dark .hl-ann,body.dark .hl-
   <div class="card settings-group"><div class="label">技能与提示词</div>
     <div class="small">技能在对话页顶部选择（广告定位/崩溃分析/加固判断/权限审计/Hook 方案）；下面可填自定义系统提示词，留空用默认。</div>
     <input type="text" id="sysPrompt" placeholder="自定义系统提示词（留空用默认，自动保存到本机）">
-    <button class="ghost" onclick="saveSysPrompt()">保存提示词</button></div>
+    <button class="ghost" onclick="saveSysPrompt()">保存提示词</button>
+    <div class="label" style="margin-top:14px">用户 Skill 安装</div>
+    <div class="small">自己选择 .md 文件安装为 Skill，启用后注入 Agent 上下文（对话与 Agent 均生效）。单文件上限 256KB、最多 50 个、注入总上限 65536 字超限明示截断；同名导入先确认覆盖。只存本机，不上传。</div>
+    <label class="chip" style="display:inline-block;margin-top:8px">导入 .md<input type="file" id="userSkillFile" accept=".md,.markdown,text/markdown" style="display:none" onchange="userSkillFileUi(this)"></label>
+    <div id="userSkillList"></div></div>
   <div class="card settings-group"><div class="label">Agent 执行</div>
     <div class="row"><span class="small">Agent 步数上限</span><input type="number" id="agentMaxSteps" min="1" max="500" style="margin:0" onchange="setAgentMaxSteps(this.value)"></div>
     <label class="small"><input type="checkbox" id="confirmExec" onchange="setConfirmExec(this.checked)"> 执行前确认（默认关：AI 跑命令/写文件直接执行，不弹窗；打开后每次先确认）</label>
@@ -1008,7 +1012,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='9.1.4'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='10.0.0'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
@@ -1172,7 +1176,7 @@ function validCheckpoint(t){
   if(!isObj(t)||!isObj(t.checkpoint))return null;
   var c=t.checkpoint;
   if(!Array.isArray(c.msgs)||!c.msgs.length)return null;
-  if((+c.schemaVersion||1)>2)return null; /* 未来 schema 不猜 */
+  if((+c.schemaVersion||1)>3)return null; /* 10.0.0 未来 schema 不猜 */
   return {schemaVersion:+c.schemaVersion||1,step:Math.max(0,+c.step||0),phase:String(c.phase||''),
     snapId:String(c.snapId||t.snapId||''),
     toolLog:Array.isArray(c.toolLog)?c.toolLog.filter(function(x){
@@ -1184,7 +1188,10 @@ function persistCheckpoint(run,msgs,phase){
   try{
     var pt=pendingTask();
     if(!pt||pt.kind!=='agent'||pt.text!==run.text)return false;
-    pt.checkpoint={schemaVersion:2,taskId:run.taskId||pt.taskId||'',
+    pt.checkpoint={schemaVersion:3,checkpointVersion:3,taskId:run.taskId||pt.taskId||'',
+      currentStepId:(typeof v916StepId==='function')?v916StepId(run.taskId||pt.taskId,run.step):'',
+      runningOperationId:run.currentOperationId||'',snapshotId:run.snapId||pt.snapId||'',
+      retryCount:run.emptyRetries||0,createdAt:Date.now(),
       goal:String(run.text||'').slice(0,1000),workspace:(typeof wsPath!=='undefined')?wsPath:'',
       summary:(typeof v9017StructuredSummary==='function')?v9017StructuredSummary(run,msgs):null,
       step:run.step||0,phase:phase||run.phase||'',
@@ -1221,6 +1228,7 @@ function recordTaskEvent(run,phase,detail){
   }catch(e){}}
 function agentEndDisposition(finalText,run){
   run=run||{};
+  if(run.cancelRequested)return {keep:false,reason:'用户取消任务'};
   if(run.discard)return {keep:false,reason:'用户清空对话'};
   if(run.unconfirmedStop)return {keep:true,reason:'未确认停止（进程树可能仍在运行）'};
   if(run.aborted)return {keep:true,reason:'快照创建失败中止'};
@@ -3439,10 +3447,21 @@ if(r.sseData&&r.sseData.length){streamDispatch(r,r.sseData.join('\n'));r.sseData
 }
 /* v4.1 Agent 流式：增量拼 content/reasoning/tool_calls（按 index 拼 arguments） */
 var streamHandlers={};
-function newStreamAcc(){return {sawDone:false,usage:null,content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[],sawChoice:false,badPayload:''}}
+function newStreamAcc(){return {sawDone:false,usage:null,content:'',reasoning:'',toolCalls:[],finishReason:'',error:'',sseBuf:'',sseData:[],sawChoice:false,badPayload:'',dupDone:0,postDone:0,heartbeats:0,sseEvent:'',bufferOverflow:false}}
 function streamAccDispatch(acc,payload){
   payload=String(payload||'').trim(); if(!payload)return;
-  if(payload==='[DONE]'){acc.sawDone=true;return}
+  /* 10.0.0 重复结束标志/[DONE] 后数据：计数丢弃，不再拼进正文/工具参数 */
+  if(payload==='[DONE]'){if(acc.sawDone)acc.dupDone++;acc.sawDone=true;return}
+  if(acc.sawDone){acc.postDone++;return}
+  /* 10.0.0 服务端 error 事件：event:error 的 data 即错误，不当正文 */
+  if(acc.sseEvent==='error'){acc.sseEvent='';
+    var ed=null;try{ed=JSON.parse(payload)}catch(e){}
+    acc.error=(ed&&aiErrorOf(ed))||payload.slice(0,500);return}
+  acc.sseEvent='';
+  if(acc.content.length+acc.reasoning.length>
+      (typeof V917_SSE_CONTENT_MAX==='number'?V917_SSE_CONTENT_MAX:4194304)){
+    acc.bufferOverflow=true;
+    if(!acc.error)acc.error='流式内容超过上限，已中断不报完成';return}
   var d;try{d=JSON.parse(payload)}catch(e){if(!acc.badPayload)acc.badPayload=payload.slice(0,500);return}
   var err=aiErrorOf(d); if(err){acc.error=err;return}
   if(isObj(d.usage))acc.usage=d.usage;
@@ -3488,15 +3507,23 @@ function streamAccDispatch(acc,payload){
 }
 function streamAccFeed(acc,data,flush){
   data=String(data||'');
+  /* 10.0.0 缓冲上限：半行/单事件无限增长直接明示溢出，不假完成 */
+  var bufMax=typeof V917_SSE_BUF_MAX==='number'?V917_SSE_BUF_MAX:1048576;
+  if(acc.sseBuf.length+data.length>bufMax&&data.indexOf('\n')<0){
+    acc.bufferOverflow=true;acc.sseBuf='';
+    if(!acc.error)acc.error='SSE 缓冲超过上限，已中断不报完成';return}
   if(!flush&&data.indexOf('\n')<0){acc.sseBuf+=data;return}
   acc.sseBuf+=data; var lines=acc.sseBuf.split('\n'); acc.sseBuf=flush?'':lines.pop();
   lines.forEach(function(raw){var line=raw.replace(/\r$/,'');
-    if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}return}
-    if(line.charAt(0)===':')return;
+    if(line===''){if(acc.sseData.length){streamAccDispatch(acc,acc.sseData.join('\n'));acc.sseData=[]}acc.sseEvent='';return}
+    if(line.charAt(0)===':'){acc.heartbeats++;return} /* 心跳注释：只计数不冒充内容 */
     if(line.indexOf('data:')===0){acc.sseData.push(line.slice(5).replace(/^ /,''));
-      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){acc.sawDone=true;acc.sseData=[];return}
+      if(acc.sseData.join('').length>bufMax){acc.bufferOverflow=true;acc.sseData=[];
+        if(!acc.error)acc.error='SSE 单事件超过上限，已中断不报完成';return}
+      var j=acc.sseData.join('\n').trim(); if(j==='[DONE]'){if(acc.sawDone)acc.dupDone++;acc.sawDone=true;acc.sseData=[];return}
       if(/[}\]]$/.test(j))try{JSON.parse(j);streamAccDispatch(acc,j);acc.sseData=[]}catch(e){} return}
-    if(/^(event|id|retry):/.test(line))return;
+    if(line.indexOf('event:')===0){acc.sseEvent=line.slice(6).trim();return}
+    if(/^(id|retry):/.test(line))return;
     if(acc.sseData.length){acc.sseData[acc.sseData.length-1]+=line;
       var j2=acc.sseData.join('\n').trim();
       if(/[}\]]$/.test(j2))try{JSON.parse(j2);streamAccDispatch(acc,j2);acc.sseData=[]}catch(e){} return}
@@ -3597,6 +3624,9 @@ function chatRecover(r,note,plain){
     var c=aiChoiceOf(JSON.parse(res.body)),m=c.msg;
     chatShow(r,{content:aiTextOf(m.content),
       reasoning:aiTextOf(m.reasoning_content)||aiTextOf(m.reasoning)||aiTextOf(m.thinking)});
+    /* 10.0.0 断流续接标分段来源，不无提示拼成连续答案 */
+    if(before&&res.segmentMark)r.answer=before+res.segmentMark+r.answer;
+    else if(before)r.answer=before+'\n【断流续接：上段未完成，以下为重新生成的完整回复】\n'+r.answer;
     if(!r.answer)r.answer='（只有思考过程，无正文回答）';
     if(c.finishReason==='length')r.answer+='\n⚠️ 回复因长度上限被截断，可发送“继续”';
     finishReq(r,'ok')})}
@@ -4727,6 +4757,7 @@ var TaskEngine = (function () {
     var holder = null; // {owner,label,since,token}
     var queue = [];    // [{owner,label,resolve,reject,cancelled}]
     function grant(entry) {
+      if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
       var token = {};
       holder = { owner: entry.owner, label: entry.label, since: Date.now(), token: token };
       var released = false;
@@ -4746,13 +4777,22 @@ var TaskEngine = (function () {
        * .cancel()：排队等待时可取消（移出队列并 reject LOCK_CANCELLED，
        * 未执行）；已持有时 cancel 返回 false（不强夺）。FIFO：后来者
        * 不得越过队列，即使锁恰好空闲但队列非空也排队。 */
-      acquire: function (owner, label, onWait) {
+      acquire: function (owner, label, onWait, opts) {
         var entry = { owner: String(owner || 'anon'), label: String(label || ''),
           resolve: null, reject: null, cancelled: false };
         var promise = new Promise(function (resolve, reject) {
           entry.resolve = resolve; entry.reject = reject;
           if (!holder && !queue.length) { grant(entry); return; }
           queue.push(entry);
+          /* 10.0.0 锁等待超时：只取消等待者不强夺持有者，未执行明示 */
+          var timeoutMs = opts && +opts.timeoutMs > 0 ? +opts.timeoutMs : 0;
+          if (timeoutMs) entry.timer = setTimeout(function () {
+            var idx = queue.indexOf(entry);
+            if (idx < 0 || entry.cancelled) return;
+            entry.cancelled = true; queue.splice(idx, 1);
+            entry.reject(makeError('LOCK_TIMEOUT',
+              '等待写串行锁超时 ' + timeoutMs + 'ms，未执行: ' + entry.label));
+          }, timeoutMs);
           if (typeof onWait === 'function') {
             try { onWait({ holder: holder ? assign({}, holder) : null, queueLength: queue.length }); } catch (e) {}
           }
@@ -4760,6 +4800,7 @@ var TaskEngine = (function () {
         promise.cancel = function () {
           var idx = queue.indexOf(entry);
           if (idx < 0 || entry.cancelled) return false;
+          if (entry.timer) clearTimeout(entry.timer);
           entry.cancelled = true;
           queue.splice(idx, 1);
           entry.reject(makeError('LOCK_CANCELLED',
@@ -5172,6 +5213,8 @@ function aiRecordStart(o){
     logicalId:o.logicalId||'',idempotencyKey:o.idempotencyKey||o.logicalId||'',
     model:o.cfg.model,mode:o.mode,attempt:o.attempt,status:'SENDING',createdAt:Date.now(),
     timeouts:o.timeouts,inputSummary:o.inputSummary||''};
+  /* 10.0.0 生命周期：CREATED 起，每阶段记时间 */
+  if(typeof v917LifecycleInit==='function')v917LifecycleInit(r,r.createdAt);
   aiLogAll().push(r);aiLogSave();return r}
 function aiRecordEnd(rec,r,cat){
   var m=r.meta||{},acc=r.acc||{};
@@ -5182,6 +5225,16 @@ function aiRecordEnd(rec,r,cat){
   if(cat&&typeof v9016ClassifyFault==='function'){
     var _f=v9016ClassifyFault(cat,r.status,!!(r.acc&&(r.acc.content||(r.acc.toolCalls||[]).filter(Boolean).length)));
     rec.faultDomain=_f.domain;rec.faultAction=_f.action}
+  /* 10.0.0 故障域细化（隧道/网关/供应商）+ 生命周期终态 + 心跳/重复DONE计数 */
+  if(typeof v917FaultDomain==='function')
+    rec.faultDomain917=v917FaultDomain(cat,r.status);
+  if(typeof v917LifecycleTo==='function'){
+    if(!cat&&rec.lifecycle==='WAITING_FIRST_BYTE')
+      v917LifecycleTo(rec,'STREAMING',rec.finishedAt);
+    v917LifecycleTo(rec,v917TerminalFor(cat,r.cancelled),rec.finishedAt,cat)}
+  if(acc.heartbeats)rec.heartbeats=acc.heartbeats;
+  if(acc.dupDone||acc.postDone){rec.dupDone=acc.dupDone||0;rec.postDone=acc.postDone||0}
+  if(acc.bufferOverflow)rec.bufferOverflow=true;
   rec.complete=!cat;rec.phase=m.phase||'';rec.ttfbMs=m.firstByteMs;
   rec.bytes=m.bytes;rec.events=m.events;rec.traceId=m['x-request-id']||m['cf-ray']||'';
   rec.outputSummary='正文 '+(acc.content||'').length+' 字，工具调用 '+(acc.toolCalls||[]).filter(Boolean).length+' 个';
@@ -5218,6 +5271,15 @@ function v9SeqAiRequest(o){var o2={};for(var k in o)if(k.indexOf('_v9')!==0)o2[k
  return aiRequest(o2)}
 function aiRequest(o){
   var cfg=o.cfg,t=aiTimeouts(),t0=Date.now(),tries=0,attempts=0,incomplete=0,partial=o.partial||'';
+  /* 10.0.0 超时钳上限（不用数小时规避代理限制）；分段来源标记 */
+  if(typeof v917TimeoutPlan==='function'){var _tp=v917TimeoutPlan(t);
+    t={connectMs:_tp.connectMs,writeMs:_tp.writeMs,firstByteMs:_tp.firstByteMs,
+      idleMs:_tp.idleMs,deadlineMs:_tp.deadlineMs}}
+  var partialFromModel=partial?cfg.model:'',segments=[];
+  if(partial)segments.push({model:cfg.model,chars:partial.length,complete:false});
+  var autoSwitch=(typeof aiModelCfg==='function')?aiModelCfg().auto:true;
+  function switchOk(kind){return typeof v917SwitchAllowed!=='function'||
+    v917SwitchAllowed(kind,{autoSwitch:autoSwitch,manualModel:!!o.manualModel}).allowed}
   var tried=[cfg.model],plainBecause='',plain=!!o.plain||startPlain();
   /* 9.0.16: 逻辑请求幂等键跨重试/切换不变；已试通道集合防来回切 */
   var logicalId=o.idempotencyKey||('lr'+Date.now().toString(36)+(++seq));
@@ -5226,6 +5288,12 @@ function aiRequest(o){
   function startPlain(){return !B.httpPostStream||!!aiNoEndMark[aiStatKey(cfg)]||aiModelCan(cfg,'stream')===false}
   function finish(r,cat){
     r.category=cat;r.cfg=cfg;r.attempts=attempts;r.ok=!cat;
+    /* 10.0.0 分段标记：断流续接不冒充连续答案 */
+    if(segments.length){r.segments=segments.concat(
+      [{model:cfg.model,chars:(r.acc&&r.acc.content||'').length,complete:!cat}]);
+      r.segmented=true;
+      r.segmentMark=(typeof v917SegmentMark==='function')
+        ?v917SegmentMark(segments[0].chars,partialFromModel,cfg.model):''}
     if(cat)r.text=aiErrorText(cat,r);
     return r}
   function send(){
@@ -5240,8 +5308,17 @@ function aiRequest(o){
       timeouts:t,inputSummary:msgs.length+' 条消息，'+body.length+' 字'});
     if(o.onRecord)o.onRecord(rec);
     var opts={timeouts:t,registerCancel:o.registerCancel,onId:o.onId,
-      onPhase:function(x){o.onStatus(AI_PHASE_TEXT[x]||x)},
-      onDelta:function(acc){if(rec.status!=='STREAMING'){rec.status='STREAMING';aiLogSave()}o.onDelta(acc)}};
+      onPhase:function(x){o.onStatus(AI_PHASE_TEXT[x]||x);
+        /* 10.0.0 阶段入生命周期记录 */
+        if(typeof v917LifecycleTo==='function'){
+          var lc=v917PhaseToLifecycle(x);
+          if(lc&&v917LifecycleTo(rec,lc))aiLogSave()}},
+      onDelta:function(acc){if(rec.status!=='STREAMING'){rec.status='STREAMING';
+        if(typeof v917LifecycleTo==='function'){
+          if(rec.lifecycle==='CREATED')v917LifecycleTo(rec,'CONNECTING');
+          if(rec.lifecycle==='CONNECTING')v917LifecycleTo(rec,'WAITING_FIRST_BYTE');
+          v917LifecycleTo(rec,'STREAMING')}
+        aiLogSave()}o.onDelta(acc)}};
     return (plain?httpPostTracked:httpStreamTracked)(aiChatUrl(cfg.baseUrl),aiHeaders(cfg),body,opts)
       .then(function(r){return settle(r,rec)})}
   function settle(r,rec){
@@ -5280,11 +5357,19 @@ function aiRequest(o){
       if(typeof v9016BreakerId==='function')triedChannels.keys[v9016BreakerId(cfg)]=1;
       tries=0;incomplete=0;plainBecause='';plain=startPlain();
       return pause(500)}
-    if(o.limit>0&&!partialOut&&typeof v9016PickSwitch==='function'){
+    /* 10.0.0 429 带 Retry-After：先退避不立即切 Key 绕过限流 */
+    var raEarly=aiRetryAfterMs((r.meta||{})['retry-after'],Date.now());
+    var rl917=(cat==='HTTP_429'&&typeof v917RateLimitDecision==='function')
+      ?v917RateLimitDecision(raEarly,0):null;
+    if(rl917&&rl917.action==='stop'){o.onStatus(rl917.reason);return finish(r,cat)}
+    if(o.limit>0&&!partialOut&&typeof v9016PickSwitch==='function'&&
+       !(rl917&&rl917.action==='wait')){
       var fault16=v9016ClassifyFault(cat,r.status,false);
       if(fault16.action==='switch_key'){
         var needK=o.tools?['tools']:[];
         var pickK=v9016PickSwitch(cfg,cat,r.status,triedChannels,needK,0);
+        /* 10.0.0 切 Key+模型时模型也变了，须自动切换授权 */
+        if(pickK&&pickK.cfg.model!==cfg.model&&!switchOk('model'))pickK=null;
         if(pickK)return doSwitch(pickK,cat);
         /* 无备用 Key：401/403 停下明示，429 走原退避重试 */
         if(cat==='HTTP_401'||cat==='HTTP_403')return finish(r,cat);
@@ -5295,7 +5380,7 @@ function aiRequest(o){
     var d=aiRetryDelay(cat,tries,o.limit,ra,Date.now()-t0,Math.random());
     var cls909=(typeof v9SeqClassifyError==='function')?v9SeqClassifyError(cat,r.status,!!(r.acc&&r.acc.content)):null;
     if(cls909&&!cls909.switchable&&cls909.partial)o.onStatus(cls909.reason);
-    if(o.limit>0&&info[2]&&(!cls909||cls909.switchable)&&(tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
+    if(o.limit>0&&info[2]&&switchOk('model')&&(!cls909||cls909.switchable)&&(tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
       var need=o.tools?['tools']:[],sent=o.messages(cfg);
       if(sent.some(function(m){return Array.isArray(m.content)}))need.push('vision');
       var next=aiPickFallback(cfg,need,tried,Math.round((sent.reduce(function(a,m){return a+msgSize(m)},0)+JSON.stringify(o.tools||[]).length)/2));
@@ -5311,19 +5396,32 @@ function aiRequest(o){
     if(o.limit>0&&!partialOut&&typeof v9016PickSwitch==='function'&&
        (tries>=2||d<0)&&Date.now()-t0<AI_BACKOFF.totalMs){
       var pickE=v9016PickSwitch(cfg,cat,r.status,triedChannels,o.tools?['tools']:[],0);
-      if(pickE&&(pickE.kind==='endpoint'||pickE.kind==='model'))return doSwitch(pickE,cat);
+      if(pickE&&(pickE.kind==='endpoint'||pickE.kind==='model')&&switchOk(pickE.kind))return doSwitch(pickE,cat);
     }
     if(d<0)return finish(r,cat);
     o.onStatus(aiErrorText(cat,r)+'，'+(d/1000).toFixed(1)+' 秒后第 '+tries+'/'+o.limit+' 次重试');
-    return pause(d)}
-  function pause(ms){return new Promise(function(res){
-    o.wait(function(){res(o.stopped()?finish({cancelled:true,status:0,body:''},'USER_CANCELLED'):send())},ms)})}
+    return pause(d,cat)}
+  function pause(ms,cat){return new Promise(function(res){
+    o.wait(function(){
+      if(o.stopped()){res(finish({cancelled:true,status:0,body:''},'USER_CANCELLED'));return}
+      /* 10.0.0 网络/隧道故障恢复：单飞健康门（同端点并发只查一次），
+       * 查完照常重试，不无限并发重连；健康检查失败不永久挡。 */
+      var dom=(typeof v917FaultDomain==='function')?v917FaultDomain(cat,0):'';
+      if((dom==='NETWORK'||dom==='TUNNEL')&&typeof v917HealthGate==='function'){
+        o.onStatus('网络恢复健康检查中（单飞）…');
+        v917HealthGate(cfg).then(function(h){
+          o.onStatus(h.ok?'健康检查通过，继续重试'
+            :'健康检查未通过（'+h.state+'），仍按退避重试');
+          res(o.stopped()?finish({cancelled:true,status:0,body:''},'USER_CANCELLED'):send())});
+        return}
+      res(send())},ms)})}
   /* 熔断开路：有备用通道直接切，无备用 fail-fast 不打故障端点（防重试风暴）。
    * limit=0 或用户显式单次请求不拦截，尊重用户当次选择。 */
   if(o.limit>0&&typeof v9016BreakerState==='function'&&
      v9016BreakerState(cfg).state==='open'){
     var pickC=(typeof v9016PickAlternate==='function')
       ?v9016PickAlternate(cfg,triedChannels,o.tools?['tools']:[],0):null;
+    if(pickC&&pickC.cfg.model!==cfg.model&&!switchOk(pickC.kind))pickC=null;
     if(pickC){
       o.onStatus('当前通道熔断中，切换到 '+pickC.cfg.model);
       cfg=pickC.cfg;tried.push(cfg.model);
@@ -5449,7 +5547,7 @@ function sendChat(prefill,fromPump,resumeToken){
   var ctx='当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')，工作区 '+wsPath):'未选择')+'\n';
   if(report&&reportForWs===wsPath)ctx+='当前 APK 分析报告：'+JSON.stringify(report).slice(0,5000)+'\n';
   if(editPath)ctx+='当前打开的文件 '+editPath+'（模式 '+(typeof editMode!=='undefined'?editMode:'?')+(typeof editMode!=='undefined'&&editMode!=='text-full'?'，非完整文本、勿当全文':'')+'）内容：\n'+$('editor').value.slice(0,6000);
-  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+ctx}]
+  var msgs=[{role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析与修改助手，回答简洁直接。')+'\n'+personalPromptText()+'\n'+(SKILLS[$('skillSel').value]||'')+'\n'+(typeof userSkillsPrompt==='function'?userSkillsPrompt():'')+ctx}]
     .concat(chatHistory.slice(-10)).concat([{role:'user',content:text}]);
   $('chatCtxInfo').textContent='上下文：报告 '+((report&&reportForWs===wsPath)?'有':'无')+' · 当前文件 '+(editPath?editPath.split('/').pop():'无')+' · 历史 '+Math.min(chatHistory.length,10)+' 条';
   var payload={model:s.model,temperature:0,messages:msgs,stream:true};
@@ -6855,7 +6953,7 @@ function askUserTool(args,run){
       left--;
       if(left>0)note.textContent='等待选择…（剩 '+left+' 秒）';
     },1000);
-  });
+  },{timeoutMs:600000});
 }
 function roleProfileName(role){return lsGet('apkstudio_role_'+role+'_profile')||''}
 function roleModelConfig(role){
@@ -6938,7 +7036,9 @@ function saveSysPrompt(){
      * 盖戳假确认会让旧提示词警告消失；点「保存提示词」才记新版本 */
     lsSet('apkstudio_sys_prompt',$('sysPrompt').value)});
   if($('skillSel').addEventListener)$('skillSel').addEventListener('change',function(){
-    lsSet('apkstudio_skill',$('skillSel').value)});
+    lsSet('apkstudio_skill',$('skillSel').value);
+    if(typeof userSkillSelectUi==='function')
+      userSkillSelectUi($('skillSel').value)});
   if($('chatInput').addEventListener)$('chatInput').addEventListener('input',function(){
     lsSet('apkstudio_chat_draft',$('chatInput').value)});
 })();
@@ -9590,13 +9690,33 @@ function snapList(){
 function snapClean(){
   var gate=manualGateReason('清理快照');if(gate){toast(gate);return}
   if(!wsPath){toast('先打开工作区');return}
-  if(!confirm('清理快照，只保留最近 5 个？'))return;
   var myWs=wsPath;
   return guardOnce('snapClean',function(){
-    return bridgeCall('snapshotClean',[myWs,5]).then(function(r){
-      toast(String(r).slice(0,200));
-      if(wsPath===myWs)snapList();
-      renderProjects()});
+    /* 10.0.0 清理保护：pending 任务/在跑 Agent 引用的快照永不删，
+     * 桥只保护 active 一个，JS 先列表算 keep 抬到覆盖引用。 */
+    return bridgeCall('snapshotList',[myWs]).then(function(r){
+      if(String(r).indexOf('ERROR')===0){toast(String(r).slice(0,200));return}
+      var ids=String(r||'').split('\n').filter(Boolean)
+        .map(function(l){return l.split('\t')[0]});
+      var refs=[];
+      try{var pt=pendingTask();if(pt&&pt.snapId)refs.push(pt.snapId)}catch(e){}
+      try{if(typeof agentRun!=='undefined'&&agentRun&&agentRun.snapId)
+        refs.push(agentRun.snapId)}catch(e){}
+      var plan=(typeof v919SnapKeep==='function')
+        ?v919SnapKeep(ids,refs,5):{keep:5,protectedIds:[],missingIds:[]};
+      var msg='清理快照，只保留最近 5 个？';
+      if(plan.protectedIds.length)
+        msg+='\n被任务引用的快照 '+plan.protectedIds.join(', ')
+          +' 受保护不删（实际保留最近 '+plan.keep+' 个）。';
+      if(plan.missingIds.length)
+        msg+='\n注意：引用快照 '+plan.missingIds.join(', ')
+          +' 已不在列表中（可能已被删，回滚点缺失）。';
+      if(!confirm(msg))return;
+      return bridgeCall('snapshotClean',[myWs,plan.keep]).then(function(r2){
+        toast(String(r2).slice(0,200));
+        if(wsPath===myWs)snapList();
+        renderProjects()});
+    });
   },'清理快照');
 }
 function snapUnescapeRel(escRel){
@@ -10311,6 +10431,15 @@ function diffOutcome(el,path,okLabel,failLabel,ok){
  * 锁实现 TaskEngine.createWriteLock（task.js 纯逻辑，有单测）。 */
 var toolWriteLock=(typeof TaskEngine!=='undefined'&&TaskEngine.createWriteLock)
   ?TaskEngine.createWriteLock():null;
+/* 10.0.0 同工作区写串行、不同工作区可并行；未知工作区用全局锁保守串行。
+ * toolWriteLock 保留为全局/兼容锁与状态展示。 */
+var toolWriteLocks={};
+function toolWriteLockFor(ws){
+  if(!toolWriteLock)return null;
+  var key=ws?String(ws):'__global__';
+  if(key==='__global__')return toolWriteLock;
+  if(!toolWriteLocks[key])toolWriteLocks[key]=TaskEngine.createWriteLock();
+  return toolWriteLocks[key]}
 function toolIsWrite(name){
   name=String(name||'');
   if(name.indexOf('mcp__')===0)return true;
@@ -10320,9 +10449,10 @@ function toolIsWrite(name){
 }
 function runToolAsync(name,args,run){
   if(run&&run.stopped)return Promise.resolve('ERROR: 已取消（未执行 '+name+'）');
-  if(!toolWriteLock||!toolIsWrite(name))return runToolAsyncInner(name,args,run);
-  var owner=(run&&run.snapOwner)||'manual';
-  var acquireP=toolWriteLock.acquire(owner,String(name),function(wait){
+  var wsLock=toolWriteLockFor(typeof wsPath!=='undefined'?wsPath:'');
+  if(!wsLock||!toolIsWrite(name))return runToolAsyncInner(name,args,run);
+  var owner=(run&&run.taskId)||(run&&run.snapOwner)||'manual';
+  var acquireP=wsLock.acquire(owner,String(name),function(wait){
     chatSink.html='<div class="queue-item queue-head">⏳ 写操作排队等待串行锁（FIFO）：'+esc(name)+
       '（当前持有 '+(wait.holder?esc(wait.holder.label):'?')+
       '，队列 '+wait.queueLength+'；点停止可取消等待，未执行不假装）</div>';
@@ -10339,6 +10469,8 @@ function runToolAsync(name,args,run){
   },function(e){
     if(e&&e.code==='LOCK_CANCELLED')
       return 'ERROR: 已取消（等待写串行锁时停止，未执行 '+name+'）';
+    if(e&&e.code==='LOCK_TIMEOUT')
+      return 'ERROR: 等待同工作区写串行锁超时，未执行 '+name+'（不强夺持有者）';
     throw e;
   });
 }
@@ -10720,6 +10852,11 @@ function agentInFlight(run){
   if(run.httpPending||run.toolPending>0||pendingBridgeCount(run)>0)return true;
   return Object.keys(mcpPending).some(function(id){return mcpPending[id].run===run});
 }
+/* 10.0.0 CANCEL：真取消不可续跑（区别 STOP 保留断点、PAUSE 保存后暂停） */
+function cancelAgent(){
+  if(!agentRun||agentRun.finished){toast('当前没有运行中的任务');return}
+  if(!confirm('取消当前任务？取消后不可续跑，已改文件保留。'))return;
+  agentRun.cancelRequested=true;stopAgent()}
 function stopAgent(){
   if(!agentRun||agentRun.finished)return;
   var run=agentRun;
@@ -11338,7 +11475,7 @@ function taskCenterPause(){if(typeof pauseAgent==='function')pauseAgent();
   else toast('当前无可暂停的 Agent 任务（暂停在对话页 Agent 运行时可用）')}
 function taskCenterResume(){if(typeof resumeAgent==='function')resumeAgent();
   else toast('当前无暂停任务可继续')}
-function taskCenterCancel(){if(agentRun)stopAgent();else toast('当前无运行中 Agent 任务')}
+function taskCenterCancel(){if(agentRun)cancelAgent();else toast('当前无运行中 Agent 任务')}
 function showPre(id,text){var e=$(id);if(!e)return;e.style.display='block';e.textContent=String(text)}
 function rebuildAiMemory(){
   if(!wsPath){toast('先打开工作区');return}
@@ -11750,7 +11887,7 @@ function sendAgent(text,s,resumeToken){
   if(typeof Loop34!=='undefined'&&taskWorkMode!=='inject')mandatory+='\n'+Loop34.loopSystemPrompt(modeCfg.repairRounds);
   var resumeCkpt=(resumeState&&typeof validCheckpoint==='function')
     ?validCheckpoint({checkpoint:resumeState.checkpoint,snapId:resumeState.snapId}):null;
-  var sysMsg={role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx};
+  var sysMsg={role:'system',content:systemPromptVersionLine()+'\n'+($('sysPrompt').value.trim()||'你是 Android APK 分析修改助手。')+'\n'+personalPromptText()+'\n'+mandatory+'\n'+modeRule+'\n'+workModeSystemPrompt(taskWorkMode)+'\n'+skill+'\n'+(typeof userSkillsPrompt==='function'?userSkillsPrompt():'')+'【当前项目长期记忆】\n'+(memoryText||'（暂无；如为多步开发任务，请先检查项目结构并逐步建立）')+'\n当前分析目标：'+(current?((current.name||'')+' ('+(knownPkg()||'包名待分析校正')+')'):'未选择')+'\n工作区：'+wsPath+'\n'+ctx};
   var msgs=resumeCkpt
     ?[sysMsg].concat(resumeCkpt.msgs).concat([{role:'user',content:
       '【断点恢复】上次任务在第 '+resumeCkpt.step+' 步附近中断（进程被杀/闪退/重装等），'+
@@ -11798,6 +11935,7 @@ function sendAgent(text,s,resumeToken){
     if(typeof recordTaskEvent==='function')
       recordTaskEvent(run,run.phase,run.phaseDetail);
       if(typeof v9SeqHeartbeat==='function')v9SeqHeartbeat(run);
+      if(typeof v919Sample==='function')v919Sample(run); /* 10.0.0 资源采样 */
   },5000);
   setChatBusy(true);
   var statusEl=document.createElement('div');statusEl.className='queue-item';
@@ -11840,6 +11978,8 @@ function sendAgent(text,s,resumeToken){
       return;
     }
     run.finished=true;run.phase='done';
+    if(typeof v919Sample==='function')v919Sample(run,Date.now(),true);
+    if(typeof v919ResourceSummary==='function')run.resourceSummary=v919ResourceSummary(run);
     if(run.heartbeatTimer)clearInterval(run.heartbeatTimer);
     clearPartialForRun(run); /* 含 Planner/Reviewer 角色半截 owner */
     if(run.stopTimer)clearInterval(run.stopTimer);
@@ -12095,12 +12235,19 @@ function sendAgent(text,s,resumeToken){
     if(overdue&&Date.now()-run.startedAt>overdue){
       finishAgent('(任务总时长超过设定的 '+overdue/3600000+' 小时，断点已保留，可继续)');return}
     if(run.pauseRequested){
+      /* 10.0.0 持久化优先：检查点+状态落盘成功后才更新 UI 为已暂停 */
+      var ckSaved=persistCheckpoint(run,msgs,'paused');
+      var moved=ltMove(run,'PAUSED','用户暂停');
+      if(!ckSaved&&!moved){run.pauseRequested=false;
+        statusEl.textContent='⚠️ 暂停保存失败（检查点与任务状态均未落盘），未假装已暂停，继续执行…';
+        toast('暂停保存失败，未暂停');}
+      else{
       run.pauseRequested=false;run.paused=true;run.phase='paused';
-      persistCheckpoint(run,msgs,'paused');ltMove(run,'PAUSED','用户暂停');
       statusEl.textContent='⏸ 已暂停在第 '+run.step+' 步之后，可在任务中心继续';
       run.resume=function(){
         if(agentRun!==run||run.finished||run.stopped||!run.paused)return;
         run.paused=false;ltMove(run,'RUNNING','用户继续');loop()};
+      }
       return}
     if(run.pendingInject&&run.pendingInject.length){
       var injects=run.pendingInject.splice(0);
@@ -12700,6 +12847,11 @@ function clVerdict(name,text,status){
   if(name==='install_apk'||name==='launch_app'){
     /* 9.1.3: 闪退证据（崩溃段/启动 FAILED）必须 fail，旧 partial 文本也不当成功 */
     if(typeof v913CrashInText==='function'&&v913CrashInText(text))return 'fail';
+    /* 9.1.5: install 工具 verified 只是步骤成功，最终验收 doneAllowed=true
+     * 才计闭环 pass；doneAllowed=false/缺失一律非证据，不提升项目完成。
+     * launch_app 只验启动步骤本身，verified 可计 launch pass。 */
+    if(name==='install_apk')
+      return bad?'fail':(verified&&/doneAllowed=true/.test(text))?'pass':'';
     return bad?'fail':verified?'pass':''}
   if(name==='validate_changes'||name==='test_script')
     return bad?'fail':verified?'pass':'';
@@ -12771,10 +12923,18 @@ function clObserve(s,name,args,result,status){
       s.v913.lastKey=key;s.v913.modsAtLastCrash=s.mods.length;
       clCap(s.log,'v913根因 '+crash.category+' 置信'+s.v913.rootCause.confidence
         +' 决策'+s.v913.decision,200);
-    }else if(status==='verified'){
+    }else if(status==='verified'&&(name==='launch_app'||/doneAllowed=true/.test(text))){
       s.v913.attempts.push({rootCauseKey:s.v913.lastKey||'',failed:false,result:'PASS',at:Date.now()});
       s.v913.stop=false;s.v913.decision='CONTINUE';
     }
+  }
+  if(name==='install_apk'){
+    var _dm=text.match(/doneAllowed=(true|false)/),_om=text.match(/operationId=(\S+)/),
+        _am=text.match(/S5\.7结果归档: (\S+) sha256=([0-9a-f]{64})/);
+    s.finalAcceptance={doneAllowed:_dm?_dm[1]==='true':null,
+      operationId:_om?_om[1]:'',archiveRef:_am?_am[1]:'',
+      archiveSha256:_am?_am[2]:'',at:Date.now(),
+      blockers:(text.match(/^阻断: .*$/gm)||[]).map(function(x){return x.slice(4)})};
   }
   var kind=CL_CHECKS[name],v=kind?clVerdict(name,text,status):'';
   if(!v)return;
@@ -12934,6 +13094,18 @@ function clReport(s,ctx){
     '## 构建命令和结果\n'+list(checks(['validate','build'])),
     '## 测试项目和结果\n'+list(checks(['test','install','launch','crash'])),
     '## 生成产物与 SHA-256\n'+list(s.artifacts.map(function(a){return a.path+'\n  SHA-256 '+(a.sha||'工具未返回')})),
+    ...(s.finalAcceptance?['## 最终验收（9.1.5）\n'
+      +'doneAllowed='+s.finalAcceptance.doneAllowed
+      +' operationId='+(s.finalAcceptance.operationId||'(缺失)')
+      +'\n归档引用 '+(s.finalAcceptance.archiveRef||'(缺失)')
+      +(s.finalAcceptance.archiveSha256?' sha256='+s.finalAcceptance.archiveSha256:'')
+      +'\n阻断项：'+list(s.finalAcceptance.blockers||[])
+      +'\n（工具步骤成功不等于项目完成；doneAllowed=false 不得宣称 DONE）']:[]),
+    ...(ctx.resourceSummary?['## 资源采样（10.0.0）\n'+ctx.resourceSummary.text]:[]),
+    ...(typeof v1000FinalReport==='function'
+      ?[v1000FinalReport({gate:{apkLoopDevice:'NOT_TESTED',
+          formalSignature:'BLOCKED',dataMigration:'NOT_TESTED',
+          deviceRequired:'NOT_TESTED',magpieTunnel:'NOT_TESTED'}}).markdown]:[]),
     '## 已知问题\n'+list(known),
     '## 未完成事项\n'+list(missing),
     '## 风险与回滚方式\n'+list(risk),
@@ -13014,9 +13186,11 @@ function ltToolRun(run,n,exec){
     :{category:'other_write',readOnly:!toolIsWrite(n.name)};
   var opId=(typeof v9017OperationId==='function')
     ?v9017OperationId(run.taskId,run.step,n.name,n.args):'';
-  n.operationId=opId;
+  n.operationId=opId;run.currentOperationId=opId;
+  n.stepId=(typeof v916StepId==='function')?v916StepId(run.taskId,run.step):'';
   try{var begin=ltCall('toolBegin',Object.assign({id:run.taskId,callId:key,name:n.name,
-      args:n.call.function.arguments,operationId:opId,category:cls.category},
+      args:n.call.function.arguments,operationId:opId,category:cls.category,
+      stepId:n.stepId,attempt:run.retryCount||0},
       ltToolSpec(n.name,n.args)));
     if(begin&&begin.duplicate){
       if(begin.action==='REUSE')
@@ -13027,13 +13201,17 @@ function ltToolRun(run,n,exec){
         '确认未生效并换一步再重做，不要直接重复。')}}
   catch(e){return Promise.resolve('ERROR: 工具台账写入失败，未执行 '+n.name+'：'+e.message)}
   ltMove(run,'WAITING_TOOL');
-  function end(text,tier){ltNote(run,'toolEnd',{callId:key,tier:tier,
-    ok:tier==='verified',result:aiRedact(text)})}
+  function end(text,tier){var okEnd=ltNote(run,'toolEnd',{callId:key,tier:tier,
+    ok:tier==='verified',result:aiRedact(text)});run.currentOperationId='';return okEnd}
   return exec().then(function(r){
     var text=String(r),pr=parseResult(text);
     packCount(run,n.name,pr,text);
     var tier=(typeof v9014ToolTier==='function')?v9014ToolTier(text):pr.status;
-    end(text,tier);if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,tier,text);
+    var endOk=end(text,tier);
+    if(!endOk){run._ltFailed=true;
+      return 'ERROR: 工具已执行但台账结果写入失败，结果未知（operationId='+opId+
+        '），不要直接重复执行，先核查现状。原结果摘要：'+text.slice(0,500)}
+    if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,tier,text);
     if(n.name==='pack_apk'){
       var m=text.match(/产物路径: (.+)/);
       if(m&&tier!=='failed')ltNote(run,'artifact',{path:m[1].trim(),kind:'apk'})}
@@ -13044,15 +13222,18 @@ function ltToolRun(run,n,exec){
 /* ---- 检查点 ---- */
 function ltCheckpoint(run,msgs,boundary){
   if(typeof v9SeqCheckpoint==='function')v9SeqCheckpoint(run,msgs,boundary);
-  if(!ltOn()||!run.taskId)return;
+  if(!ltOn()||!run.taskId)return false;
   ltSyncPlan(run);
   var ckData={step:run.step,msgs:sanitizeCheckpointMsgs(msgs),
     toolLog:run.toolLog.slice(-100),snapId:run.snapId,model:run.cfg.model,modelSwitches:run.modelSwitches,
     ledger:run.ledger,cl:run.cl,plan:ltPlan(run),since:run.ltSince,workMode:run.workMode,injects:run.pendingInject.slice()};
   if(typeof v9017CheckpointEnvelope==='function')
     ckData=v9017CheckpointEnvelope(run,msgs,boundary,ckData);
-  ltNote(run,'checkpoint',{boundary:boundary,data:ckData});
-  ltNote(run,'update',{model:run.cfg.model,current_step:'第 '+run.step+' 步'})}
+  if(typeof v916CheckpointFields==='function')
+    ckData=v916CheckpointFields(run,ckData);
+  var ckOk=ltNote(run,'checkpoint',{boundary:boundary,data:ckData});
+  ltNote(run,'update',{model:run.cfg.model,current_step:'第 '+run.step+' 步'});
+  return ckOk}
 /* 计划按工作区存，上一个任务留下的不算本任务的 */
 function ltPlan(run){var p=taskPlanV35();return p&&Array.isArray(p.steps)&&p.createdAt>=run.ltSince?p:null}
 function ltModelEvent(run,rec){
@@ -13109,7 +13290,19 @@ function ltHydrate(t){
       plan=v9017RecoveryPlan({status:rp.status,ws:rp.workspace},d,
         rp.unknownOps||[],(typeof wsPath!=='undefined')?wsPath:'');
     if(plan&&plan.action==='none'){toast('恢复核查：'+plan.reason);return t}
-    if(plan&&(plan.action==='needs_recovery'||plan.action==='verify_first'))
+    if(typeof v916RecoveryClass==='function'){
+      var rc=v916RecoveryClass({status:rp.status,
+        unknownOps:(rp.unknownOps||[]).length,
+        workspaceExists:rp.workspace?rp.workspaceExists!==false:true,
+        workspaceMismatch:!!(plan&&plan.action==='needs_recovery'),
+        checkpointValid:true});
+      if(rc.classification==='UNRECOVERABLE'){
+        toast('恢复核查：'+rc.reason);return t}
+      if(rc.classification==='NEEDS_CONFIRMATION'){
+        toast('恢复核查（需确认）：'+rc.reason);
+        if(typeof confirm==='function'&&
+           !confirm(rc.reason+'\n仍要恢复并先核查未知操作吗？'))return t}}
+    else if(plan&&(plan.action==='needs_recovery'||plan.action==='verify_first'))
       toast('恢复核查：'+plan.reason);
   }catch(e){}
   var r=ltRecover(t.taskId,d);
@@ -13126,7 +13319,8 @@ function ltHydrate(t){
 /* 任务结束。用户停止=暂停，可继续；请求失败=暂停，不等于任务失败 */
 function ltFinish(run,finalText,disp){
   if(!ltOn()||!run.taskId)return;
-  if(run.discard)ltMove(run,'CANCELLED','用户清空对话');
+  if(run.cancelRequested)ltMove(run,'CANCELLED','用户取消任务（不可续跑）');
+  else if(run.discard)ltMove(run,'CANCELLED','用户清空对话');
   else if(!disp.keep){
     if(run.ltStatus==='WAITING_TOOL'||run.ltStatus==='RECOVERING')ltMove(run,'RUNNING');
     /* 9.0.14: 答完先 VERIFYING，证据门异步定稿终态，不直接 SUCCEEDED */
@@ -13149,7 +13343,7 @@ function taskDeadlineMs(){var n=parseFloat(lsGet('apkstudio_task_deadline_h'));r
 function pauseAgent(){
   if(!agentRun||agentRun.finished||agentRun.stopping){toast('当前没有运行中的任务');return}
   if(agentRun.paused){toast('任务已经暂停');return}
-  agentRun.pauseRequested=true;if(typeof v9SeqPause==='function')v9SeqPause(agentRun);toast('当前这一步完成后暂停')}
+  agentRun.pauseRequested=true;if(typeof v9SeqPause==='function')v9SeqPause(agentRun);toast('当前这一步完成后暂停（检查点落盘后才显示已暂停）')}
 function resumeAgent(){
   if(agentRun&&agentRun.paused&&agentRun.resume){if(typeof v9SeqResume==='function')v9SeqResume(agentRun);agentRun.resume();return}
   if(agentRun&&agentRun.pauseRequested){agentRun.pauseRequested=false;toast('已取消暂停');return}
@@ -13323,7 +13517,7 @@ function clNudge(run,msgs,content){
 /* 任务结束（含暂停和停止）时按账本出交付报告 */
 function clFinish(run,finalText,disp){
   if(run.discard)return;
-  var s=run.cl,ctx={snapId:run.snapId,plan:(ltPlan(run)||{}).steps,review:run.reviewVerdict};
+  var s=run.cl,ctx={snapId:run.snapId,plan:(ltPlan(run)||{}).steps,review:run.reviewVerdict,resourceSummary:run.resourceSummary};
   var result=clResult(s,clStages(s,ctx)),open=clOpenFailures(s);
   run.clResult=result;run.clStages=clStages(s,ctx);
   var report=aiRedact(clReport(s,ctx));run.clReportText=report;run.clFinalText=finalText;
@@ -13819,7 +14013,7 @@ function v9SeqUiStatus(){
 /* 9.0.9 全面修复与加固：统一调度接线、文件事务 fail-closed、回滚校验、
  * 分层证据、编译闭环状态机、幂等恢复。覆盖 v903/v906/v907 的宽松实现，
  * 接口保持兼容；不删除旧功能。 */
-var V909_VERSION='9.1.4';
+var V909_VERSION='10.0.0';
 
 /* ---- P0-1/P0-2 模型调度：分类 + 统一入口 ---- */
 function v9SeqClassifyError(cat,status,partialOut){
@@ -14426,7 +14620,7 @@ function v9013Evidence(taskId,stepId,type,fields){
    'exitCode','buildTask','logPath','artifactPath','artifactHash','artifactSize',
    'zipParseable','signatureParseable','deviceResult','packageName','versionCode',
    'observedPackage','observedVersionCode','toolName','toolStatus','model','modelStatus','summary',
-   'buildMode','buildStatus','pid','certSha256']
+   'buildMode','buildStatus','pid','certSha256','operationId','doneAllowed','archiveRef']
    .forEach(function(k){if(fields[k]!==undefined)ev[k]=fields[k]});
   return ev}
 function v9013IsHash(s){return typeof s==='string'&&/^[0-9a-f]{64}$/.test(s)}
@@ -14533,6 +14727,7 @@ function v9013ValidateEvidence(ev,ctx){
     else if(ev.deviceResult!=='SUCCESS')bad('DEVICE_RESULT_NOT_SUCCESS');
     if(!ev.packageName)bad('MISSING_PACKAGE');
     if(t==='install'&&!(ev.versionCode>0))bad('MISSING_VERSION_CODE');
+    if(!ev.operationId)bad('MISSING_OPERATION_ID');
     /* observed 只认独立设备查询注入（ctx.observedDevice），
      * 证据自带 observedPackage/observedVersionCode 不参与判定 */
     var dev=ctx.observedDevice&&ev.packageName
@@ -14844,16 +15039,21 @@ v9SeqBuildObserve=function(run,name,ok,text){
   }
   if(name==='install_apk'||name==='launch_app'){
     var im=text.match(/设备安装结果[:：]\s*(SUCCESS|UNVERIFIED|FAILED)\s+包名=(\S+)\s+versionCode=(\d+)/);
+    var _op=(text.match(/operationId=(\S+)/)||[])[1]||'';
+    var _done=(text.match(/doneAllowed=(true|false)/)||[])[1];
+    var _arch=(text.match(/S5\.7结果归档: (\S+) sha256=([0-9a-f]{64})/)||[]);
     if(name==='install_apk')t.evidence.push(v9013Evidence(run.v9taskId,'install','install',{
       producer:'device',verificationMethod:'device_pm_result',
-      deviceResult:im?im[1]:'UNVERIFIED',
+      deviceResult:im?im[1]:'UNVERIFIED',operationId:_op,
+      doneAllowed:_done===undefined?null:_done==='true',
+      archiveRef:_arch[1]||'',
       packageName:im?im[2]:'',versionCode:im?+im[3]:0,
       resource:im?im[2]:'',summary:'安装设备实查行'+(im?'':'缺失，未验证')}));
     var lm2=text.match(/设备启动结果[:：]\s*(SUCCESS|FAILED)\s+包名=(\S+)\s+pid=(\d+)/);
     if(lm2||name==='launch_app')
       t.evidence.push(v9013Evidence(run.v9taskId,'launch','launch',{
         producer:'device',verificationMethod:'device_probe',
-        deviceResult:lm2?lm2[1]:'UNVERIFIED',
+        deviceResult:lm2?lm2[1]:'UNVERIFIED',operationId:_op,
         packageName:lm2?lm2[2]:'',pid:lm2?+lm2[3]:0,
         resource:lm2?lm2[2]:'',summary:'启动设备实查行'+(lm2?'':'缺失，未验证')}));
   }
@@ -15290,6 +15490,10 @@ function v9016Diagnostics(now){
     return{endpoint:a.endpointId,provider:a.provider,model:a.model,
       authRef:a.authRef,keyMask:a.keyMask,profile:a.profile,
       capabilities:a.capabilities,context:a.context,priority:a.priority,
+      /* 10.0.0 成功率（无记录 UNVERIFIED 不编造） */
+      successRate:(typeof v917SuccessRate==='function')
+        ?v917SuccessRate(logs,a.model,a.endpointId)
+        :{total:0,ok:0,rate:null,state:'UNVERIFIED'},
       health:st.state,failures:st.failures||0,
       lastError:st.lastError||last.category||'',
       lastLatencyMs:(lastOk.ms!==undefined?lastOk.ms:st.latencyMs),
@@ -15304,6 +15508,9 @@ function v9016DiagnosticsText(now){
       (r.lastError?' · 最近错误 '+r.lastError:'')+
       (r.lastLatencyMs>=0&&r.lastLatencyMs!==undefined?' · 最近成功延迟 '+r.lastLatencyMs+'ms':'')+
       (r.lastOkAt?' · 最近成功 '+new Date(r.lastOkAt).toLocaleString():' · 尚无成功记录')+
+      (r.successRate&&r.successRate.rate!==null
+        ?' · 成功率 '+r.successRate.rate+'%（'+r.successRate.ok+'/'+r.successRate.total+'）'
+        :' · 成功率 UNVERIFIED')+
       ' · 能力 '+['stream','tools','json','vision'].map(function(c){
         return c+(r.capabilities[c]===undefined?'?':r.capabilities[c]?'✓':'✗')}).join(' ')}).join('\n')}
 function v9016DiagnosticsUi(){
@@ -15331,9 +15538,9 @@ function v9SeqAudit9016(){
  * 事实以持久化任务记录/文件状态/工具台账为准，不依赖模型记忆：
  * 每步 intent(toolBegin 台账) 先落库再执行、result(toolEnd) 后落库；
  * 非幂等工具带确定性 operationId，恢复/重放先查台账，已完成复用、
- * 结果未知进 NEEDS_RECOVERY 核查，绝不直接重放。检查点 schema v2。 */
+ * 结果未知进 NEEDS_RECOVERY 核查，绝不直接重放。检查点 schema v3（10.0.0）。 */
 var V9017_VERSION='9.0.17';
-var V9017_CHECKPOINT_SCHEMA=2;
+var V9017_CHECKPOINT_SCHEMA=3; /* 10.0.0 检查点 v3 身份字段 */
 /* 工具幂等分类：只读可重试；写/删/安装/提交等非幂等须查台账+实际状态。
  * 未知工具（含 MCP）保守按非幂等写。 */
 function v9017ClassifyTool(name){
@@ -15461,7 +15668,7 @@ function v9SeqAudit9017(){
  * 不拼接不可信任 Shell）；日志解析不出就保留原文不猜位置；修复有轮数/
  * 耗时/范围上限，签名与凭据类改动停下人工确认；每层测试缺证据标
  * NOT_RUN/UNVERIFIED，命令已发送不算安装/启动成功。 */
-var V9018_VERSION='9.1.4';
+var V9018_VERSION='10.0.0';
 var V9018_TASKS={assembleDebug:1,assembleRelease:1,bundleDebug:1,
   testDebugUnitTest:1,testReleaseUnitTest:1,lintDebug:1,lintRelease:1,
   connectedDebugAndroidTest:1,check:1,clean:1};
@@ -15753,7 +15960,7 @@ function v9SeqAudit9018(){
 /* 9.1.0 全系统集成（任务书版本八）：跨模块一致性、端到端场景判定、
  * 压力有界性与正式发布门禁。原则：集成判定只认各模块真实证据，
  * 缺真机/LIVE 证据标 NOT_RUN/BLOCKED，绝不以桌面模拟冒充正式发布。 */
-var V910_VERSION='9.1.4';
+var V910_VERSION='10.0.0';
 var V910_SCENARIOS={
   A:'多文件功能开发：分析-修改-编译-测试-交付',
   B:'修改中断网，恢复后核对事务并继续',
@@ -15900,12 +16107,46 @@ function v9SeqAudit910(){
 /* 9.1.3 补充任务：目标 APK 安装后启动闪退诊断与修复闭环（JS 侧状态模型）。
  * 与 Java RuntimeVerify 同口径：安装成功!=启动成功!=功能正常；闪退 FAILED
  * 不得 partial 当成功；设备不可用 BLOCKED 不误报崩溃；S5.1-S5.7 分段。 */
-var V913_VERSION='9.1.4';
+var V913_VERSION='10.0.0';
 var V913_STATES=['APK_BUILT','SIGNATURE_VERIFIED','INSTALLED','LAUNCH_PASSED',
   'RUNTIME_STABLE','SMOKE_TEST_PASSED','FAILED','BLOCKED','NOT_TESTED'];
 var V913_S5=['S5.1 APK产物完整性','S5.2 签名验证','S5.3 安装验证','S5.4 启动验证',
   'S5.5 崩溃监控','S5.6 功能冒烟测试','S5.7 结果归档'];
 
+/* 9.1.5 状态归一（与 Java RuntimeVerify.normalizeStatus 同表）：
+ * 大小写/别名/旧值映射，未知/空保守 UNKNOWN，绝不映射成功。 */
+function v913NormalizeStatus(raw){
+  if(raw==null)return 'UNKNOWN';
+  var v=String(raw).trim().toUpperCase().replace(/[- ]/g,'_');
+  if(['PASS','PASSED','SUCCESS','SUCCEEDED','VERIFIED','OK'].indexOf(v)>=0)return 'PASS';
+  if(['FAIL','FAILED','ERROR'].indexOf(v)>=0)return 'FAIL';
+  if(v==='BLOCKED')return 'BLOCKED';
+  if(['NOT_TESTED','UNVERIFIED','PENDING','RUNNING','PARTIAL'].indexOf(v)>=0)return 'NOT_TESTED';
+  if(['NOT_APPLICABLE','NA','N/A','SKIPPED'].indexOf(v)>=0)return 'NOT_APPLICABLE';
+  return 'UNKNOWN'}
+/* 9.1.5 唯一最终验收入口（与 Java evaluateFinal 同口径）：
+ * 空清单不 DONE；必需项须 PASS+证据引用；非必需 NA 须理由；
+ * FAIL/BLOCKED/UNKNOWN 阻断。工具 verified 不在此提升为项目完成。 */
+function v913EvaluateFinal(items){
+  var blockers=[],anyFail=false,anyBlocked=false;
+  if(!items||!items.length)return{doneAllowed:false,finalState:'NOT_TESTED',
+    items:[],blockers:['验收项为空，不得默认全部通过']};
+  var norm=items.map(function(it){return{name:String(it.name||''),
+    required:!!it.required,status:v913NormalizeStatus(it.status),
+    evidenceRef:String(it.evidenceRef||'').trim(),
+    reason:String(it.reason||'').trim()}});
+  norm.forEach(function(it){
+    if(it.status==='FAIL'){anyFail=true;blockers.push(it.name+' FAIL')}
+    else if(it.status==='BLOCKED'){anyBlocked=true;blockers.push(it.name+' BLOCKED')}
+    else if(it.status==='UNKNOWN')blockers.push(it.name+' 状态未知（保守阻断）');
+    else if(it.status==='NOT_APPLICABLE'){
+      if(it.required)blockers.push(it.name+' 必需项不得 NOT_APPLICABLE');
+      else if(!it.reason)blockers.push(it.name+' NOT_APPLICABLE 缺理由')}
+    else if(it.status==='NOT_TESTED'){if(it.required)blockers.push(it.name+' 必需项未测试')}
+    else if(it.status==='PASS'&&!it.evidenceRef)blockers.push(it.name+' PASS 缺证据引用')});
+  var done=!blockers.length;
+  return{doneAllowed:done,finalState:done?'DONE':anyFail?'FAILED':anyBlocked?'BLOCKED':'NOT_TESTED',
+    items:norm,blockers:blockers}}
 /* 输入同 Java RuntimeVerify.Input（布尔/true/false/null=未测） */
 function v913Evaluate(inp){
   inp=inp||{};
@@ -15913,13 +16154,22 @@ function v913Evaluate(inp){
   var state='NOT_TESTED',errorCode='NONE',summary='';
   function finish(){
     if(inp.archived===true)steps[6]='PASS';else if(inp.archived===false)steps[6]='FAIL';
-    var anyFail=steps.indexOf('FAIL')>=0,anyBlocked=steps.indexOf('BLOCKED')>=0;
-    var done=false;
-    if(!anyFail&&!anyBlocked&&steps[6]==='PASS'&&inp.smokeRequiredKnown!==false
-        &&inp.smokeRequired!=null){
-      done=inp.smokeRequired?state==='SMOKE_TEST_PASSED'
-        :(state==='RUNTIME_STABLE'||state==='SMOKE_TEST_PASSED')}
-    return {steps:steps,state:state,errorCode:errorCode,doneAllowed:done,summary:summary}}
+    var refs=inp.evidenceRefs||[];
+    var items=V913_S5.map(function(name,i){
+      if(i===5&&inp.smokeRequiredKnown===true&&!inp.smokeRequired
+          &&steps[i]!=='PASS'&&steps[i]!=='FAIL')
+        return{name:name,required:false,status:'NOT_APPLICABLE',
+          evidenceRef:refs[i]||'',reason:'调用方声明未定义核心路径'};
+      return{name:name,required:true,status:steps[i],evidenceRef:refs[i]||'',reason:''}});
+    var known=inp.smokeRequiredKnown===true&&inp.smokeRequired!=null;
+    var levelOk=known&&(inp.smokeRequired?state==='SMOKE_TEST_PASSED'
+      :(state==='RUNTIME_STABLE'||state==='SMOKE_TEST_PASSED'));
+    items.push({name:'最终状态层级',required:true,
+      status:levelOk?'PASS':'NOT_TESTED',evidenceRef:levelOk?'state='+state:'',
+      reason:known?'':'调用方未声明是否要求冒烟'});
+    var fin=v913EvaluateFinal(items);
+    return {steps:steps,state:state,errorCode:errorCode,
+      doneAllowed:fin.doneAllowed,finalAcceptance:fin,summary:summary}}
   if(!inp.apkBuilt){steps[0]='FAIL';state='FAILED';errorCode='APK_INVALID';
     summary='APK 产物完整性未通过，后续未执行';return finish()}
   steps[0]='PASS';state='APK_BUILT';
@@ -16053,7 +16303,688 @@ function v913Report(inp){
     +' doneAllowed='+r.doneAllowed];
   V913_S5.forEach(function(name,i){lines.push(name+': '+r.steps[i])});
   lines.push(r.summary);
+  if(r.finalAcceptance){lines.push('finalAcceptance doneAllowed='+r.finalAcceptance.doneAllowed
+    +' finalState='+r.finalAcceptance.finalState);
+    r.finalAcceptance.items.forEach(function(it){lines.push('验收项 '+it.name
+      +' required='+it.required+' status='+it.status
+      +' evidenceRef='+(it.evidenceRef||'(缺失)')
+      +(it.reason?' reason='+it.reason:''))});
+    r.finalAcceptance.blockers.forEach(function(b){lines.push('阻断: '+b)})}
   return lines.join('\n')}
+/* 10.0.0 长任务身份/检查点 v3/恢复三分类/暂停取消停止语义。
+ * 生产接线：longtask ltCheckpoint/ltToolRun/ltHydrate、agent 暂停、
+ * chat 写锁与取消。未知结果不重放、不标成功。 */
+var V916_VERSION='10.0.0';
+var V916_CHECKPOINT_SCHEMA=3;
+function v916StepId(taskId,step){return String(taskId||'task')+':step-'+Math.max(0,+step||0)}
+function v916InputDigest(run){
+  var raw=String(run&&run.text||'')+'\n'+String(run&&run.step||0)+'\n'+
+    String((typeof wsPath!=='undefined')?wsPath:'');
+  return (typeof v9013Sha256Hex==='function')?v9013Sha256Hex(raw)
+    :String(raw.length)+'-'+raw.split('').reduce(function(a,c){
+      return ((a*31)+c.charCodeAt(0))>>>0},7).toString(16)}
+function v916CheckpointFields(run,data){
+  data=data||{};var plan=data.plan||null;
+  var steps=plan&&Array.isArray(plan.steps)?plan.steps:[];
+  var ev=[];try{
+    var t=(run&&run.v9taskId&&typeof v9SeqGet==='function')?v9SeqGet(run.v9taskId):null;
+    if(t&&Array.isArray(t.evidence))ev=t.evidence.map(function(e){
+      return e.evidenceId||''}).filter(Boolean)}catch(e){}
+  return Object.assign({},data,{
+    schemaVersion:V916_CHECKPOINT_SCHEMA,checkpointVersion:V916_CHECKPOINT_SCHEMA,
+    taskId:run&&run.taskId||data.taskId||'',
+    currentStep:run&&run.step||data.step||0,
+    currentStepId:v916StepId(run&&run.taskId,run&&run.step),
+    completedStepIds:steps.filter(function(s){return s.status==='done'})
+      .map(function(s){return String(s.id)}),
+    runningOperationId:run&&run.currentOperationId||'',
+    inputDigest:v916InputDigest(run),
+    snapshotId:run&&run.snapId||data.snapId||'',
+    lastEvidenceId:ev.length?ev[ev.length-1]:'',
+    retryCount:run&&run.retryCount||run&&run.emptyRetries||0,
+    createdAt:data.savedAt||Date.now(),savedAt:Date.now(),
+    workspace:(typeof wsPath!=='undefined')?wsPath:(data.workspace||'')})}
+/* SAFE_RESUME / NEEDS_CONFIRMATION / UNRECOVERABLE，与 Java TaskRecovery 同口径 */
+function v916RecoveryClass(input){
+  input=input||{};var st=String(input.status||''),unknown=+input.unknownOps||0;
+  if(st==='CANCELLED'||st==='VERIFIED')
+    return{classification:'UNRECOVERABLE',resumable:false,
+      reason:st==='CANCELLED'?'任务已取消，不能恢复':'任务已验证完成，无需恢复'};
+  if(input.checkpointValid===false)
+    return{classification:'UNRECOVERABLE',resumable:false,
+      reason:'检查点损坏或版本不兼容，不能按旧口径恢复'};
+  if(input.workspaceExists===false)
+    return{classification:'NEEDS_CONFIRMATION',resumable:true,
+      reason:'原工作区不存在或不可用，先确认/切回工作区'};
+  if(input.workspaceMismatch)
+    return{classification:'NEEDS_CONFIRMATION',resumable:true,
+      reason:'检查点工作区与当前工作区不一致，先切回原工作区'};
+  if(unknown>0)
+    return{classification:'NEEDS_CONFIRMATION',resumable:true,
+      reason:'有 '+unknown+' 个非幂等操作结果未知，先核查实际状态，不直接重放'};
+  return{classification:'SAFE_RESUME',resumable:true,
+    reason:'无未知副作用，可从检查点安全恢复'}}
+function v916ControlSemantics(action){
+  if(action==='PAUSE')return{action:action,status:'PAUSED',resumable:true,
+    cleanup:false,reason:'保存检查点后暂停，允许后续恢复'};
+  if(action==='CANCEL')return{action:action,status:'CANCELLED',resumable:false,
+    cleanup:true,reason:'取消当前任务并清理待恢复记录，不可续跑'};
+  if(action==='STOP')return{action:action,status:'PAUSED',resumable:true,
+    cleanup:false,reason:'停止后续调度，在途操作安全收尾，保留断点可继续'};
+  return{action:String(action||''),status:'NEEDS_RECOVERY',resumable:false,
+    cleanup:false,reason:'未知控制动作，保守停止'}}
+function v9SeqAudit916(){
+  var fns=['v916StepId','v916CheckpointFields','v916RecoveryClass',
+    'v916ControlSemantics'];
+  return{version:V916_VERSION,schema:V916_CHECKPOINT_SCHEMA,
+    present:fns.filter(function(f){return typeof globalThis[f]==='function'}),
+    missing:fns.filter(function(f){return typeof globalThis[f]!=='function'}),
+    notTested:['真机4小时长任务','设备重启恢复','真磁盘满','双任务同工作区真机并发']}}
+/* 10.0.0 AI 请求/Magpie/多模型/网络稳定性（任务书第三阶段）。
+ * 审计结论（已有资产保留）：分层超时、CF 分类、退避+Retry-After 解析、
+ * Key/模型/端点故障切换、熔断半开单探针、partial 不切模型、日志脱敏、
+ * /models 健康检查均已接生产。本版补真缺口：
+ * 1) 请求生命周期阶段+时间戳入记录（此前只有 SENDING/STREAMING）；
+ * 2) 429 带 Retry-After 时不立即切 Key 绕过限流，先按上限退避；
+ * 3) 用户关自动切换后仍被切模型/端点（此前只挡 aiPickFallback）；
+ * 4) [DONE] 后数据仍拼进 acc、event:error 被忽略、SSE 缓冲无上限
+ *    （core.js streamAccFeed 同步修）；
+ * 5) 断流续接分段来源未标记；6) 故障域不分隧道/网关/供应商；
+ * 7) 网络恢复无单飞健康门，多任务可并发重连风暴；
+ * 8) 诊断无成功率。真实 Magpie+Tunnel 链路 NOT_TESTED，不冒充 LIVE。 */
+var V917_VERSION='10.0.0';
+var V917_SSE_BUF_MAX=1048576;      /* 单事件/半行缓冲上限（字） */
+var V917_SSE_CONTENT_MAX=4194304;  /* 正文+思考累计上限，超限明示不假完成 */
+var V917_RETRY_AFTER_CAP_MS=120000;
+
+/* ---- 请求生命周期：CREATED→CONNECTING→WAITING_FIRST_BYTE→STREAMING
+ * →COMPLETED/FAILED/CANCELLED/TIMEOUT。每阶段记时间，终态只进一次，
+ * 非法跃迁拒绝并计数，不把未知阶段猜成成功。 ---- */
+var V917_LIFECYCLE={CREATED:['CONNECTING','CANCELLED','FAILED'],
+  CONNECTING:['WAITING_FIRST_BYTE','FAILED','CANCELLED','TIMEOUT'],
+  WAITING_FIRST_BYTE:['STREAMING','COMPLETED','FAILED','CANCELLED','TIMEOUT'],
+  STREAMING:['COMPLETED','FAILED','CANCELLED','TIMEOUT'],
+  COMPLETED:[],FAILED:[],CANCELLED:[],TIMEOUT:[]};
+function v917LifecycleInit(rec,now){
+  rec.lifecycle='CREATED';rec.phaseTimes={CREATED:now||Date.now()};
+  rec.phaseErrors=[];return rec}
+function v917LifecycleTo(rec,next,now,reason){
+  if(!rec||!V917_LIFECYCLE.hasOwnProperty(next))return false;
+  var cur=rec.lifecycle||'CREATED';
+  if(cur===next)return true;
+  if((V917_LIFECYCLE[cur]||[]).indexOf(next)<0){
+    rec.phaseErrors=rec.phaseErrors||[];
+    rec.phaseErrors.push(cur+'->'+next+' 非法跃迁已拒绝');
+    return false}
+  rec.lifecycle=next;rec.phaseTimes=rec.phaseTimes||{};
+  rec.phaseTimes[next]=now||Date.now();
+  if(reason)rec.lifecycleReason=String(reason).slice(0,200);
+  return true}
+/* Java 桥阶段名 → 生命周期（CONNECT/WRITE/FIRST_BYTE/BODY） */
+function v917PhaseToLifecycle(phase){
+  return {CONNECT:'CONNECTING',WRITE:'CONNECTING',
+    FIRST_BYTE:'WAITING_FIRST_BYTE',BODY:'STREAMING'}[phase]||''}
+function v917TerminalFor(cat,cancelled){
+  if(cancelled||cat==='USER_CANCELLED')return 'CANCELLED';
+  if(!cat)return 'COMPLETED';
+  if(/TIMEOUT|_IDLE$|DEADLINE/.test(cat))return 'TIMEOUT';
+  return 'FAILED'}
+
+/* ---- 超时计划校验：分层且有上限，不用数小时超时规避代理限制。
+ * 用户设置仍生效，但钳到上限并保证 deadline 不小于首字节阶段；
+ * 调度等待（退避/锁）另有 AI_BACKOFF.totalMs 上限，不混进单请求。 ---- */
+var V917_TIMEOUT_CAPS={connectMs:120000,writeMs:300000,firstByteMs:600000,
+  idleMs:600000,deadlineMs:1800000};
+function v917TimeoutPlan(t){
+  var o={},clamped=[];
+  Object.keys(V917_TIMEOUT_CAPS).forEach(function(k){
+    var n=+((t||{})[k])||0;
+    if(n>V917_TIMEOUT_CAPS[k]){clamped.push(k);n=V917_TIMEOUT_CAPS[k]}
+    o[k]=n});
+  if(o.deadlineMs&&o.firstByteMs&&o.deadlineMs<o.firstByteMs){
+    o.deadlineMs=o.firstByteMs;clamped.push('deadlineMs<firstByteMs')}
+  o.clamped=clamped;return o}
+
+/* ---- 故障域细化：隧道 / Magpie 网关 / 供应商 / Key / 模型 / 请求 / 网络。
+ * 只按已有分类与状态码归因，不猜；未知标 UNKNOWN。 ---- */
+function v917FaultDomain(cat,status){
+  cat=String(cat||'');status=+status||0;
+  if(cat==='CF_52X'||(status>=520&&status<=530))return 'TUNNEL';
+  if(cat==='PROVIDER_TIMEOUT'||status===504)return 'MAGPIE_GATEWAY';
+  if(status===502||status===503||cat==='HTTP_5XX')return 'MAGPIE_GATEWAY';
+  if(status===401||status===403||status===429||
+     /^HTTP_(401|403|429)$/.test(cat))return 'KEY';
+  if(status===404||cat==='HTTP_404'||cat==='MODEL_ERROR')return 'MODEL';
+  if([400,409,422].indexOf(status)>=0||
+     /^HTTP_(400|409|422)$/.test(cat))return 'REQUEST';
+  if(/^NETWORK_|^CONNECT_TIMEOUT$/.test(cat))return 'NETWORK';
+  if(/TIMEOUT|_IDLE$|DEADLINE|STREAM_INCOMPLETE|INVALID_RESPONSE/.test(cat))
+    return 'MAGPIE_GATEWAY';
+  if(cat==='USER_CANCELLED')return 'USER';
+  if(cat==='CIRCUIT_OPEN')return 'BREAKER';
+  return cat?'UNKNOWN':'NONE'}
+
+/* ---- 429 决策：带 Retry-After 先退避（上限 120s），不立即切 Key
+ * 绕过限流（同账户限流切 Key 无效且违规）；超上限停下明示，
+ * 不无限等。无 Retry-After 才走原切 Key/退避路径。 ---- */
+function v917RateLimitDecision(retryAfterMs,backoffMs){
+  if(retryAfterMs===undefined||retryAfterMs===null||retryAfterMs<0)
+    return {action:'switch_or_retry',delayMs:backoffMs||0,
+      reason:'429 无 Retry-After，按原策略切 Key/退避'};
+  if(retryAfterMs>V917_RETRY_AFTER_CAP_MS)
+    return {action:'stop',delayMs:-1,
+      reason:'429 Retry-After 超过上限 '+(V917_RETRY_AFTER_CAP_MS/1000)+
+        ' 秒，停下明示不无限等、不切 Key 绕过'};
+  return {action:'wait',delayMs:Math.max(retryAfterMs,backoffMs||0),
+    reason:'429 遵守 Retry-After 退避，不立即切 Key'}}
+
+/* ---- 自动切换授权：用户关自动切换（或手动锁定模型）时，
+ * 不切模型/端点；同模型切 Key 不改变用户选的模型，允许。
+ * 此前 v9016 切换绕过了 aiModelCfg().auto。 ---- */
+function v917SwitchAllowed(kind,opts){
+  opts=opts||{};
+  if(kind==='key')return {allowed:true,reason:'同模型切 Key'};
+  if(opts.manualModel)return {allowed:false,
+    reason:'用户手动指定模型，未经授权不切换'};
+  if(opts.autoSwitch===false)return {allowed:false,
+    reason:'用户已关闭自动切换，不切模型/端点'};
+  return {allowed:true,reason:'自动切换已开启'}}
+
+/* ---- 断流续接分段：部分输出后重发必须标分段来源，
+ * 不无提示拼接成看似连续的答案。 ---- */
+function v917SegmentMark(partialChars,fromModel,toModel){
+  if(!partialChars)return '';
+  return '\n【断流续接：上段 '+partialChars+' 字来自 '+(fromModel||'未知模型')+
+    '（未完成），以下为 '+(toModel||'未知模型')+' 重新生成的完整回复】\n'}
+
+/* ---- 网络恢复单飞健康门：同端点并发恢复只发一次 /models 健康检查，
+ * 其余共享同一 Promise；30 秒内不重复查（健康检查不耗额度）。
+ * 检查失败不永久挡重试：返回结果后调用方照常退避重试。 ---- */
+var _v917HealthGate={};
+function v917HealthGate(cfg,now){
+  now=now||Date.now();
+  var id=(typeof v9016EndpointId==='function')
+    ?v9016EndpointId(cfg&&cfg.baseUrl):String(cfg&&cfg.baseUrl||'');
+  var g=_v917HealthGate[id];
+  if(g&&g.promise&&now-g.at<30000)return g.promise;
+  if(typeof v9016HealthCheck!=='function')
+    return Promise.resolve({ok:false,state:'UNVERIFIED',
+      error:'无健康检查接口'});
+  var p=v9016HealthCheck(cfg).then(function(r){
+    return {ok:!!r.ok,state:r.state,error:r.error||'',shared:false}},
+    function(e){return {ok:false,state:'UNHEALTHY',
+      error:String(e&&e.message||e)}});
+  _v917HealthGate[id]={at:now,promise:p};
+  return p}
+function v917HealthGateReset(){_v917HealthGate={}}
+
+/* ---- 诊断成功率：按模型+端点聚合最近请求记录，
+ * 无记录标 UNVERIFIED 不编造 100%。 ---- */
+function v917SuccessRate(logs,model,endpointId){
+  var mine=(logs||[]).filter(function(r){
+    return r.model===model&&
+      (typeof v9016EndpointId!=='function'||
+       v9016EndpointId(r.gateway)===endpointId)});
+  var done=mine.filter(function(r){
+    return r.status==='SUCCEEDED'||r.status==='FAILED'||
+      r.status==='TIMED_OUT'});
+  if(!done.length)return {total:0,ok:0,rate:null,state:'UNVERIFIED'};
+  var ok=done.filter(function(r){return r.status==='SUCCEEDED'}).length;
+  return {total:done.length,ok:ok,
+    rate:Math.round(ok*1000/done.length)/10,state:'MEASURED'}}
+
+function v9SeqAudit917(){
+  var fns=['v917LifecycleTo','v917TimeoutPlan','v917FaultDomain',
+    'v917RateLimitDecision','v917SwitchAllowed','v917SegmentMark',
+    'v917HealthGate','v917SuccessRate'];
+  return {version:V917_VERSION,
+    present:fns.filter(function(f){return typeof globalThis[f]==='function'}),
+    missing:fns.filter(function(f){return typeof globalThis[f]!=='function'}),
+    notTested:['真实Magpie+Cloudflare Tunnel链路','真机SSE断流恢复',
+      '主Key失效备用Key真机切换','Magpie服务重启恢复']}}
+/* 10.0.0 新增项：用户 Skill 安装（.md 导入/列表/启用停用/删除/注入 Agent 上下文）
+ * + 冒烟计划校验镜像。Skill 只存本机 localStorage，不上传；启用后注入
+ * system 上下文并明示来源与截断。大小上限与同名覆盖明示，不静默。 */
+var V918_VERSION='10.0.0'; /* 10.0.0 注入口径：下拉选中即用，只注入选中单个 */
+var USER_SKILL_KEY='apkstudio_user_skills_v1';
+var USER_SKILL_MAX_BYTES=262144;      /* 单个 Skill 上限 256KB */
+var USER_SKILL_MAX_COUNT=50;
+var USER_SKILL_INJECT_MAX=65536;      /* 启用注入总上限（字），超限截断明示 */
+
+function userSkillBytes(s){try{return new Blob([s]).size}catch(e){
+  return unescape(encodeURIComponent(s)).length}}
+function userSkillsLoad(){
+  try{var v=JSON.parse(lsGet(USER_SKILL_KEY)||'[]');
+    return Array.isArray(v)?v.filter(function(x){return x&&x.name&&
+      typeof x.content==='string'}):[]}catch(e){return[]}}
+function userSkillsSave(list){
+  /* 10.0.0 补修（Eva 定版补修同口径）：lsSet 存储满返回 false，
+   * 旧版忽略返回值恒报成功=假安装。现以返回值+回读逐字一致为准。 */
+  try{var raw=JSON.stringify(list);
+    if(!lsSet(USER_SKILL_KEY,raw))return false;
+    return lsGet(USER_SKILL_KEY)===raw}
+  catch(e){return false}}
+/* 选中同步：导入/启用即选中，停用/删除选中项即清选中。
+ * 注入只认下拉选中（userSkillsPrompt），三处必须同口径。 */
+function userSkillApplySelection(name){
+  try{var sel=(typeof $==='function')?$('skillSel'):null;
+    var v=name?('user:'+name):'';
+    if(sel)sel.value=v;
+    if(typeof lsSet==='function')lsSet('apkstudio_skill',v);
+    return true}catch(e){return false}}
+/* 导入校验：只收 .md/.markdown，非空、无 NUL、大小上限。
+ * 同名且未确认覆盖返回 needsConfirm，不静默覆盖。 */
+function userSkillImport(name,content,overwrite){
+  name=String(name||'').split(/[\\/]/).pop().trim();
+  if(!/\.(md|markdown)$/i.test(name))
+    return {ok:false,error:'只支持 .md Skill 文件: '+name};
+  if(typeof content!=='string'||!content.trim())
+    return {ok:false,error:'Skill 内容为空，未安装'};
+  if(content.indexOf('\0')>=0)
+    return {ok:false,error:'Skill 含二进制内容，未安装'};
+  var bytes=userSkillBytes(content);
+  if(bytes>USER_SKILL_MAX_BYTES)
+    return {ok:false,error:'Skill 超过上限 '+(USER_SKILL_MAX_BYTES/1024)
+      +'KB（实际 '+Math.ceil(bytes/1024)+'KB），未安装'};
+  var list=userSkillsLoad(),idx=-1;
+  for(var i=0;i<list.length;i++)if(list[i].name===name)idx=i;
+  if(idx>=0&&!overwrite)
+    return {ok:false,needsConfirm:true,
+      error:'已有同名 Skill「'+name+'」，确认后覆盖（覆盖后选中使用）'};
+  if(idx<0&&list.length>=USER_SKILL_MAX_COUNT)
+    return {ok:false,error:'Skill 数量已达上限 '+USER_SKILL_MAX_COUNT};
+  var item={name:name,content:content,bytes:bytes,
+    enabled:true,installedAt:Date.now()};
+  /* 10.0.0 单选口径：新导入即选中使用，其余导入 Skill 停用，
+   * 避免多个已启用同时注入与下拉单选不一致。 */
+  list.forEach(function(x){x.enabled=false});
+  if(idx>=0)list[idx]=item;else list.push(item);
+  if(!userSkillsSave(list))
+    return {ok:false,error:'保存失败（本机存储空间不足？），未安装'};
+  userSkillApplySelection(name);
+  return {ok:true,name:name,bytes:bytes,overwritten:idx>=0,
+    enabled:item.enabled};
+}
+function userSkillSetEnabled(name,on){
+  var list=userSkillsLoad(),found=false;
+  list.forEach(function(x){if(x.name===name){x.enabled=!!on;found=true}
+    else if(on)x.enabled=false}); /* 单选：启用一个即停用其余导入 Skill */
+  if(!found)return {ok:false,error:'Skill 不存在: '+name};
+  if(!userSkillsSave(list))return {ok:false,error:'保存失败'};
+  if(on)userSkillApplySelection(name);
+  else if(userSkillSelectedName()===name)userSkillApplySelection('');
+  return {ok:true,name:name,enabled:!!on};
+}
+function userSkillDelete(name){
+  var list=userSkillsLoad(),n=list.length;
+  list=list.filter(function(x){return x.name!==name});
+  if(list.length===n)return {ok:false,error:'Skill 不存在: '+name};
+  if(!userSkillsSave(list))return {ok:false,error:'保存失败'};
+  if(userSkillSelectedName()===name)userSkillApplySelection('');
+  return {ok:true,name:name};
+}
+/* 10.0.0 注入口径（Eva 定版补修）：下拉选中即用。
+ * 只注入对话页「技能：」下拉当前选中的单个导入 Skill；
+ * 选内置/无、选中已删除、或无下拉元素时不注入导入 Skill，
+ * 不再把全部已启用 Skill 一并注入。 */
+function userSkillSelectedName(){
+  try{var sel=(typeof $==='function')?$('skillSel'):null;
+    var v=sel?String(sel.value||''):'';
+    return v.indexOf('user:')===0?v.slice(5):''}catch(e){return''}}
+function userSkillsPrompt(){
+  var name=userSkillSelectedName();if(!name)return '';
+  var item=userSkillsLoad().filter(function(x){return x.name===name})[0];
+  if(!item)return '';
+  var head='\n--- Skill: '+item.name+' ---\n';
+  var out='【用户安装的 Skill（下拉选中即用：'+item.name+'）】\n';
+  var room=USER_SKILL_INJECT_MAX-head.length,body=item.content,truncated=false;
+  if(body.length>room){body=body.slice(0,Math.max(0,room));truncated=true}
+  out+=head+body;
+  if(truncated)out+='\n【注意：注入上限 '+USER_SKILL_INJECT_MAX
+    +' 字，Skill '+item.name+' 已截断】';
+  return out+'\n';
+}
+/* ---- 设置页 UI ---- */
+function userSkillsRender(){
+  userSkillsRefreshDropdown();
+  var el=$('userSkillList');if(!el)return;
+  var list=userSkillsLoad();
+  if(!list.length){el.innerHTML='<div class="small">暂无用户 Skill。点「导入 .md」选择文件安装，在对话页「技能：」下拉选中即注入（只注入选中单个）。单文件上限 256KB，同名导入会先确认覆盖。</div>';return}
+  el.innerHTML=list.map(function(x){
+    return '<div class="row" style="margin-top:8px"><span class="small grow">'
+      +esc(x.name)+'（'+Math.ceil((x.bytes||0)/1024)+'KB，'
+      +(x.enabled?'已启用':'已停用')+'）</span>'
+      +'<button class="ghost" onclick="userSkillToggleUi(\''
+      +esc(x.name).replace(/'/g,"\\'")+'\')">'
+      +(x.enabled?'停用':'启用')+'</button>'
+      +'<button class="ghost" onclick="userSkillDeleteUi(\''
+      +esc(x.name).replace(/'/g,"\\'")+'\')">删除</button></div>';
+  }).join('');
+}
+function userSkillToggleUi(name){
+  var cur=userSkillsLoad().filter(function(x){return x.name===name})[0];
+  var r=userSkillSetEnabled(name,!(cur&&cur.enabled));
+  toast(r.ok?('Skill '+name+(r.enabled?' 已选中，将注入对话/Agent 上下文':' 已停用'))
+    :r.error);userSkillsRender();
+}
+function userSkillDeleteUi(name){
+  if(typeof confirm==='function'&&!confirm('删除 Skill「'+name+'」？'))return;
+  var r=userSkillDelete(name);
+  toast(r.ok?('已删除 Skill '+name):r.error);userSkillsRender();
+}
+function userSkillFileUi(input){
+  var f=input&&input.files&&input.files[0];if(!f)return;
+  if(f.size>USER_SKILL_MAX_BYTES){
+    toast('Skill 超过上限 256KB（实际 '+Math.ceil(f.size/1024)+'KB），未安装');
+    input.value='';return}
+  var rd=new FileReader();
+  rd.onload=function(){
+    var r=userSkillImport(f.name,String(rd.result||''),false);
+    if(r.needsConfirm&&typeof confirm==='function'
+        &&confirm(r.error+'\n确定覆盖？'))
+      r=userSkillImport(f.name,String(rd.result||''),true);
+    toast(r.ok?('Skill 已安装: '+r.name+(r.overwritten?'（已覆盖）':'')
+      +(r.enabled?'，已选中注入对话/Agent 上下文':'')):r.error);
+    input.value='';userSkillsRender();
+    if(r.ok)userSkillSelectUi(userSkillOptionValue(r.name));
+  };
+  rd.onerror=function(){toast('读取 Skill 文件失败，未安装');input.value=''};
+  rd.readAsText(f);
+}
+
+/* ---- 对话页「技能：」下拉同步导入 Skill（10.0.0 Eva 追加） ----
+ * 导入 Skill 以 user:<文件名> 出现在下拉；选中即启用，走既有
+ * userSkillsPrompt 注入链单路径（不另注入一份防重复）。设置页
+ * 停用/删除同步下拉标签与选中态。 */
+function userSkillOptionValue(name){return 'user:'+name}
+function userSkillsRefreshDropdown(){
+  try{
+    var sel=(typeof $==='function')?$('skillSel'):null;
+    if(!sel||!sel.options)return false;
+    var cur=sel.value||'';
+    for(var i=sel.options.length-1;i>=0;i--)
+      if(String(sel.options[i].value||'').indexOf('user:')===0)
+        sel.remove(i);
+    var list=userSkillsLoad();
+    list.forEach(function(x){
+      var o=document.createElement('option');
+      o.value=userSkillOptionValue(x.name);
+      o.textContent='技能：'+x.name.replace(/\.(md|markdown)$/i,'')
+        +'（导入'+(x.enabled?'·选中使用':'')+'）';
+      sel.appendChild(o);});
+    var still=list.some(function(x){
+      return userSkillOptionValue(x.name)===cur&&x.enabled});
+    sel.value=still?cur:(cur.indexOf('user:')===0?'':cur);
+    return true;
+  }catch(e){return false}}
+/* 下拉选中处理（chat change 调用）：选导入 Skill 即启用并注入；
+ * 选内置/无不改变导入 Skill 启用集（设置页统一管理）。 */
+function userSkillSelectUi(value){
+  value=String(value||'');
+  if(value.indexOf('user:')!==0)return {ok:true,builtin:true};
+  var name=value.slice(5);
+  var r=userSkillSetEnabled(name,true);
+  userSkillsRefreshDropdown();userSkillsRender();
+  try{var sel=$('skillSel');if(sel&&r.ok){sel.value=value;
+    if(typeof lsSet==='function')lsSet('apkstudio_skill',value)}}catch(e){}
+  if(typeof toast==='function')
+    toast(r.ok?('Skill '+name+' 已选中，将注入对话/Agent 上下文'):r.error);
+  return r;
+}
+/* 冒烟计划校验镜像（Java ApkChain.validateSmokePlan 同口径） */
+function v918ValidateSmokePlan(plan){
+  var problems=[];
+  if(!plan||!String(plan).trim())return ['冒烟计划为空'];
+  var banned=['pay','支付','send_message','发送消息','delete','删除数据','publish','发布'];
+  String(plan).split('\n').forEach(function(line){
+    var s=line.trim();if(!s||s[0]==='#')return;
+    banned.forEach(function(b){if(s.toLowerCase().indexOf(b)>=0)
+      problems.push('冒烟步骤含未授权操作: '+s)});
+    if(s.indexOf('expect=')<0&&s.indexOf('预期')<0)
+      problems.push('冒烟步骤缺预期结果: '+s);
+    if(s.indexOf('timeout=')<0&&s.indexOf('超时')<0)
+      problems.push('冒烟步骤缺超时: '+s);
+  });
+  return problems;
+}
+if(typeof document!=='undefined'&&document.addEventListener)
+  document.addEventListener('DOMContentLoaded',function(){
+    try{userSkillsRender();
+      var saved=(typeof lsGet==='function')?lsGet('apkstudio_skill'):'';
+      if(saved&&String(saved).indexOf('user:')===0){
+        var nm=String(saved).slice(5);
+        var found=userSkillsLoad().some(function(x){
+          return x.name===nm&&x.enabled});
+        var sel=$('skillSel');
+        if(sel)sel.value=found?saved:'';
+      }}catch(e){}});
+/* 10.0.0 第五阶段：全系统整合/压力/故障注入（任务书第七部分）。
+ * 资源采样接 Agent 心跳（固定间隔、环形上限、峰值/平均/趋势），
+ * 清理计划保护被引用证据/快照，故障分类供交付报告如实标注。
+ * 无 performance.memory 时 heap 记 null 并标 UNVERIFIED，不编造。 */
+var V919_VERSION='10.0.0';
+var V919_SAMPLE_MAX=720;          /* 环形上限：5 秒心跳约 1 小时，超限丢最旧并计数 */
+var V919_SAMPLE_MIN_MS=5000;
+var V919_GROWTH_MIN_SAMPLES=12;
+var V919_GROWTH_PCT=50;           /* 首末四分位均值涨幅超此值标疑似持续增长 */
+
+function v919HeapBytes(){
+  try{
+    var m=(typeof performance!=='undefined')&&performance.memory;
+    return (m&&typeof m.usedJSHeapSize==='number')?m.usedJSHeapSize:null;
+  }catch(e){return null}}
+function v919LsStats(){
+  var keys=0,bytes=0;
+  try{
+    if(typeof localStorage==='undefined'||typeof localStorage.length!=='number')
+      return {keys:null,bytes:null};
+    var n=Math.min(localStorage.length,2000);
+    for(var i=0;i<n;i++){var k=localStorage.key(i);if(k==null)continue;
+      keys++;var v=localStorage.getItem(k);
+      bytes+=k.length+(v?v.length:0);}
+    if(localStorage.length>2000)return {keys:keys,bytes:bytes,truncated:true};
+  }catch(e){return {keys:null,bytes:null}}
+  return {keys:keys,bytes:bytes}}
+/* 心跳调用：run 上挂采样环。now 可注入便于测试；间隔不足跳过不堆积。 */
+function v919Sample(run,now,force){
+  if(!run)return null;
+  now=(typeof now==='number')?now:Date.now();
+  if(!run._v919)run._v919={samples:[],dropped:0,lastAt:0};
+  var st=run._v919;
+  if(!force&&st.lastAt&&now-st.lastAt<V919_SAMPLE_MIN_MS)return null;
+  st.lastAt=now;
+  var ls=v919LsStats();
+  var s={at:now,heap:v919HeapBytes(),lsKeys:ls.keys,lsBytes:ls.bytes,
+    lsTruncated:!!ls.truncated,
+    errors:(run.cl&&run.cl.modelFails)?run.cl.modelFails.length:null,
+    tools:run.toolLog?run.toolLog.length:null,
+    phase:run.phase||''};
+  st.samples.push(s);
+  if(st.samples.length>V919_SAMPLE_MAX){
+    st.dropped+=st.samples.length-V919_SAMPLE_MAX;
+    st.samples=st.samples.slice(-V919_SAMPLE_MAX);}
+  return s}
+function v919Stats(vals){
+  var v=vals.filter(function(x){return typeof x==='number'&&isFinite(x)});
+  if(!v.length)return null;
+  var sum=0,peak=v[0];
+  v.forEach(function(x){sum+=x;if(x>peak)peak=x});
+  var q=Math.max(1,Math.floor(v.length/4));
+  function avg(a){var t=0;a.forEach(function(x){t+=x});return t/a.length}
+  var head=avg(v.slice(0,q)),tail=avg(v.slice(-q));
+  return {count:v.length,peak:peak,avg:Math.round(sum/v.length),
+    headAvg:Math.round(head),tailAvg:Math.round(tail),
+    trendPct:head>0?Math.round((tail-head)*100/head):null}}
+/* 采样汇总：样本不足/无 heap API 明示 UNVERIFIED；持续增长只标疑似，
+ * 不凭 JS heap 单指标断言泄漏（GC 时机未知）。 */
+function v919ResourceSummary(run){
+  var st=run&&run._v919;
+  if(!st||!st.samples.length)
+    return {state:'UNVERIFIED',samples:0,reason:'无资源采样记录',
+      text:'资源采样 UNVERIFIED：无采样记录（任务未走心跳或过短）'};
+  var ss=st.samples,heap=v919Stats(ss.map(function(s){return s.heap})),
+      ls=v919Stats(ss.map(function(s){return s.lsBytes})),
+      span=ss[ss.length-1].at-ss[0].at;
+  var growth=!!(heap&&heap.count>=V919_GROWTH_MIN_SAMPLES
+    &&heap.trendPct!==null&&heap.trendPct>=V919_GROWTH_PCT);
+  var parts=['采样 '+ss.length+' 点，跨度 '+Math.round(span/1000)+' 秒'
+    +(st.dropped?'，环形丢弃最旧 '+st.dropped+' 点':'')];
+  if(heap)parts.push('JS heap 峰值 '+Math.round(heap.peak/1048576*10)/10
+    +'MB 均值 '+Math.round(heap.avg/1048576*10)/10+'MB 趋势 '
+    +(heap.trendPct===null?'未知':(heap.trendPct>=0?'+':'')+heap.trendPct+'%')
+    +(growth?'（疑似持续增长，须结合真机 PSS/线程/FD 复核，不单凭此断言泄漏）':''));
+  else parts.push('JS heap UNVERIFIED（本机无 performance.memory，不编造）');
+  if(ls)parts.push('localStorage 占用峰值约 '+Math.round(ls.peak/1024)+'KB');
+  var last=ss[ss.length-1];
+  if(last.errors!==null)parts.push('模型失败累计 '+last.errors+' 次');
+  return {state:heap?'MEASURED':'UNVERIFIED',samples:ss.length,
+    dropped:st.dropped,spanMs:span,heap:heap,ls:ls,
+    growthSuspect:growth,text:parts.join('；')}}
+/* 清理计划：被引用（referenced）永不删；其余按最旧先删直到满足
+ * 个数/字节/年龄上限。保护后仍超限如实 overCapAfter，不为达标删引用。
+ * items: [{id,bytes,at,referenced}]，opts:{maxCount,maxBytes,maxAgeMs,now}，
+ * 上限 <=0/缺省=不限。返回删除/保留/保护名单与预计释放字节。 */
+function v919CleanupPlan(items,opts){
+  opts=opts||{};var now=opts.now||Date.now();
+  var list=(items||[]).filter(function(x){return x&&x.id}).slice()
+    .sort(function(a,b){return (a.at||0)-(b.at||0)});
+  var total=0;list.forEach(function(x){total+=x.bytes||0});
+  function over(remain,bytes,oldest){
+    if(opts.maxCount>0&&remain>opts.maxCount)return true;
+    if(opts.maxBytes>0&&bytes>opts.maxBytes)return true;
+    if(opts.maxAgeMs>0&&oldest!==null&&now-oldest>opts.maxAgeMs)return true;
+    return false}
+  var del=[],keep=[],prot=[],freed=0,remain=list.length,bytes=total;
+  var oldestKept=null;
+  /* 先定保留集：引用必保；从最旧开始试删，删到不超限为止 */
+  var toDelete={};
+  for(var i=0;i<list.length;i++){
+    var x=list[i];
+    var oldest=null;
+    for(var j=i;j<list.length;j++)if(!toDelete[list[j].id]){
+      oldest=list[j].at||0;break}
+    if(!over(remain,bytes,oldest))break;
+    if(x.referenced)continue;
+    toDelete[x.id]=1;remain--;bytes-=x.bytes||0;freed+=x.bytes||0;}
+  list.forEach(function(x){
+    if(toDelete[x.id])del.push(x.id);
+    else{keep.push(x.id);if(x.referenced)prot.push(x.id);
+      if(oldestKept===null)oldestKept=x.at||0}});
+  return {deleteIds:del,keepIds:keep,protectedIds:prot,freedBytes:freed,
+    overCapAfter:over(keep.length,bytes,oldestKept),
+    reason:over(keep.length,bytes,oldestKept)
+      ?'被引用项保护后仍超上限，未为达标删除引用':'清理后满足上限'}}
+/* 快照清理 keep 计算：保留最近 keepRecent 个 + 全部被引用快照。
+ * idsOldToNew 为 snapshotList 顺序（旧→新）；返回实际传给桥的 keep
+ * 与被保护名单。引用不在列表中明示 missing，不假装保护成功。 */
+function v919SnapKeep(idsOldToNew,referencedIds,keepRecent){
+  var ids=idsOldToNew||[],refs=(referencedIds||[]).filter(Boolean);
+  var keep=Math.max(0,keepRecent||0),prot=[],missing=[];
+  refs.forEach(function(id){
+    var idx=ids.indexOf(id);
+    if(idx<0){missing.push(id);return}
+    prot.push(id);
+    var need=ids.length-idx;   /* 保留到该快照所需的 keep */
+    if(need>keep)keep=need;});
+  return {keep:keep,protectedIds:prot,missingIds:missing,
+    deleteCount:Math.max(0,ids.length-keep)}}
+/* 故障分类：把已观测信号归到任务书故障注入类别并给出处置口径。
+ * 只分类不判定成功；未知信号 UNKNOWN，不猜。 */
+var V919_FAULTS={
+  model_timeout:{label:'模型接口超时',action:'安全停止/受控重试，不误报成功'},
+  sse_disconnect:{label:'SSE 中途断开',action:'标分段来源续接或停，不拼假连续答案'},
+  gateway_restart:{label:'Magpie 服务重启',action:'健康门单飞复查后恢复'},
+  tunnel_down:{label:'Cloudflare Tunnel 断开',action:'故障域 TUNNEL，明示不可达'},
+  disk_full:{label:'磁盘空间不足',action:'写入失败明示未保存，不假成功'},
+  build_crash:{label:'构建进程异常退出',action:'无退出码标 UNVERIFIED，不当构建成功'},
+  install_fail:{label:'安装器返回失败',action:'错误码分开，不洗 partial'},
+  device_disconnect:{label:'设备断开',action:'BLOCKED 明示，不拿模拟充真机'},
+  target_crash:{label:'目标 APK 启动闪退',action:'判 FAILED，归档日志，有限修复'},
+  archive_fail:{label:'证据归档失败',action:'S5.7 FAIL，doneAllowed 阻断'},
+  process_killed:{label:'应用进程被杀',action:'检查点恢复，未知副作用先核查不重放'},
+  system_reboot:{label:'系统重启',action:'恢复三分类，需确认不自动续'}};
+function v919FaultClassify(code){
+  var f=V919_FAULTS[code];
+  if(!f)return {code:'UNKNOWN',label:'未知故障',action:'保守停止并明示，不猜测'};
+  return {code:code,label:f.label,action:f.action}}
+/* 10.0.0 最终定版（任务书第八部分）：功能冻结，只做质量门禁。
+ * 六大验收类别 A-F + 十项硬门禁 + 评分维度。缺真机/LIVE/正式签名
+ * 证据如实 BLOCKED/NOT_TESTED，评分再高不越硬门禁，不宣称正式发布。 */
+var V1000_VERSION='10.0.0';
+var V1000_CATEGORIES={
+  A:'核心功能',B:'AI 引擎',C:'长任务',D:'APK 开发',E:'运行验证',F:'稳定性'};
+var V1000_SCORE_DIMS=[
+  ['functionRegression','功能保留与回归',20],
+  ['stateEvidence','状态和证据一致性',15],
+  ['longTask','长任务与恢复',15],
+  ['aiNetwork','AI 请求与网络稳定性',15],
+  ['apkLoop','APK 修改编译安装闭环',20],
+  ['deviceStability','真机和长期稳定性',15]];
+function v1000State(s){
+  s=String(s||'').toUpperCase();
+  return ['PASS','FAIL','BLOCKED','NOT_TESTED','NOT_APPLICABLE','UNVERIFIED']
+    .indexOf(s)>=0?s:'NOT_TESTED'}
+/* 类别判定：PASS 必须带证据；缺证据降 UNVERIFIED，不假 PASS */
+function v1000Categories(input){
+  input=input||{};
+  return Object.keys(V1000_CATEGORIES).map(function(id){
+    var r=input[id]||{},state=v1000State(r.state);
+    if(state==='PASS'&&!r.evidence)state='UNVERIFIED';
+    if(state==='NOT_APPLICABLE'&&!r.reason)state='UNVERIFIED';
+    return{id:id,label:V1000_CATEGORIES[id],state:state,
+      evidence:String(r.evidence||'').slice(0,300),
+      reason:String(r.reason||'').slice(0,200)}})}
+/* 十项硬门禁（任务书第八部分四）：任一不满足不得宣布正式稳定发布 */
+function v1000HardGate(input){
+  input=input||{};var blockers=[];
+  if((input.p0||0)>0)blockers.push('1.未解决 P0 '+input.p0);
+  if((input.p1||0)>0&&!input.p1RiskApproved)
+    blockers.push('1.未解决 P1 且无批准风险说明 '+input.p1);
+  if(input.falseSuccessPath)blockers.push('2.存在假成功/假完成路径');
+  if(input.recoveryMayRepeatSideEffect)
+    blockers.push('3.任务恢复可能重复执行未确认副作用');
+  if(v1000State(input.apkLoopDevice)!=='PASS')
+    blockers.push('4.核心 APK 修改/构建/安装链路未真机验证：'
+      +v1000State(input.apkLoopDevice));
+  if(v1000State(input.formalSignature)!=='PASS')
+    blockers.push('5.正式签名/产物校验未通过：'
+      +v1000State(input.formalSignature));
+  if(v1000State(input.dataMigration)!=='PASS')
+    blockers.push('6.关键数据迁移未验证：'+v1000State(input.dataMigration));
+  if(v1000State(input.deviceRequired)!=='PASS')
+    blockers.push('7.必需真机测试未执行：'+v1000State(input.deviceRequired));
+  if(v1000State(input.magpieTunnel)!=='PASS')
+    blockers.push('8.Magpie/Tunnel 真实链路未测：'
+      +v1000State(input.magpieTunnel));
+  if(input.longRunSevereFault)blockers.push('9.长时间测试严重故障未解释');
+  if(input.reportArchiveMismatch)blockers.push('10.交付报告与证据归档不一致');
+  return{state:blockers.length?'BLOCKED':'PASS',blockers:blockers,
+    formalReleaseAllowed:blockers.length===0,
+    note:blockers.length?'硬门禁阻断：可交验收，不得宣称 10.0.0 正式稳定发布'
+      :'硬门禁全过，可进入正式发布'}}
+/* 评分：各维 0..满分钳制，缺失按 0 不编造；评分不代替硬门禁 */
+function v1000Score(input){
+  input=input||{};var total=0,max=0,rows=V1000_SCORE_DIMS.map(function(d){
+    var v=Number(input[d[0]]);if(!isFinite(v))v=0;
+    v=Math.max(0,Math.min(d[2],v));total+=v;max+=d[2];
+    return{key:d[0],label:d[1],score:v,max:d[2]}});
+  return{rows:rows,total:total,max:max,
+    tier:total>=95?'95-100 正式稳定版质量目标（仍须硬门禁）'
+      :total>=90?'90-94 候选版本':total>=80?'80-89 仍需整改':'80 以下不进下一阶段'}}
+function v1000FinalReport(input){
+  input=input||{};
+  var cats=v1000Categories(input.categories||{}),
+      gate=v1000HardGate(input.gate||{}),
+      score=v1000Score(input.scores||{});
+  var md=['## 10.0.0 最终验收门禁',
+    '- 版本：'+V1000_VERSION+'/code186（功能冻结，只修缺陷/兼容/性能/发布）',
+    '- 六大类别：'+cats.map(function(c){
+      return c.id+' '+c.label+'='+c.state}).join('；'),
+    '- 硬门禁：'+gate.state+(gate.blockers.length
+      ?' 阻断：'+gate.blockers.join('；'):''),
+    '- 评分：'+score.total+'/'+score.max+'（'+score.tier+'；评分不代替硬门禁）',
+    '- 结论：'+gate.note].join('\n');
+  return{categories:cats,gate:gate,score:score,markdown:md}}
 // 自主闭环提示词（v3.9.3 瘦身：此前近千行 loop 引擎从未接线，
 // 外部调用只有 agent.js 的 Loop34.loopSystemPrompt(轮数上限)，其余为死代码
 // 已删除，只保留提示词本身。闭环执行由 Agent 按此协议串行完成，

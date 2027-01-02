@@ -155,6 +155,11 @@ function clVerdict(name,text,status){
   if(name==='install_apk'||name==='launch_app'){
     /* 9.1.3: 闪退证据（崩溃段/启动 FAILED）必须 fail，旧 partial 文本也不当成功 */
     if(typeof v913CrashInText==='function'&&v913CrashInText(text))return 'fail';
+    /* 9.1.5: install 工具 verified 只是步骤成功，最终验收 doneAllowed=true
+     * 才计闭环 pass；doneAllowed=false/缺失一律非证据，不提升项目完成。
+     * launch_app 只验启动步骤本身，verified 可计 launch pass。 */
+    if(name==='install_apk')
+      return bad?'fail':(verified&&/doneAllowed=true/.test(text))?'pass':'';
     return bad?'fail':verified?'pass':''}
   if(name==='validate_changes'||name==='test_script')
     return bad?'fail':verified?'pass':'';
@@ -226,10 +231,18 @@ function clObserve(s,name,args,result,status){
       s.v913.lastKey=key;s.v913.modsAtLastCrash=s.mods.length;
       clCap(s.log,'v913根因 '+crash.category+' 置信'+s.v913.rootCause.confidence
         +' 决策'+s.v913.decision,200);
-    }else if(status==='verified'){
+    }else if(status==='verified'&&(name==='launch_app'||/doneAllowed=true/.test(text))){
       s.v913.attempts.push({rootCauseKey:s.v913.lastKey||'',failed:false,result:'PASS',at:Date.now()});
       s.v913.stop=false;s.v913.decision='CONTINUE';
     }
+  }
+  if(name==='install_apk'){
+    var _dm=text.match(/doneAllowed=(true|false)/),_om=text.match(/operationId=(\S+)/),
+        _am=text.match(/S5\.7结果归档: (\S+) sha256=([0-9a-f]{64})/);
+    s.finalAcceptance={doneAllowed:_dm?_dm[1]==='true':null,
+      operationId:_om?_om[1]:'',archiveRef:_am?_am[1]:'',
+      archiveSha256:_am?_am[2]:'',at:Date.now(),
+      blockers:(text.match(/^阻断: .*$/gm)||[]).map(function(x){return x.slice(4)})};
   }
   var kind=CL_CHECKS[name],v=kind?clVerdict(name,text,status):'';
   if(!v)return;

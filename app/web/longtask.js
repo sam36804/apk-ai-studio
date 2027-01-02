@@ -65,9 +65,11 @@ function ltToolRun(run,n,exec){
     :{category:'other_write',readOnly:!toolIsWrite(n.name)};
   var opId=(typeof v9017OperationId==='function')
     ?v9017OperationId(run.taskId,run.step,n.name,n.args):'';
-  n.operationId=opId;
+  n.operationId=opId;run.currentOperationId=opId;
+  n.stepId=(typeof v916StepId==='function')?v916StepId(run.taskId,run.step):'';
   try{var begin=ltCall('toolBegin',Object.assign({id:run.taskId,callId:key,name:n.name,
-      args:n.call.function.arguments,operationId:opId,category:cls.category},
+      args:n.call.function.arguments,operationId:opId,category:cls.category,
+      stepId:n.stepId,attempt:run.retryCount||0},
       ltToolSpec(n.name,n.args)));
     if(begin&&begin.duplicate){
       if(begin.action==='REUSE')
@@ -78,13 +80,17 @@ function ltToolRun(run,n,exec){
         '确认未生效并换一步再重做，不要直接重复。')}}
   catch(e){return Promise.resolve('ERROR: 工具台账写入失败，未执行 '+n.name+'：'+e.message)}
   ltMove(run,'WAITING_TOOL');
-  function end(text,tier){ltNote(run,'toolEnd',{callId:key,tier:tier,
-    ok:tier==='verified',result:aiRedact(text)})}
+  function end(text,tier){var okEnd=ltNote(run,'toolEnd',{callId:key,tier:tier,
+    ok:tier==='verified',result:aiRedact(text)});run.currentOperationId='';return okEnd}
   return exec().then(function(r){
     var text=String(r),pr=parseResult(text);
     packCount(run,n.name,pr,text);
     var tier=(typeof v9014ToolTier==='function')?v9014ToolTier(text):pr.status;
-    end(text,tier);if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,tier,text);
+    var endOk=end(text,tier);
+    if(!endOk){run._ltFailed=true;
+      return 'ERROR: 工具已执行但台账结果写入失败，结果未知（operationId='+opId+
+        '），不要直接重复执行，先核查现状。原结果摘要：'+text.slice(0,500)}
+    if(typeof v9SeqToolObserved==='function')v9SeqToolObserved(run,n.name,tier,text);
     if(n.name==='pack_apk'){
       var m=text.match(/产物路径: (.+)/);
       if(m&&tier!=='failed')ltNote(run,'artifact',{path:m[1].trim(),kind:'apk'})}
@@ -95,15 +101,18 @@ function ltToolRun(run,n,exec){
 /* ---- 检查点 ---- */
 function ltCheckpoint(run,msgs,boundary){
   if(typeof v9SeqCheckpoint==='function')v9SeqCheckpoint(run,msgs,boundary);
-  if(!ltOn()||!run.taskId)return;
+  if(!ltOn()||!run.taskId)return false;
   ltSyncPlan(run);
   var ckData={step:run.step,msgs:sanitizeCheckpointMsgs(msgs),
     toolLog:run.toolLog.slice(-100),snapId:run.snapId,model:run.cfg.model,modelSwitches:run.modelSwitches,
     ledger:run.ledger,cl:run.cl,plan:ltPlan(run),since:run.ltSince,workMode:run.workMode,injects:run.pendingInject.slice()};
   if(typeof v9017CheckpointEnvelope==='function')
     ckData=v9017CheckpointEnvelope(run,msgs,boundary,ckData);
-  ltNote(run,'checkpoint',{boundary:boundary,data:ckData});
-  ltNote(run,'update',{model:run.cfg.model,current_step:'第 '+run.step+' 步'})}
+  if(typeof v916CheckpointFields==='function')
+    ckData=v916CheckpointFields(run,ckData);
+  var ckOk=ltNote(run,'checkpoint',{boundary:boundary,data:ckData});
+  ltNote(run,'update',{model:run.cfg.model,current_step:'第 '+run.step+' 步'});
+  return ckOk}
 /* 计划按工作区存，上一个任务留下的不算本任务的 */
 function ltPlan(run){var p=taskPlanV35();return p&&Array.isArray(p.steps)&&p.createdAt>=run.ltSince?p:null}
 function ltModelEvent(run,rec){
@@ -160,7 +169,19 @@ function ltHydrate(t){
       plan=v9017RecoveryPlan({status:rp.status,ws:rp.workspace},d,
         rp.unknownOps||[],(typeof wsPath!=='undefined')?wsPath:'');
     if(plan&&plan.action==='none'){toast('恢复核查：'+plan.reason);return t}
-    if(plan&&(plan.action==='needs_recovery'||plan.action==='verify_first'))
+    if(typeof v916RecoveryClass==='function'){
+      var rc=v916RecoveryClass({status:rp.status,
+        unknownOps:(rp.unknownOps||[]).length,
+        workspaceExists:rp.workspace?rp.workspaceExists!==false:true,
+        workspaceMismatch:!!(plan&&plan.action==='needs_recovery'),
+        checkpointValid:true});
+      if(rc.classification==='UNRECOVERABLE'){
+        toast('恢复核查：'+rc.reason);return t}
+      if(rc.classification==='NEEDS_CONFIRMATION'){
+        toast('恢复核查（需确认）：'+rc.reason);
+        if(typeof confirm==='function'&&
+           !confirm(rc.reason+'\n仍要恢复并先核查未知操作吗？'))return t}}
+    else if(plan&&(plan.action==='needs_recovery'||plan.action==='verify_first'))
       toast('恢复核查：'+plan.reason);
   }catch(e){}
   var r=ltRecover(t.taskId,d);
@@ -177,7 +198,8 @@ function ltHydrate(t){
 /* 任务结束。用户停止=暂停，可继续；请求失败=暂停，不等于任务失败 */
 function ltFinish(run,finalText,disp){
   if(!ltOn()||!run.taskId)return;
-  if(run.discard)ltMove(run,'CANCELLED','用户清空对话');
+  if(run.cancelRequested)ltMove(run,'CANCELLED','用户取消任务（不可续跑）');
+  else if(run.discard)ltMove(run,'CANCELLED','用户清空对话');
   else if(!disp.keep){
     if(run.ltStatus==='WAITING_TOOL'||run.ltStatus==='RECOVERING')ltMove(run,'RUNNING');
     /* 9.0.14: 答完先 VERIFYING，证据门异步定稿终态，不直接 SUCCEEDED */
@@ -200,7 +222,7 @@ function taskDeadlineMs(){var n=parseFloat(lsGet('apkstudio_task_deadline_h'));r
 function pauseAgent(){
   if(!agentRun||agentRun.finished||agentRun.stopping){toast('当前没有运行中的任务');return}
   if(agentRun.paused){toast('任务已经暂停');return}
-  agentRun.pauseRequested=true;if(typeof v9SeqPause==='function')v9SeqPause(agentRun);toast('当前这一步完成后暂停')}
+  agentRun.pauseRequested=true;if(typeof v9SeqPause==='function')v9SeqPause(agentRun);toast('当前这一步完成后暂停（检查点落盘后才显示已暂停）')}
 function resumeAgent(){
   if(agentRun&&agentRun.paused&&agentRun.resume){if(typeof v9SeqResume==='function')v9SeqResume(agentRun);agentRun.resume();return}
   if(agentRun&&agentRun.pauseRequested){agentRun.pauseRequested=false;toast('已取消暂停');return}
@@ -374,7 +396,7 @@ function clNudge(run,msgs,content){
 /* 任务结束（含暂停和停止）时按账本出交付报告 */
 function clFinish(run,finalText,disp){
   if(run.discard)return;
-  var s=run.cl,ctx={snapId:run.snapId,plan:(ltPlan(run)||{}).steps,review:run.reviewVerdict};
+  var s=run.cl,ctx={snapId:run.snapId,plan:(ltPlan(run)||{}).steps,review:run.reviewVerdict,resourceSummary:run.resourceSummary};
   var result=clResult(s,clStages(s,ctx)),open=clOpenFailures(s);
   run.clResult=result;run.clStages=clStages(s,ctx);
   var report=aiRedact(clReport(s,ctx));run.clReportText=report;run.clFinalText=finalText;

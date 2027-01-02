@@ -1,0 +1,3238 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "tools/bridge_manifest.py",
+  "bridgeObjectName": "AndroidBridge",
+  "entryClass": "com.lvmancang.apkaistudio.Bridge",
+  "inheritanceChain": [
+    "Bridge",
+    "BridgeMiscUpdate",
+    "BridgeAnalysis",
+    "BridgeDexTools",
+    "BridgeSnapshot",
+    "BridgeInstall",
+    "BridgeManifestDexEdit",
+    "BridgeShellSandbox",
+    "BridgeBundle",
+    "BridgeCapture",
+    "BridgePlugin",
+    "BridgeSearchFiles",
+    "BridgePack",
+    "BridgeWorkspaceFiles",
+    "BridgeWorkspaceOpen",
+    "BridgeDevice",
+    "BridgeMcpHttp",
+    "BridgeCore"
+  ],
+  "counts": {
+    "jsExposedSignatures": 139,
+    "jsExposedUniqueNames": 138,
+    "overloadNames": [
+      "callAsync"
+    ],
+    "dispatchOnlySignatures": 29,
+    "dispatchHandledNames": 112,
+    "dispatchKnownNames": 112,
+    "directJsNames": 52,
+    "bridgeCallJsNames": 100,
+    "annotationTextOccurrencesInChain": 142,
+    "strayAnnotations": 0
+  },
+  "countExplanation139vs142": "139 = 带 @JavascriptInterface 的 public 方法签名数（含 callAsync 两个重载，唯一名 138），反射 Bridge.getMethods() 实测一致。142 = v9.1.0 MainActivity.java 中 '@JavascriptInterface' 文本出现次数：139 个真注解 + 1 个错位注解（曾落在包私有 confirmSandboxTreeDead(Process,...) 上，非 public、参数不可 JS 转换，WebView 本就不暴露，v9.1.3 已移除）+ 2 处注释提及。v9.1.1 拆分后文本出现 143（BridgeCore 类头注释多 1 处提及）。runShellSandboxed 两重载历来无注解、只走 dispatch，不是差异项。",
+  "methods": [
+    {
+      "jsName": "activeSnapshotInfo",
+      "signature": "activeSnapshotInfo()",
+      "declaringClass": "BridgeCore",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "aiMemoryRebuild",
+      "signature": "aiMemoryRebuild(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "analyzeApk",
+      "signature": "analyzeApk(String)",
+      "declaringClass": "BridgeWorkspaceOpen",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "analyzeWorkspace",
+      "signature": "analyzeWorkspace(String)",
+      "declaringClass": "BridgeWorkspaceOpen",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "appAction",
+      "signature": "appAction(String,String,String)",
+      "declaringClass": "BridgeSearchFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "action",
+        "pkg",
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "appIconInfo",
+      "signature": "appIconInfo(String)",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "arscReplace",
+      "signature": "arscReplace(String,String,String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "oldS",
+        "newS"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "arscStrings",
+      "signature": "arscStrings(String,String,int)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "keyword",
+        "limit"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "backupCapture",
+      "signature": "backupCapture(String,String,String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "taskId",
+        "txId",
+        "path",
+        "tool"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "backupCleanup",
+      "signature": "backupCleanup()",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "backupKeep",
+      "signature": "backupKeep(String,String,boolean)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "taskId",
+        "txId",
+        "keep"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "backupList",
+      "signature": "backupList(String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "taskId"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "backupMark",
+      "signature": "backupMark(String,String,String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "taskId",
+        "txId",
+        "path",
+        "state"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "backupRollback",
+      "signature": "backupRollback(String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "taskId",
+        "txId"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "backupStatus",
+      "signature": "backupStatus()",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "buildHistory",
+      "signature": "buildHistory(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "callAsync",
+      "signature": "callAsync(String,String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "id",
+        "method",
+        "argsJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "callAsync",
+      "signature": "callAsync(String,String,String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "id",
+        "method",
+        "argsJson",
+        "kind"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "callAsyncMode",
+      "signature": "callAsyncMode(String,String,String,String,String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "id",
+        "method",
+        "argsJson",
+        "kind",
+        "workMode",
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "cancelAgentCalls",
+      "signature": "cancelAgentCalls()",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "cancelCall",
+      "signature": "cancelCall(String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "cancelCallsByKind",
+      "signature": "cancelCallsByKind(String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "kind"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "captureBundleCreate",
+      "signature": "captureBundleCreate(String,String,String)",
+      "declaringClass": "BridgeBundle",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "taskType",
+        "taskText",
+        "notes"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureBundleList",
+      "signature": "captureBundleList()",
+      "declaringClass": "BridgeBundle",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureBundleMarkDeleted",
+      "signature": "captureBundleMarkDeleted(String)",
+      "declaringClass": "BridgeBundle",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "itemId"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureBundleTemplateGet",
+      "signature": "captureBundleTemplateGet()",
+      "declaringClass": "BridgeBundle",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureBundleTemplateSave",
+      "signature": "captureBundleTemplateSave(String,boolean)",
+      "declaringClass": "BridgeBundle",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "template",
+        "reset"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureClearImport",
+      "signature": "captureClearImport()",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureExecute",
+      "signature": "captureExecute(String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "payloadJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureImport",
+      "signature": "captureImport(String,String,String,String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "text",
+        "modeIgnored",
+        "pkg",
+        "ver"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureLocate",
+      "signature": "captureLocate(String,String,String,String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "host",
+        "pathsJson",
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "capturePlan",
+      "signature": "capturePlan(String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "payloadJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "capturePull",
+      "signature": "capturePull(String,String,String,String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "itemId",
+        "mode",
+        "pkg",
+        "ver"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "capturePullConfirm",
+      "signature": "capturePullConfirm(boolean)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "boolean"
+      ],
+      "parameterNames": [
+        "confirm"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureQuery",
+      "signature": "captureQuery(String,String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "tool",
+        "argsJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureRecords",
+      "signature": "captureRecords()",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureRevoke",
+      "signature": "captureRevoke(String)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "recordId"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureServerGet",
+      "signature": "captureServerGet()",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "captureServerSave",
+      "signature": "captureServerSave(String,String,boolean)",
+      "declaringClass": "BridgeCapture",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "baseUrl",
+        "token",
+        "clearToken"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "抓包控制"
+    },
+    {
+      "jsName": "clearActiveSnapshot",
+      "signature": "clearActiveSnapshot()",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "clearActiveSnapshotIf",
+      "signature": "clearActiveSnapshotIf(String,String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id",
+        "owner"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "compareApk",
+      "signature": "compareApk(String,String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "a",
+        "b"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "crashAnalyze",
+      "signature": "crashAnalyze(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "deleteProject",
+      "signature": "deleteProject(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "deviceInfo",
+      "signature": "deviceInfo()",
+      "declaringClass": "BridgePack",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "dexContext",
+      "signature": "dexContext(String,String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "className"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "dexIndex",
+      "signature": "dexIndex(String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "dexReplace",
+      "signature": "dexReplace(String,String,String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "oldS",
+        "newS"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "dexReplaceForce",
+      "signature": "dexReplaceForce(String,String,String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "oldS",
+        "newS"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "dexSearch",
+      "signature": "dexSearch(String,String,String)",
+      "declaringClass": "BridgeSearchFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "apkPath",
+        "keyword",
+        "mode"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "dexXref",
+      "signature": "dexXref(String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "kind",
+        "query"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "diagnoseExport",
+      "signature": "diagnoseExport(String)",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "taskSummary"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "fileOp",
+      "signature": "fileOp(String,String,String)",
+      "declaringClass": "BridgeSearchFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "op",
+        "path",
+        "arg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "finalAcceptance",
+      "signature": "finalAcceptance(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "flightClear",
+      "signature": "flightClear()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "flightExport",
+      "signature": "flightExport()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "flightLogJs",
+      "signature": "flightLogJs(String,String)",
+      "declaringClass": "BridgeDevice",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "cat",
+        "msg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "flightStatus",
+      "signature": "flightStatus()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "heavyIsolation",
+      "signature": "heavyIsolation(String,String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "argsJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "httpCancel",
+      "signature": "httpCancel(String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "void",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "httpGet",
+      "signature": "httpGet(String,String,String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "url",
+        "headersJson",
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "httpOptions",
+      "signature": "httpOptions(String,String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "id",
+        "optionsJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "httpPost",
+      "signature": "httpPost(String,String,String,String)",
+      "declaringClass": "BridgeMiscUpdate",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "url",
+        "headersJson",
+        "body",
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "httpPostStream",
+      "signature": "httpPostStream(String,String,String,String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "url",
+        "headersJson",
+        "body",
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "imageDataUrl",
+      "signature": "imageDataUrl(String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "installApk",
+      "signature": "installApk(String,String,boolean)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "path",
+        "pkg",
+        "uninstallFirst"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "isPersonalBuild",
+      "signature": "isPersonalBuild()",
+      "declaringClass": "BridgeMiscUpdate",
+      "returnType": "boolean",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "keepAlive",
+      "signature": "keepAlive(boolean)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "void",
+      "parameterTypes": [
+        "boolean"
+      ],
+      "parameterNames": [
+        "on"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "launchApp",
+      "signature": "launchApp(String)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "listApps",
+      "signature": "listApps()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "listDir",
+      "signature": "listDir(String)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "listProjects",
+      "signature": "listProjects()",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "logcat",
+      "signature": "logcat(String,int)",
+      "declaringClass": "BridgePack",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "pkg",
+        "lines"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "lsposedPluginList",
+      "signature": "lsposedPluginList()",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "lsposedPluginListEx",
+      "signature": "lsposedPluginListEx()",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "lsposedPluginSave",
+      "signature": "lsposedPluginSave(String)",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "text"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "lsposedPluginSyncRetry",
+      "signature": "lsposedPluginSyncRetry()",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "lsposedScopeRequest",
+      "signature": "lsposedScopeRequest(String)",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "lsposedScopeStatus",
+      "signature": "lsposedScopeStatus(String)",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "makePlugin",
+      "signature": "makePlugin(String,String,String,String)",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "name",
+        "targetPkg",
+        "cls",
+        "method"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "manifestEdit",
+      "signature": "manifestEdit(String,String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "json"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "manifestInfo",
+      "signature": "manifestInfo(String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "mcpRemoteGet",
+      "signature": "mcpRemoteGet()",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "mcpRemoteJsReady",
+      "signature": "mcpRemoteJsReady()",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "mcpRemoteResult",
+      "signature": "mcpRemoteResult(String,String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "reqKey",
+        "responseJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "mcpRemoteSave",
+      "signature": "mcpRemoteSave(String,String,String,boolean,boolean,boolean,int)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "boolean",
+        "boolean",
+        "boolean",
+        "int"
+      ],
+      "parameterNames": [
+        "baseUrl",
+        "hubToken",
+        "mcpToken",
+        "clearHub",
+        "clearMcp",
+        "enabled",
+        "pollSeconds"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "mcpRemoteSetEnabled",
+      "signature": "mcpRemoteSetEnabled(boolean)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [
+        "boolean"
+      ],
+      "parameterNames": [
+        "enabled"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "mergeSplits",
+      "signature": "mergeSplits(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "methodDetail",
+      "signature": "methodDetail(String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "cls",
+        "method"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "openBrowser",
+      "signature": "openBrowser(String)",
+      "declaringClass": "BridgeMiscUpdate",
+      "returnType": "void",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "url"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "openWorkspace",
+      "signature": "openWorkspace(String,String)",
+      "declaringClass": "BridgeWorkspaceOpen",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "apkPath",
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "openWorkspaceSplits",
+      "signature": "openWorkspaceSplits(String,String,String,boolean)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "apkPath",
+        "pkg",
+        "splitsJson",
+        "force"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "packApk",
+      "signature": "packApk(String,String,String,int)",
+      "declaringClass": "BridgePack",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "wsPath",
+        "outputName",
+        "newName",
+        "newCode"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "packApkEx",
+      "signature": "packApkEx(String,String,String,int,String,String,String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "int",
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "wsPath",
+        "outputName",
+        "newName",
+        "newCode",
+        "ksPath",
+        "ksPass",
+        "alias",
+        "keyPass"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "packApkOld",
+      "signature": "packApkOld(String,String,String,int)",
+      "declaringClass": "BridgePack",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "wsPath",
+        "outputName",
+        "newName",
+        "newCode"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "packVersion",
+      "signature": "packVersion(String,String,String,int)",
+      "declaringClass": "BridgePack",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "wsPath",
+        "oldName",
+        "newName",
+        "newCode"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "perfInfo",
+      "signature": "perfInfo()",
+      "declaringClass": "BridgeMiscUpdate",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "personalPrompt",
+      "signature": "personalPrompt()",
+      "declaringClass": "BridgeMiscUpdate",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "pickApk",
+      "signature": "pickApk()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "pickImage",
+      "signature": "pickImage()",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "readFile",
+      "signature": "readFile(String)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "readFileRange",
+      "signature": "readFileRange(String,long,int)",
+      "declaringClass": "BridgeShellSandbox",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "long",
+        "int"
+      ],
+      "parameterNames": [
+        "path",
+        "offset",
+        "length"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "readHex",
+      "signature": "readHex(String,long,int)",
+      "declaringClass": "BridgeShellSandbox",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "long",
+        "int"
+      ],
+      "parameterNames": [
+        "path",
+        "offset",
+        "length"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "recorderGenerate",
+      "signature": "recorderGenerate(String)",
+      "declaringClass": "BridgePlugin",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "eventsText"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "renameProject",
+      "signature": "renameProject(String,String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "path",
+        "newName"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "reopenMerge",
+      "signature": "reopenMerge(String,String)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "apkPath",
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "reopenWorkspace",
+      "signature": "reopenWorkspace(String,String)",
+      "declaringClass": "BridgeWorkspaceOpen",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "apkPath",
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "replaceIcon",
+      "signature": "replaceIcon(String,String)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "imagePath"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "replaceText",
+      "signature": "replaceText(String,String,String,int)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "path",
+        "expectedOld",
+        "replacement",
+        "expectedCount"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "requestAllFiles",
+      "signature": "requestAllFiles()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "resourceLookup",
+      "signature": "resourceLookup(String,String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "query"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "rootCheck",
+      "signature": "rootCheck()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "runShell",
+      "signature": "runShell(String,boolean)",
+      "declaringClass": "BridgeSearchFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "cmd",
+        "root"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "runShellTimeout",
+      "signature": "runShellTimeout(String,boolean,int)",
+      "declaringClass": "BridgeShellSandbox",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "boolean",
+        "int"
+      ],
+      "parameterNames": [
+        "cmd",
+        "root",
+        "sec"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    },
+    {
+      "jsName": "screenshot",
+      "signature": "screenshot(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "searchWorkspace",
+      "signature": "searchWorkspace(String,String)",
+      "declaringClass": "BridgeSearchFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "keyword"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "searchWorkspaceEx",
+      "signature": "searchWorkspaceEx(String,String,boolean,String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "boolean",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "keyword",
+        "regex",
+        "exts"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "secretGet",
+      "signature": "secretGet(String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "name"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "secretPut",
+      "signature": "secretPut(String,String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "name",
+        "value"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "setActiveSnapshot",
+      "signature": "setActiveSnapshot(String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "shareFile",
+      "signature": "shareFile(String)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "void",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "path"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "构建控制"
+    },
+    {
+      "jsName": "snapshotBegin",
+      "signature": "snapshotBegin(String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "label"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "snapshotChanges",
+      "signature": "snapshotChanges(String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "snapshotClean",
+      "signature": "snapshotClean(String,int)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "keep"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "snapshotCleanLimits",
+      "signature": "snapshotCleanLimits(String,int,long,long)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "int",
+        "long",
+        "long"
+      ],
+      "parameterNames": [
+        "ws",
+        "maxCount",
+        "maxTotalBytes",
+        "maxAgeMillis"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "snapshotList",
+      "signature": "snapshotList(String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "snapshotRollback",
+      "signature": "snapshotRollback(String,String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id",
+        "rel"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "snapshotScope",
+      "signature": "snapshotScope(String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "工作区"
+    },
+    {
+      "jsName": "startLogTail",
+      "signature": "startLogTail(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "void",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "startVoice",
+      "signature": "startVoice()",
+      "declaringClass": "BridgeMiscUpdate",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "stopLogTail",
+      "signature": "stopLogTail()",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "storageInfo",
+      "signature": "storageInfo()",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "应用信息"
+    },
+    {
+      "jsName": "taskExport",
+      "signature": "taskExport(String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "id"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "MCP/HTTP"
+    },
+    {
+      "jsName": "taskOp",
+      "signature": "taskOp(String,String)",
+      "declaringClass": "BridgeMcpHttp",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "op",
+        "argsJson"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "任务取消/查询"
+    },
+    {
+      "jsName": "testScript",
+      "signature": "testScript(String,String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "script"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "validateChanges",
+      "signature": "validateChanges(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "workbenchReport",
+      "signature": "workbenchReport(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "workspaceStats",
+      "signature": "workspaceStats(String)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "APK/DEX分析"
+    },
+    {
+      "jsName": "writeFile",
+      "signature": "writeFile(String,String)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "path",
+        "content"
+      ],
+      "annotation": "@JavascriptInterface",
+      "public": true,
+      "category": "文件读写"
+    }
+  ],
+  "dispatchOnly": [
+    {
+      "jsName": "applyEdits",
+      "dispatchSignature": "applyEdits(String,String,String)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "editsJson",
+        "expectedJson"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "arscConsistency",
+      "dispatchSignature": "arscConsistency(String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "ws"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "arscEntries",
+      "dispatchSignature": "arscEntries(String,int)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "limit"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "arscEntries",
+      "dispatchSignature": "arscEntries(String,int,int)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "int",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "limit",
+        "offset"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "arscEntryEdit",
+      "dispatchSignature": "arscEntryEdit(String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "resIdText",
+        "newValue"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "arscReplaceAnyLength",
+      "dispatchSignature": "arscReplaceAnyLength(String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "oldS",
+        "newS"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "arscStrings",
+      "dispatchSignature": "arscStrings(String,String,int,int)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "int",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "keyword",
+        "limit",
+        "offset"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "deepAnalysis",
+      "dispatchSignature": "deepAnalysis(String,String,String,String,int)",
+      "declaringClass": "BridgeAnalysis",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "mode",
+        "query",
+        "query2",
+        "limit"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "dexReplace",
+      "dispatchSignature": "dexReplace(String,String,String,boolean)",
+      "declaringClass": "BridgeManifestDexEdit",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "boolean"
+      ],
+      "parameterNames": [
+        "ws",
+        "oldS",
+        "newS",
+        "force"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "dexXref",
+      "dispatchSignature": "dexXref(String,String,String,int)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "kind",
+        "query",
+        "limit"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "dexkitQuery",
+      "dispatchSignature": "dexkitQuery(String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "mode",
+        "paramsJson"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "evidenceDeviceQuery",
+      "dispatchSignature": "evidenceDeviceQuery(String)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "pkg"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "installApk",
+      "dispatchSignature": "installApk(String,String,boolean,boolean)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "boolean",
+        "boolean"
+      ],
+      "parameterNames": [
+        "path",
+        "pkg",
+        "uninstallFirst",
+        "secondProbe"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "installApk",
+      "dispatchSignature": "installApk(String,String,boolean,boolean,Integer)",
+      "declaringClass": "BridgeInstall",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "boolean",
+        "boolean",
+        "Integer"
+      ],
+      "parameterNames": [
+        "path",
+        "pkg",
+        "uninstallFirst",
+        "secondProbe",
+        "smokeFlag"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "jadxDecompile",
+      "dispatchSignature": "jadxDecompile(String,String,String,String,String,int,int)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String",
+        "String",
+        "int",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "cls",
+        "method",
+        "signature",
+        "dexName",
+        "offset",
+        "maxChars"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "listAppsPage",
+      "dispatchSignature": "listAppsPage(String,int,int)",
+      "declaringClass": "BridgeDevice",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "int",
+        "int"
+      ],
+      "parameterNames": [
+        "query",
+        "offset",
+        "limit"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "previewEdits",
+      "dispatchSignature": "previewEdits(String)",
+      "declaringClass": "BridgeWorkspaceFiles",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "editsJson"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "runShellSandboxed",
+      "dispatchSignature": "runShellSandboxed(String,boolean,int,boolean)",
+      "declaringClass": "BridgeShellSandbox",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "boolean",
+        "int",
+        "boolean"
+      ],
+      "parameterNames": [
+        "cmd",
+        "root",
+        "sec",
+        "commit"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "runShellSandboxed",
+      "dispatchSignature": "runShellSandboxed(String,boolean,int,boolean,String)",
+      "declaringClass": "BridgeShellSandbox",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "boolean",
+        "int",
+        "boolean",
+        "String"
+      ],
+      "parameterNames": [
+        "cmd",
+        "root",
+        "sec",
+        "commit",
+        "wsArg"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "runShellTimeout",
+      "dispatchSignature": "runShellTimeout(String,boolean,int,String)",
+      "declaringClass": "BridgeShellSandbox",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "boolean",
+        "int",
+        "String"
+      ],
+      "parameterNames": [
+        "cmd",
+        "root",
+        "sec",
+        "wsArg"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "smaliExport",
+      "dispatchSignature": "smaliExport(String,String,String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "cls",
+        "method",
+        "signature",
+        "dexName"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "smaliPatch",
+      "dispatchSignature": "smaliPatch(String,String,String,String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "cls",
+        "method",
+        "signature",
+        "smali",
+        "dexName"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "smaliPatch",
+      "dispatchSignature": "smaliPatch(String,String,String,String,String,String,String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String",
+        "String",
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "cls",
+        "method",
+        "signature",
+        "smali",
+        "dexName",
+        "backend"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "smaliValidate",
+      "dispatchSignature": "smaliValidate(String)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String"
+      ],
+      "parameterNames": [
+        "text"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "snapshotBegin",
+      "dispatchSignature": "snapshotBegin(String,String,String)",
+      "declaringClass": "BridgeSnapshot",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "label",
+        "owner"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "snapshotEnd",
+      "dispatchSignature": "snapshotEnd(String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "snapshotEnd",
+      "dispatchSignature": "snapshotEnd(String,String,String)",
+      "declaringClass": "BridgeCore",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "String"
+      ],
+      "parameterNames": [
+        "ws",
+        "id",
+        "owner"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "trimMemory",
+      "dispatchSignature": "trimMemory()",
+      "declaringClass": "BridgeCore",
+      "returnType": "void",
+      "parameterTypes": [],
+      "parameterNames": [],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    },
+    {
+      "jsName": "unifiedSearch",
+      "dispatchSignature": "unifiedSearch(String,String,int)",
+      "declaringClass": "BridgeDexTools",
+      "returnType": "String",
+      "parameterTypes": [
+        "String",
+        "String",
+        "int"
+      ],
+      "parameterNames": [
+        "ws",
+        "keyword",
+        "limit"
+      ],
+      "annotation": null,
+      "public": true,
+      "access": "callAsync dispatch only（无 @JavascriptInterface，JS 不可直达）"
+    }
+  ],
+  "strayAnnotations": [],
+  "dispatch": {
+    "handledNames": [
+      "activeSnapshotInfo",
+      "aiMemoryRebuild",
+      "analyzeApk",
+      "analyzeWorkspace",
+      "appAction",
+      "applyEdits",
+      "arscConsistency",
+      "arscEntries",
+      "arscEntryEdit",
+      "arscReplace",
+      "arscReplaceAnyLength",
+      "arscStrings",
+      "backupCapture",
+      "backupCleanup",
+      "backupKeep",
+      "backupList",
+      "backupMark",
+      "backupRollback",
+      "backupStatus",
+      "buildHistory",
+      "buildLoopProfile",
+      "captureBundleCreate",
+      "captureBundleList",
+      "captureBundleMarkDeleted",
+      "captureBundleTemplateGet",
+      "captureBundleTemplateSave",
+      "captureClearImport",
+      "captureExecute",
+      "captureImport",
+      "captureLocate",
+      "capturePlan",
+      "capturePull",
+      "capturePullConfirm",
+      "captureQuery",
+      "captureRecords",
+      "captureRevoke",
+      "captureServerGet",
+      "captureServerSave",
+      "checkUpdate",
+      "clearActiveSnapshot",
+      "clearActiveSnapshotIf",
+      "compareApk",
+      "crashAnalyze",
+      "deepAnalysis",
+      "dexContext",
+      "dexIndex",
+      "dexReplace",
+      "dexReplaceForce",
+      "dexSearch",
+      "dexXref",
+      "dexkitQuery",
+      "downloadUpdate",
+      "evidenceDeviceQuery",
+      "evidenceFingerprint",
+      "fileOp",
+      "finalAcceptance",
+      "heavyIsolation",
+      "hookLifecycle",
+      "installApk",
+      "installUpdate",
+      "jadxDecompile",
+      "killConfirmForce",
+      "killConfirmStatus",
+      "launchApp",
+      "listApps",
+      "listAppsPage",
+      "listDir",
+      "listProjects",
+      "logcat",
+      "manifestEdit",
+      "manifestInfo",
+      "mergeSplits",
+      "methodDetail",
+      "modifyAcceptance",
+      "openWorkspace",
+      "openWorkspaceSplits",
+      "packApk",
+      "packApkEx",
+      "packVersion",
+      "previewEdits",
+      "readFile",
+      "readFileRange",
+      "readHex",
+      "reopenMerge",
+      "reopenWorkspace",
+      "replaceIcon",
+      "replaceText",
+      "resourceLookup",
+      "rootCheck",
+      "runShell",
+      "runShellSandboxed",
+      "runShellTimeout",
+      "screenshot",
+      "searchWorkspace",
+      "searchWorkspaceEx",
+      "smaliExport",
+      "smaliPatch",
+      "smaliValidate",
+      "snapshotBegin",
+      "snapshotChanges",
+      "snapshotClean",
+      "snapshotCleanLimits",
+      "snapshotEnd",
+      "snapshotList",
+      "snapshotRollback",
+      "snapshotScope",
+      "testScript",
+      "unifiedSearch",
+      "validateChanges",
+      "workbenchReport",
+      "workspaceStats",
+      "writeFile"
+    ],
+    "knownNames": [
+      "activeSnapshotInfo",
+      "aiMemoryRebuild",
+      "analyzeApk",
+      "analyzeWorkspace",
+      "appAction",
+      "applyEdits",
+      "arscConsistency",
+      "arscEntries",
+      "arscEntryEdit",
+      "arscReplace",
+      "arscReplaceAnyLength",
+      "arscStrings",
+      "backupCapture",
+      "backupCleanup",
+      "backupKeep",
+      "backupList",
+      "backupMark",
+      "backupRollback",
+      "backupStatus",
+      "buildHistory",
+      "buildLoopProfile",
+      "captureBundleCreate",
+      "captureBundleList",
+      "captureBundleMarkDeleted",
+      "captureBundleTemplateGet",
+      "captureBundleTemplateSave",
+      "captureClearImport",
+      "captureExecute",
+      "captureImport",
+      "captureLocate",
+      "capturePlan",
+      "capturePull",
+      "capturePullConfirm",
+      "captureQuery",
+      "captureRecords",
+      "captureRevoke",
+      "captureServerGet",
+      "captureServerSave",
+      "checkUpdate",
+      "clearActiveSnapshot",
+      "clearActiveSnapshotIf",
+      "compareApk",
+      "crashAnalyze",
+      "deepAnalysis",
+      "dexContext",
+      "dexIndex",
+      "dexReplace",
+      "dexReplaceForce",
+      "dexSearch",
+      "dexXref",
+      "dexkitQuery",
+      "downloadUpdate",
+      "evidenceDeviceQuery",
+      "evidenceFingerprint",
+      "fileOp",
+      "finalAcceptance",
+      "heavyIsolation",
+      "hookLifecycle",
+      "installApk",
+      "installUpdate",
+      "jadxDecompile",
+      "killConfirmForce",
+      "killConfirmStatus",
+      "launchApp",
+      "listApps",
+      "listAppsPage",
+      "listDir",
+      "listProjects",
+      "logcat",
+      "manifestEdit",
+      "manifestInfo",
+      "mergeSplits",
+      "methodDetail",
+      "modifyAcceptance",
+      "openWorkspace",
+      "openWorkspaceSplits",
+      "packApk",
+      "packApkEx",
+      "packVersion",
+      "previewEdits",
+      "readFile",
+      "readFileRange",
+      "readHex",
+      "reopenMerge",
+      "reopenWorkspace",
+      "replaceIcon",
+      "replaceText",
+      "resourceLookup",
+      "rootCheck",
+      "runShell",
+      "runShellSandboxed",
+      "runShellTimeout",
+      "screenshot",
+      "searchWorkspace",
+      "searchWorkspaceEx",
+      "smaliExport",
+      "smaliPatch",
+      "smaliValidate",
+      "snapshotBegin",
+      "snapshotChanges",
+      "snapshotClean",
+      "snapshotCleanLimits",
+      "snapshotEnd",
+      "snapshotList",
+      "snapshotRollback",
+      "snapshotScope",
+      "testScript",
+      "unifiedSearch",
+      "validateChanges",
+      "workbenchReport",
+      "workspaceStats",
+      "writeFile"
+    ],
+    "handledNotKnown": [],
+    "knownNotHandled": [],
+    "directJsNames": [
+      "appIconInfo",
+      "callAsync",
+      "callAsyncMode",
+      "cancelAgentCalls",
+      "cancelCall",
+      "clearActiveSnapshot",
+      "clearActiveSnapshotIf",
+      "deleteProject",
+      "deviceInfo",
+      "diagnoseExport",
+      "flightClear",
+      "flightExport",
+      "flightLogJs",
+      "flightStatus",
+      "httpCancel",
+      "httpGet",
+      "httpOptions",
+      "httpPost",
+      "httpPostStream",
+      "imageDataUrl",
+      "isPersonalBuild",
+      "keepAlive",
+      "listApps",
+      "lsposedPluginList",
+      "lsposedPluginListEx",
+      "lsposedPluginSave",
+      "lsposedPluginSyncRetry",
+      "lsposedScopeRequest",
+      "lsposedScopeStatus",
+      "makePlugin",
+      "mcpRemoteGet",
+      "mcpRemoteJsReady",
+      "mcpRemoteResult",
+      "mcpRemoteSave",
+      "mcpRemoteSetEnabled",
+      "openBrowser",
+      "perfInfo",
+      "personalPrompt",
+      "pickApk",
+      "pickImage",
+      "recorderGenerate",
+      "renameProject",
+      "rootCheck",
+      "secretGet",
+      "secretPut",
+      "shareFile",
+      "startLogTail",
+      "startVoice",
+      "stopLogTail",
+      "storageInfo",
+      "taskExport",
+      "taskOp"
+    ],
+    "directJsNotExposed": [],
+    "bridgeCallJsNames": [
+      "activeSnapshotInfo",
+      "aiMemoryRebuild",
+      "analyzeApk",
+      "analyzeWorkspace",
+      "appAction",
+      "applyEdits",
+      "arscConsistency",
+      "arscEntries",
+      "arscEntryEdit",
+      "arscReplace",
+      "arscReplaceAnyLength",
+      "arscStrings",
+      "backupCapture",
+      "backupCleanup",
+      "backupKeep",
+      "backupList",
+      "backupMark",
+      "backupRollback",
+      "backupStatus",
+      "buildHistory",
+      "captureBundleCreate",
+      "captureBundleList",
+      "captureBundleMarkDeleted",
+      "captureBundleTemplateGet",
+      "captureBundleTemplateSave",
+      "captureClearImport",
+      "captureExecute",
+      "captureImport",
+      "captureLocate",
+      "capturePlan",
+      "capturePull",
+      "capturePullConfirm",
+      "captureQuery",
+      "captureRecords",
+      "captureRevoke",
+      "captureServerGet",
+      "captureServerSave",
+      "checkUpdate",
+      "compareApk",
+      "crashAnalyze",
+      "deepAnalysis",
+      "dexContext",
+      "dexIndex",
+      "dexReplace",
+      "dexReplaceForce",
+      "dexSearch",
+      "dexXref",
+      "dexkitQuery",
+      "downloadUpdate",
+      "evidenceDeviceQuery",
+      "evidenceFingerprint",
+      "fileOp",
+      "finalAcceptance",
+      "heavyIsolation",
+      "hookLifecycle",
+      "installApk",
+      "installUpdate",
+      "jadxDecompile",
+      "killConfirmForce",
+      "killConfirmStatus",
+      "launchApp",
+      "listApps",
+      "listAppsPage",
+      "listDir",
+      "listProjects",
+      "logcat",
+      "manifestEdit",
+      "manifestInfo",
+      "mergeSplits",
+      "methodDetail",
+      "modifyAcceptance",
+      "packApkEx",
+      "previewEdits",
+      "readFile",
+      "readFileRange",
+      "readHex",
+      "reopenMerge",
+      "replaceIcon",
+      "replaceText",
+      "resourceLookup",
+      "rootCheck",
+      "runShellSandboxed",
+      "runShellTimeout",
+      "screenshot",
+      "searchWorkspaceEx",
+      "smaliExport",
+      "smaliPatch",
+      "smaliValidate",
+      "snapshotBegin",
+      "snapshotChanges",
+      "snapshotClean",
+      "snapshotList",
+      "snapshotRollback",
+      "snapshotScope",
+      "testScript",
+      "unifiedSearch",
+      "validateChanges",
+      "workbenchReport",
+      "workspaceStats",
+      "writeFile"
+    ],
+    "bridgeCallJsNotKnown": []
+  }
+}

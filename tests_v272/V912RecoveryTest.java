@@ -346,7 +346,7 @@ public class V912RecoveryTest {
             String fixture = System.getenv("FIXTURE_APK");
             File apk = fixture != null && !fixture.isEmpty()
                     ? new File(fixture)
-                    : new File("output/APK_AI工坊_v9.1.4.apk");
+                    : new File("output/APK_AI工坊_v10.0.0.apk");
             ok(apk.isFile() && apk.length() > 1024 * 1024,
                     "夹具 APK 存在且大小合理 " + apk.length());
             ZipFile z = new ZipFile(apk);

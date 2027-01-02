@@ -160,6 +160,7 @@ public abstract class BridgePack extends BridgeWorkspaceFiles {
                                 String alias, String keyPass,
                                 boolean toStorageOutput) {
         String stage = "预检";
+        long buildStartMs = System.currentTimeMillis();
         File unsigned = null, signed = null;
         File manifest = null;
         byte[] manifestBackup = null;
@@ -383,6 +384,22 @@ public abstract class BridgePack extends BridgeWorkspaceFiles {
             problems.addAll(sigProblems);
             if (sigProblems.isEmpty())
                 checks.add("签名校验通过（ApkVerifier，证书指纹与签名时一致）");
+            // 9.1.8 产物验证：结构化画像+ZIP/Manifest/DEX/预期包名版本/
+            // 新鲜度（旧产物冒充拒绝），接生产打包链
+            ApkChain.Profile chainProfile = ApkChain.profile(signed);
+            Axml.Info chainExpect = null;
+            try { chainExpect = Axml.parse(java.nio.file.Files.readAllBytes(
+                    new File(ws, "AndroidManifest.xml").toPath()));
+                Verify.applyRequestedVersion(chainExpect, vn, newCode);
+            } catch (Exception ignored) {}
+            java.util.List<String> chainProblems = ApkChain.verifyArtifact(
+                    signed, chainExpect == null ? null : chainExpect.pkg,
+                    chainExpect == null ? 0
+                        : Verify.effectiveVersionCode(chainExpect),
+                    buildStartMs);
+            problems.addAll(chainProblems);
+            if (chainProblems.isEmpty())
+                checks.add("APK 链产物验证通过 " + chainProfile.summary());
             Verify.Alignment al = Verify.zipAlignment(signed);
             problems.addAll(al.problems);
             unchecked.addAll(al.unchecked);

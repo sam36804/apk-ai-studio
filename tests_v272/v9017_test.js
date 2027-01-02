@@ -37,12 +37,12 @@ test('台账判定：已完成复用、未知核查、只读重试', () => {
   assert.strictEqual(sb.v9017LedgerDecision({ status: 'RUNNING' }, r).action, 'EXECUTE');
 });
 
-test('检查点 schema v2 信封与 v1 迁移、未来版拒绝', () => {
+test('检查点 schema v3 信封（10.0.0）与 v1 迁移、未来版拒绝', () => {
   const { sb } = load({ storage: {} });
   const runObj = { taskId: 't1', text: '改包', step: 5, toolLog: ['- write_file /w/a.java OK'],
     cfg: { model: 'm1' }, modelSwitches: 1, partialOutput: '半截回答' };
   const env = sb.v9017CheckpointEnvelope(runObj, [], 'tool', { step: 5, plan: { createdAt: 123, steps: [] } });
-  assert.strictEqual(env.schemaVersion, 2);
+  assert.strictEqual(env.schemaVersion, 3);
   assert.strictEqual(env.planVersion, 123);
   assert.strictEqual(env.modelSummary.partialOutput, '半截回答');
   assert(env.summary.paths.includes('/w/a.java'));
@@ -83,7 +83,7 @@ test('审计口径齐全', () => {
   const { sb } = load({ storage: {} });
   const a = sb.v9SeqAudit9017();
   assert.strictEqual(a.missing.length, 0, JSON.stringify(a));
-  assert.strictEqual(a.schema, 2);
+  assert.strictEqual(a.schema, 3);
 });
 
 run();

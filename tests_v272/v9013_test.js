@@ -65,7 +65,7 @@ ok(!r.ok&&r.reasons.includes('ARTIFACT_MISSING'),'apk missing');
 // 安装命令已发送不算成功；设备失败拒绝；SUCCESS+包名版本通过
 function inst(dr){return sb.v9013Evidence('t1','install','install',{producer:'device',
   verificationMethod:'device_pm_result',deviceResult:dr,
-  packageName:'com.x.y',versionCode:170,observedPackage:'com.x.y',observedVersionCode:170})}
+  packageName:'com.x.y',versionCode:170,operationId:'op-1',observedPackage:'com.x.y',observedVersionCode:170})}
 ok(!sb.v9013ValidateEvidence(inst('SENT'),{taskId:'t1'}).ok,'install sent');
 ok(!sb.v9013ValidateEvidence(inst('FAILED'),{taskId:'t1'}).ok,'install failed');
 ok(sb.v9013ValidateEvidence(inst('SUCCESS'),{taskId:'t1',
@@ -92,7 +92,7 @@ task.evidence=[fileEv(),
     afterHash:sha('apk'),zipParseable:true,signatureParseable:true}),
   inst('SUCCESS'),
   sb.v9013Evidence('t1','launch','launch',{producer:'device',
-    verificationMethod:'device_probe',deviceResult:'SUCCESS',packageName:'com.x.y'})];
+    verificationMethod:'device_probe',deviceResult:'SUCCESS',packageName:'com.x.y',operationId:'op-1'})];
 s=sb.v9SeqEvidenceSummary(task);
 ok(s.verdict!=='PASS','no independent observed no pass '+s.verdict);
 // 独立复读注入齐全才 PASS；apk 必查、step/tx/时效绑定
