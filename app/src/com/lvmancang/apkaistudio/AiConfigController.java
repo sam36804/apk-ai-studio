@@ -64,28 +64,53 @@ final class AiConfigController {
                 + ",'" + type + "'," + payload + ")";
     }
 
+    // 手工拼 JSON，不用 JSONObject：桌面 JVM 测试类路径上 android.jar 的
+    // org.json 是 stub（构造即抛 Stub!），真机与桌面须同口径。字段/类型不变。
     static String resultMeta(AiHttpEngine.Result r) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("status", r.status).put("category", r.category)
-                    .put("complete", r.complete).put("sse", r.sse)
-                    .put("bytes", r.bytes).put("events", r.events)
-                    .put("heartbeats", r.heartbeats)
-                    .put("connectAtMs", r.connectAtMs)
-                    .put("writeAtMs", r.writeAtMs)
-                    .put("firstByteAtMs", r.firstByteAtMs)
-                    .put("bodyAtMs", r.bodyAtMs)
-                    .put("firstByteMs", r.firstByteMs)
-                    .put("totalMs", r.totalMs)
-                    .put("phase", r.failedPhase == null ? ""
-                            : r.failedPhase.name());
-            for (String h : new String[]{"retry-after", "cf-ray", "server",
-                    "x-request-id"})
-                if (r.headers.containsKey(h)) o.put(h, r.headers.get(h));
-            return o.toString();
-        } catch (org.json.JSONException e) {
-            throw new IllegalStateException(e);
+        StringBuilder o = new StringBuilder("{");
+        o.append("\"status\":").append(r.status)
+                .append(",\"category\":").append(jsonQuote(r.category))
+                .append(",\"complete\":").append(r.complete)
+                .append(",\"sse\":").append(r.sse)
+                .append(",\"bytes\":").append(r.bytes)
+                .append(",\"events\":").append(r.events)
+                .append(",\"heartbeats\":").append(r.heartbeats)
+                .append(",\"connectAtMs\":").append(r.connectAtMs)
+                .append(",\"writeAtMs\":").append(r.writeAtMs)
+                .append(",\"firstByteAtMs\":").append(r.firstByteAtMs)
+                .append(",\"bodyAtMs\":").append(r.bodyAtMs)
+                .append(",\"firstByteMs\":").append(r.firstByteMs)
+                .append(",\"totalMs\":").append(r.totalMs)
+                .append(",\"phase\":").append(jsonQuote(
+                        r.failedPhase == null ? "" : r.failedPhase.name()));
+        for (String h : new String[]{"retry-after", "cf-ray", "server",
+                "x-request-id"})
+            if (r.headers.containsKey(h))
+                o.append(",").append(jsonQuote(h)).append(":")
+                        .append(jsonQuote(r.headers.get(h)));
+        return o.append("}").toString();
+    }
+
+    private static String jsonQuote(String s) {
+        if (s == null) return "\"\"";
+        StringBuilder b = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                case '\b': b.append("\\b"); break;
+                case '\f': b.append("\\f"); break;
+                default:
+                    if (c < 0x20)
+                        b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+            }
         }
+        return b.append('"').toString();
     }
 
     static java.util.Map<String, String> headerMap(String headersJson)
