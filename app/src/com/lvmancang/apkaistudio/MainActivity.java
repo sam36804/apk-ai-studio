@@ -314,7 +314,7 @@ public class MainActivity extends ActivityProcessBase {
             synchronized (MainActivity.class) { seq = ++activitySeq; }
             long used0 = MemoryGuard.usedHeap();
             long max0 = MemoryGuard.maxHeap();
-            flightLogSync("SESSION", "START 工坊闪退记录 v9.1.1 设备="
+            flightLogSync("SESSION", "START 工坊闪退记录 v9.1.4 设备="
                     + android.os.Build.MANUFACTURER + " "
                     + android.os.Build.MODEL + " 安卓"
                     + android.os.Build.VERSION.RELEASE + "(API"

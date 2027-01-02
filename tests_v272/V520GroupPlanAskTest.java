@@ -54,10 +54,10 @@ public class V520GroupPlanAskTest{
    String core=src("app/web/core.js"),chat=src("app/web/chat.js"),
      agent=src("app/web/agent.js"),tpl=src("app/web/index.tpl.html"),
      bs=src("build.sh");
-   assertTrue(core.contains("APP_VERSION='9.1.1'"),"APP_VERSION");
+   assertTrue(core.contains("APP_VERSION='9.1.4'"),"APP_VERSION");
    assertTrue(core.contains("CAPABILITY_VERSION='cap-48'"),"cap-15");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
-     &&bs.contains("VERSION_CODE:-177}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.4}")
+     &&bs.contains("VERSION_CODE:-180}"),"build版本");
    assertTrue(core.contains("var TOOL_GROUPS=[")
      &&core.contains("apkstudio_tool_groups")
      &&core.contains("filterToolsForGroups")

@@ -55,7 +55,7 @@ import io.github.libxposed.service.XposedServiceHelper;
  * v9.1.1 巨石拆分（纯重构，行为零变化）：自 MainActivity.Bridge 逐字搬移。
  * host 为所属 MainActivity；原内类对外部类的引用改走 host.，桥接口语义不变。
  */
-abstract class BridgeMcpHttp extends BridgeCore {
+public abstract class BridgeMcpHttp extends BridgeCore {
     BridgeMcpHttp(MainActivity host) { super(host); }
     android.content.SharedPreferences mcpRemotePrefs() {
         return host.getSharedPreferences("mcp_remote", host.MODE_PRIVATE);
@@ -85,6 +85,8 @@ abstract class BridgeMcpHttp extends BridgeCore {
                             ? "已启用但未运行（配置不完整或已停止）"
                             : relay.lastDetail);
             out.put("handled", relay == null ? 0L : (long) relay.handledCount);
+            out.put("protocol", relay == null ? "自动识别中"
+                    : relay.protocolLabel());
             return CaptureBlock.Json.write(out);
         } catch (Throwable e) {
             return "ERROR: 读远程接入设置失败: " + e.getMessage();

@@ -852,8 +852,8 @@ body.dark .hl-fn,body.dark .hl-op{color:#d2a8ff}body.dark .hl-ann,body.dark .hl-
     <div id="mcpList" style="margin-top:12px"></div>
     <pre id="mcpOut" style="display:none"></pre></div>
   <div class="card"><div class="label">MCP 中转站远程接入（Eva 真机实测）</div>
-    <div class="small">开启后工坊轮询中转站条目，Eva 经中转站调用工坊工具（信封 v2 HMAC，令牌不进条目）。填中转站地址与 MCP 令牌（必填，生成后把同一令牌给 Eva），保存即生效。执行需工坊保持打开（前台最佳）；确认开关开时写工具仍会在手机上弹确认。公网经 Cloudflare 隧道大响应可能被截断/拦截，已做过滤+gzip+重试；连家里 Wi-Fi 时可填局域网直连地址 http://192.168.x.x:8767（示例，填你家软路由地址） 绕开隧道。</div>
-    <input type="text" id="mcpRemoteUrl" placeholder="中转站地址，如 https://hub.example.com">
+    <div class="small">开启后工坊轮询中转站条目，Eva 经中转站调用工坊工具（信封 v2 HMAC，令牌不进条目）。填中转站地址与 MCP 令牌（必填，生成后把同一令牌给 Eva），保存即生效。13 站（分块上传）与旧 hub 两种中转站都支持，填地址自动识别、不用选协议。执行需工坊保持打开（前台最佳）；确认开关开时写工具仍会在手机上弹确认。公网经 Cloudflare 隧道大响应可能被截断/拦截，已做过滤+gzip+重试；连家里 Wi-Fi 时可填局域网直连地址 http://192.168.x.x:8767（示例，填你家软路由地址） 绕开隧道。</div>
+    <input type="text" id="mcpRemoteUrl" placeholder="中转站地址，如 https://relay.example.com（自动识别协议）">
     <input type="text" id="mcpRemoteHubToken" placeholder="中转站令牌（可选，免口令留空；留空保存=保留已存）">
     <input type="text" id="mcpRemoteToken" placeholder="MCP 令牌（必填；留空保存=保留已存）">
     <label class="small"><input type="checkbox" id="mcpRemoteEnabled" onchange="mcpRemoteSetEnabledUi(this.checked)"> 启用远程接入（与上方总开关同步，点选立即生效）</label>
@@ -1008,7 +1008,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='9.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='9.1.4'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;
@@ -7366,7 +7366,8 @@ function mcpRemoteRefresh(){
     el.textContent=(d.status||'已停止')
       +' · 中转站令牌'+(d.hasHubToken?'已保存':'未填（免口令可空）')
       +' · MCP 令牌'+(d.hasMcpToken?'已保存':'未填（必填）')
-      +' · 已处理 '+(d.handled||0)+' 个请求';
+      +' · 已处理 '+(d.handled||0)+' 个请求'
+      +(d.protocol?' · 协议 '+d.protocol:'');
   }catch(e){el.textContent='远程接入状态读取失败'}
 }
 function mcpRemoteSave(){
@@ -7635,6 +7636,28 @@ function httpStreamTracked(url,headers,body,opts){
 }
 // 异步桥
 var bridgeCallbacks={},bridgeCancels={};
+/* v9.1.3 阶段2 长任务竞态：每调用唯一 callId + 状态机
+ * CREATED→RUNNING→SUCCEEDED/FAILED/CANCELLED/TIMED_OUT，终态只
+ * 发生一次（JS 单线程内 settled/state 原子判定）；终态统一幂等
+ * 清理 callback/timeout/grace/wait/owner 索引/取消登记。终态 id
+ * 进有界墓碑，迟到/重复回调只记诊断、绝不复活任务或闸门。 */
+var bridgeTombstones={},bridgeTombstoneOrder=[];
+var __bridgeDiag={lateCallback:0,unknownCallback:0,duplicateCancel:0,
+  cancelAfterSettle:0,cancelErrors:0,pageDestroyCancels:0};
+window.__bridgeDiag=__bridgeDiag;
+function bridgeTombstone(id){
+  if(bridgeTombstones[id])return;
+  bridgeTombstones[id]=1;bridgeTombstoneOrder.push(id);
+  if(bridgeTombstoneOrder.length>256)
+    delete bridgeTombstones[bridgeTombstoneOrder.shift()];
+}
+function bridgeSafeCancel(id){
+  if(!B||!B.cancelCall)return false;
+  try{B.cancelCall(id);return true}
+  catch(e){__bridgeDiag.cancelErrors++;
+    try{if(B.flightLogJs)B.flightLogJs('BRIDGE','cancelCall 抛错 id='+id+' '+e.message)}catch(_){}
+    return false}
+}
 function setKillForceVisible(show){
   var fb=$('killForceBtn');if(fb)fb.style.display=show?'':'none';
   // 聊天页+终端页两个逃生按钮同步显隐（终端被闸门拦时也能放行）
@@ -7773,9 +7796,15 @@ function refreshProjectsAsync(done){
 }
 window.__bridgeCallback=function(id,result){
   var entry=bridgeCancels[id];
+  if(!entry||entry.settled){
+    /* 迟到/重复/未知回调：只记诊断。旧版先按标记触发未确认闸门
+     * 再判 entry，终态后的迟到标记会复活闸门误拦下一任务。 */
+    if(bridgeTombstones[id])__bridgeDiag.lateCallback++;
+    else __bridgeDiag.unknownCallback++;
+    return;
+  }
   if(typeof result==='string'&&result.indexOf('[[UNCONFIRMED_STOP]]')>=0)
     noteUnconfirmedStop(entry);
-  if(!entry)return; // 超时已收尾的迟到回调丢弃，不串话
   entry.finish(String(result==null?'':result));
 };
 // owner: 'agent'|'term'|'unpack'|run对象|null。取消/超时只请求 Java 终止，
@@ -7799,27 +7828,61 @@ function bridgeCall(method,args,owner,opts){
     }
     if(mutating&&owner==='unpack'&&(agentBusyNow()||manualBusy>0||termBusyNow())){
       resolve('ERROR: 已有任务进行中，已拦截打开工作区');return}
-    var id='bc'+(++seq)+'_'+Date.now();
+    var id;
+    do{id='bc'+(++seq)+'_'+Date.now()+'_'+
+      Math.floor(Math.random()*0xffffffff).toString(36)}
+    while(bridgeCancels[id]||bridgeTombstones[id]);
     var kind=isRun?'agent':(owner==='term'?'ui':(owner||'ui'));
-    var entry={owner:owner||'',kind:kind,method:method,mutating:mutating,
-      cancelRequested:false,timedOut:false,settled:false,waitTimer:null,
-      timeoutTimer:null,graceTimer:null,resolve:resolve};
-    entry.finish=function(result){
-      if(entry.settled)return;entry.settled=true;
+    var entry={id:id,owner:owner||'',kind:kind,method:method,mutating:mutating,
+      state:'CREATED',cancelRequested:false,cancelReason:'',timedOut:false,
+      settled:false,waitTimer:null,timeoutTimer:null,graceTimer:null,
+      countedManual:false,cleaned:false,resolve:resolve};
+    /* 统一幂等清理：所有终态都走这里，重复调用无副作用。 */
+    entry.cleanup=function(){
+      if(entry.cleaned)return;entry.cleaned=true;
+      if(entry.waitTimer){clearInterval(entry.waitTimer);entry.waitTimer=null}
+      if(entry.timeoutTimer){clearTimeout(entry.timeoutTimer);entry.timeoutTimer=null}
+      if(entry.graceTimer){clearTimeout(entry.graceTimer);entry.graceTimer=null}
+      delete bridgeCallbacks[id];delete bridgeCancels[id];
+      bridgeTombstone(id);
+      if(isRun){
+        if(owner.pendingBridge)delete owner.pendingBridge[id];
+        if(owner.currentCallId===id)owner.currentCallId='';
+      }else if(owner==='agent'&&typeof agentRun!=='undefined'&&agentRun&&
+          agentRun.currentCallId===id)agentRun.currentCallId='';
+      if(owner==='term'&&typeof termCallId!=='undefined'&&termCallId===id)
+        termCallId='';
+      if(entry.countedManual){entry.countedManual=false;
+        manualBusy=Math.max(0,manualBusy-1);
+        setTimeout(function(){pumpQueue()},0)}
+    };
+    entry.finish=function(result,terminalState){
+      if(entry.settled)return false;
+      entry.settled=true; /* 终态认领：此后回调/取消/超时全部落空 */
+      entry.state=terminalState||(
+        /^ERROR: 已取消/.test(String(result))?'CANCELLED':
+        /^ERROR:/.test(String(result))?'FAILED':'SUCCEEDED');
       if(entry.timedOut&&/^ERROR: 已取消/.test(String(result)))
         result='ERROR: '+method+' 超时未确认（已确认取消，操作可能已部分执行；迟到结果将丢弃）';
-      if(entry.waitTimer)clearInterval(entry.waitTimer);
-      if(entry.timeoutTimer)clearTimeout(entry.timeoutTimer);
-      if(entry.graceTimer)clearTimeout(entry.graceTimer);
-      delete bridgeCallbacks[id];delete bridgeCancels[id];
-      if(isRun&&owner.pendingBridge)delete owner.pendingBridge[id];
-      if(entry.countedManual){manualBusy=Math.max(0,manualBusy-1);
-        setTimeout(function(){pumpQueue()},0)}
+      entry.cleanup();
       resolve(result);
+      return true;
     };
-    entry.cancel=function(){
-      if(entry.settled||entry.cancelRequested)return;entry.cancelRequested=true;
-      if(B.cancelCall)B.cancelCall(id);
+    /* 宽限定时器只武装一次：取消与超时谁先到谁定截止，旧版超时
+     * 覆盖 graceTimer 泄漏取消定时器（终态后仍残留）。 */
+    entry.armGrace=function(ms,onFire){
+      if(entry.settled||entry.graceTimer)return false;
+      entry.graceTimer=setTimeout(function(){
+        entry.graceTimer=null;
+        if(!entry.settled)onFire();
+      },ms);
+      return true;
+    };
+    entry.cancel=function(reason){
+      if(entry.settled){__bridgeDiag.cancelAfterSettle++;return false}
+      if(entry.cancelRequested){__bridgeDiag.duplicateCancel++;return false}
+      entry.cancelRequested=true;entry.cancelReason=reason||'user-cancel';
+      if(B.cancelCall)bridgeSafeCancel(id); /* 抛错也不能挂死：宽限照常武装 */
       else toast('桥无取消确认 API，等待工具自然结束并回调（不假停止）…');
       var t0=Date.now();
       entry.waitTimer=setInterval(function(){
@@ -7829,17 +7892,14 @@ function bridgeCall(method,args,owner,opts){
       /* 取消宽限：Java 永不回调也不能让 Promise/队列永久挂死（长工具
        * 超时可达 900 秒，不能等工具超时才收尾）。宽限到：修改/Agent/
        * 终端/解包进未确认停止闸门，只读直接报错丢弃迟到结果。 */
-      if(!entry.graceTimer){
-        var cancelGrace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
-        entry.graceTimer=setTimeout(function(){
-          entry.graceTimer=null;
-          if(entry.settled)return;
-          var needGate=mutating||isRun||owner==='term'||owner==='unpack';
-          entry.finish('ERROR: 工具取消未确认终止（'+method+'，Java 未在宽限内确认，迟到结果将丢弃）'+
-            (needGate?'，已进入未确认停止闸门':''));
-          if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
-        },cancelGrace);
-      }
+      var cancelGrace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
+      entry.armGrace(cancelGrace,function(){
+        var needGate=mutating||isRun||owner==='term'||owner==='unpack';
+        entry.finish('ERROR: 工具取消未确认终止（'+method+'，Java 未在宽限内确认，迟到结果将丢弃）'+
+          (needGate?'，已进入未确认停止闸门':''),'CANCELLED');
+        if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
+      });
+      return true;
     };
     bridgeCallbacks[id]=resolve;
     bridgeCancels[id]=entry;
@@ -7856,18 +7916,17 @@ function bridgeCall(method,args,owner,opts){
       if(entry.settled)return;
       entry.timedOut=true;
       toast('工具超时（'+method+'，'+timeoutSec+' 秒），正在取消并等 Java 确认…');
-      if(B.cancelCall)B.cancelCall(id);
+      bridgeSafeCancel(id); /* 抛错也不能阻止宽限武装（旧版挂死） */
       var grace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
-      entry.graceTimer=setTimeout(function(){
-        if(entry.settled)return;
+      entry.armGrace(grace,function(){
         // 宽限期仍无回调：只读调用直接报错丢弃迟到结果；修改/Agent/终端/解包
         // 进未确认停止闸门，确认进程树终止前不启动下一任务。
         var needGate=mutating||isRun||owner==='term'||owner==='unpack';
         entry.finish('ERROR: 工具超时未确认终止（'+method+'，已等 '+
           (timeoutSec+Math.round(grace/1000))+' 秒）'+
-          (needGate?'，已进入未确认停止闸门':'，迟到结果将丢弃'));
+          (needGate?'，已进入未确认停止闸门':'，迟到结果将丢弃'),'TIMED_OUT');
         if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
-      },grace);
+      });
     },Math.max(1,timeoutSec*1000));
     try{
       /* Agent 任务把任务级 workMode+工作区传给 Java 做注入拦截第二道；
@@ -7880,14 +7939,36 @@ function bridgeCall(method,args,owner,opts){
         B.callAsyncMode(id,method,JSON.stringify(args||[]),kind,wm,
           wm?(typeof wsPath!=='undefined'?wsPath||'':''):'');
       else B.callAsync(id,method,JSON.stringify(args||[]),kind);
+      if(!entry.settled)entry.state='RUNNING';
     }
-    catch(e){entry.finish('ERROR: 桥调用失败：'+e.message)}
+    catch(e){
+      /* 同步抛错时 Java 可能已登记：请求取消清登记，迟到回调丢弃 */
+      bridgeSafeCancel(id);
+      entry.finish('ERROR: 桥调用失败：'+e.message,'FAILED');
+    }
   });
 }
-function cancelBridgeByOwner(owner){
+function cancelBridgeByOwner(owner,reason){
+  var n=0;
   Object.keys(bridgeCancels).forEach(function(id){
-    if(bridgeCancels[id].owner===owner)bridgeCancels[id].cancel()});
+    var entry=bridgeCancels[id];
+    if(entry&&entry.owner===owner&&entry.cancel(reason||'owner-destroy'))n++});
+  return n;
 }
+/* 页面销毁/重载：请求 Java 取消全部在途调用（不误伤的区分靠
+ * owner 已在 cancelBridgeByOwner；此处是整页级）。JS 上下文随即
+ * 销毁，宽限收尾只对 bfcache 恢复场景有意义。 */
+function cancelAllBridgeCalls(reason){
+  var n=0;
+  Object.keys(bridgeCancels).forEach(function(id){
+    var entry=bridgeCancels[id];
+    if(entry&&entry.cancel(reason||'page-destroy'))n++});
+  __bridgeDiag.pageDestroyCancels+=n;
+  return n;
+}
+if(typeof window!=='undefined'&&window.addEventListener)
+  window.addEventListener('pagehide',function(){
+    cancelAllBridgeCalls('page-destroy')});
 function pendingBridgeCount(owner){
   return Object.keys(bridgeCancels).filter(function(id){return bridgeCancels[id].owner===owner}).length;
 }
@@ -9901,8 +9982,8 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串（子串搜索，offset/limit 分页，默认300封顶1000，结果含 total 与下一页 offset）',parameters:{type:'object',properties:{keyword:{type:'string'},offset:{type:'integer',description:'分页起始，默认0'},limit:{type:'integer',description:'本页条数，默认300封顶1000'}}}}},
  {type:'function',function:{name:'arsc_replace_string',description:'arsc 字符串整串精确匹配（非子串）等长替换，落盘后复读确认：old 须与全局池整条完全一致',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
  {type:'function',function:{name:'read_hex',description:'读文件十六进制段（只读，offset 字节，length 1..2048 默认1024、给多少读多少不抬下限，结果尾部给总字节与本段范围，可翻页）',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer',description:'起始字节，默认0'},length:{type:'integer',description:'读取字节数 1..2048，默认1024'}},required:['path']}}},
- {type:'function',function:{name:'install_apk',description:'安装 APK（root pm 优先，输出/_splits 的 split 与 base 一起 install-multiple；root 不可用改非 root Session 兜底提交等系统确认、不冒充已装），安装后自动启动探活（窗口4-15秒，新进程存活+无新崩溃才 verified；second_probe=true 首次后约10秒二次探活单独标注）。签名冲突可 uninstall_first 卸载重装，会清数据',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'},second_probe:{type:'boolean',description:'二次探活：首次探活后约10秒再查 pid/崩溃段'}},required:['path']}}},
- {type:'function',function:{name:'launch_app',description:'启动应用并探活：新 pid 存活且无新崩溃才 verified，旧 pid/未检出降 partial',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
+ {type:'function',function:{name:'install_apk',description:'安装 APK（root pm 优先，输出/_splits 的 split 与 base 一起 install-multiple；root 不可用改非 root Session 兜底提交等系统确认、不冒充已装），安装后自动启动探活（窗口4-15秒，新进程存活+无新崩溃才 verified；观察到崩溃段=failed 闪退整体 FAILED 不得 partial；second_probe=true 首次后约10秒二次探活，二次崩溃同样 failed）。结果含 S5.1-S5.7 分段与崩溃分类，安装成功≠启动成功≠功能正常（冒烟未测明示）。签名冲突可 uninstall_first 卸载重装，会清数据',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'},second_probe:{type:'boolean',description:'二次探活：首次探活后约10秒再查 pid/崩溃段'},smoke_required:{type:'boolean',description:'任务是否定义核心路径要求功能冒烟；不传=未声明（S5不得DONE），false=声明未定义，true=要求冒烟未测不得DONE'}},required:['path']}}},
+ {type:'function',function:{name:'launch_app',description:'启动应用并探活：新 pid 存活且无新崩溃才 verified，观察到崩溃段=failed（闪退），旧 pid/未检出（无崩溃证据）降 partial',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'force_stop',description:'强制停止应用',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'merge_splits',description:'实验：合并 split 到工作区（dex 重编号并入、resources.arsc 真合并冲突记 PARTIAL、Manifest split 属性自动清除、lib/res/assets 并入；合并包须实测安装并向用户明示）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'task_plan',description:'创建/更新结构化任务计划（步骤含依赖/工具/风险/验证/产物），保存到工作区 .ai/task_plan.json 并在任务中心显示。steps 为对象数组 {id,title,stage,dependsOn[],tool,risk,verify,artifact,readOnly}',parameters:{type:'object',properties:{goal:{type:'string'},steps:{type:'array',items:{type:'object'}}},required:['goal','steps']}}},
@@ -10567,7 +10648,7 @@ function runToolAsyncInner(name,args,run){
             var fi=r.lastIndexOf('\n[共');
             return r.slice(0,5500)+'\n…(hex 段过长已截断显示，用 offset 翻页)'+(fi>=0?r.slice(fi):'')});
       }
-      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true,args.second_probe===true],run).then(function(r){return formatResult(r)});
+      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true,args.second_probe===true,args.smoke_required===true?1:args.smoke_required===false?0:-1],run).then(function(r){return formatResult(r)});
       else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg],run).then(function(r){return formatResult(r)});
       else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,''],run);
       else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath],run);
@@ -11661,7 +11742,7 @@ function sendAgent(text,s,resumeToken){
     ?disabledToolGroupsText():'';
   if(disabledGroups)modeRule+='【工具分组】用户已关闭以下工具组，该组工具未下发、不可用，不要假装能用：'+disabledGroups+'。需要时请用户到「我的→AI 工具分组」打开，或改用已开启组工具。'+
     (taskPlanMode?'计划模式下「计划与协作」组强制可用。':'');
-  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能：split 合并含 dex 重编号并入、resources.arsc 真合并（冲突记 PARTIAL 保留 base）、Manifest split 属性自动清除，合并包仍须实测安装并向用户明示。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。工具结果首行[工具信封]含 status 档位（verified/unverified/partial/failed）与 success：只有 verified/success=true 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
+  var mandatory='【运行环境与硬性规则】你运行在用户手机的「APK AI 工坊」App 内，拥有真实工具，可直接读写工作区（'+(wsPath||'未选择')+'）、执行 shell/root、搜 Dex（classes 含已定义与仅引用类；per-dex errors 时 total 为部分总数）、改 Manifest（versionName 任意长度/权限/exported，warnings 须转告用户）、dex/arsc 字符串整串精确匹配等长替换（非子串）、打包、安装、启动、抓崩溃日志（grab_logcat 结果已附带崩溃段标注：无 FATAL 时明示未见崩溃，不要把错误段当崩溃）。图标替换/split 合并为实验功能：split 合并含 dex 重编号并入、resources.arsc 真合并（冲突记 PARTIAL 保留 base）、Manifest split 属性自动清除，合并包仍须实测安装并向用户明示。禁止声称不能写入/只能给脚本。局部文本修改优先使用 replace_text（精确旧文本+命中次数校验+原子写入），仅在新增文件/整文件重写时使用 write_file；不得用猜测的旧文本强行补丁，匹配失败先重新读取文件。修改类任务必须实际调用工具完成并回报产物路径大小。改包闭环：改→pack_apk→install_apk（已含启动探活）→看结果，失败读崩溃段继续修。S5 运行验收分段（S5.1完整性/S5.2签名/S5.3安装/S5.4启动/S5.5崩溃监控/S5.6冒烟/S5.7归档）：安装成功≠启动成功≠功能正常；启动闪退整体 FAILED 不得 partial/DONE，签名冲突/安装失败/设备不可用（BLOCKED）/启动闪退分开报告；每轮修复先快照、记根因假设与证据、最小补丁，同根因连败3次停下深度诊断，异常变化重新诊断，新崩溃回滚最近可复现快照；首次崩溃日志缺失标证据缺失降置信度，不臆造根因。工具结果首行[工具信封]含 status 档位（verified/unverified/partial/failed）与 success：只有 verified/success=true 可宣称成功且已验证，unverified/partial 必须明示未验证/部分完成，failed 读原因修复。快照状态见系统消息末尾标注：只有标注快照成功才可宣称可回滚，无快照时明示不可回滚。多步任务先 todo_write 建计划；执行中按实际进展维护计划，完成后更新状态说明。开始前读取 project_memory_read，结束前把新确认的架构、构建命令、重要决策和未解决问题用 project_memory_write mode=append 写回（空写/超限会被拒绝明示）；不确定的信息标为待确认，不要覆盖已有有效信息。项目记忆仅记录项目事实，禁止保存密钥/口令。加固厂商只能引用分析报告 packer/packerEvidence 原文：报告未给出或与特征文件对不上时只报特征文件、明示厂商未确认，禁止凭 so 名自行归属厂商。边界：脱壳改 isVIP 解锁会员类不做。';
   var resumeState=(resumeToken&&typeof pendingResume!=='undefined'&&
     pendingResume&&pendingResume.id===resumeToken&&pendingResume.text===text&&
     (!pendingResume.wsPath||pendingResume.wsPath===wsPath))?pendingResume:null;
@@ -12476,7 +12557,8 @@ var CL_INVENTORY={analyze:1,list_dir:1,read_file:1,search_workspace:1,manifest_i
 function clNew(goal,constraints){
   return {v:1,goal:String(goal),startedAt:Date.now(),constraints:constraints||{},seq:0,mods:[],checks:[],
     reads:0,firstWriteSeq:0,readSeq:0,planSteps:0,asks:[],failSince:0,noProgress:0,roundOpen:false,
-    rounds:[],refused:[],log:[],artifacts:[],models:[],use:{},modelFails:[],recoveries:[],nudges:0}}
+    rounds:[],refused:[],log:[],artifacts:[],models:[],use:{},modelFails:[],recoveries:[],nudges:0,
+    v913:{attempts:[],lastKey:'',decision:'',stop:false,rollbackPending:false,modsAtLastCrash:0,rootCause:null}}}
 function clCap(list,x,n){list.push(x);if(list.length>n)list.shift()}
 /* 分类一律用工作区内的相对路径，工作区自身的目录名不参与判断 */
 function clRel(p,ws){
@@ -12575,6 +12657,13 @@ function clDeletesOutside(cmd,ws){
 /* 执行写操作前调用。返回 {block} 拒绝，{confirm} 须用户同意，{} 放行 */
 function clGate(s,name,args,ws,limits,isWrite,olds){
   if(!isWrite)return {};
+  /* 9.1.4 D 生产强制：同根因连败>=3 停、新崩溃回滚未完成前禁止继续改 */
+  if(s.v913&&s.v913.stop&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
+    clCap(s.refused,{at:Date.now(),tool:name,why:'v913同根因连败停止'},20);
+    return {block:'同根因修复连败已达3次，系统强制停止继续修改（STOP_DEEP_DIAGNOSIS），本条未执行。先深度诊断/向用户说明，不得换说法重试'}}
+  if(s.v913&&s.v913.rollbackPending&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
+    clCap(s.refused,{at:Date.now(),tool:name,why:'v913新崩溃回滚未完成'},20);
+    return {block:'修复引入新崩溃，系统强制回滚未完成（ROLLBACK），本条未执行。回滚完成并复核前不得继续修改'}}
   var why=clExhausted(s,limits);
   if(why&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
     clCap(s.refused,{at:Date.now(),tool:name,why:why},20);
@@ -12608,7 +12697,11 @@ function clVerdict(name,text,status){
   /* 9.0.14: pass 只认 verified 档位；partial/unverified 不算通过（返回 '' 非证据） */
   var verified=status==='verified'||/\[状态: verified/.test(text);
   if(name==='pack_apk')return bad?'fail':verified&&/产物路径: /.test(text)?'pass':'';
-  if(name==='validate_changes'||name==='test_script'||name==='install_apk'||name==='launch_app')
+  if(name==='install_apk'||name==='launch_app'){
+    /* 9.1.3: 闪退证据（崩溃段/启动 FAILED）必须 fail，旧 partial 文本也不当成功 */
+    if(typeof v913CrashInText==='function'&&v913CrashInText(text))return 'fail';
+    return bad?'fail':verified?'pass':''}
+  if(name==='validate_changes'||name==='test_script')
     return bad?'fail':verified?'pass':'';
   if(name==='crash_analyze'){var m=text.match(/与目标包相关 (\d+) 条/);
     return m?(+m[1]?'fail':verified?'pass':''):''}
@@ -12659,6 +12752,30 @@ function clObserve(s,name,args,result,status){
       clCap(s.mods,{seq:s.seq,tool:name,target:c.target,apk:c.apk,diff:c.diff,tier:status||'unverified'},200);
       if(s.roundOpen)clCap(s.rounds[s.rounds.length-1].diffs,c.target+'：'+c.diff,20)})}
   if(typeof v9018Observe==='function')v9018Observe(s,name,args,text,status);
+  /* 9.1.4 C/D 生产接线：崩溃分类->根因分析->账本决策->强制停/回滚标记。
+   * 基线日志本路径未采集，baseline=null 明示未做对照，不臆造未崩。 */
+  if((name==='install_apk'||name==='launch_app')&&typeof v913ParseCrashText==='function'){
+    s.v913=s.v913||{attempts:[],lastKey:'',decision:'',stop:false,rollbackPending:false,modsAtLastCrash:0,rootCause:null};
+    var crash=v913ParseCrashText(text);
+    if(crash&&crash.found){
+      var key=v913RootCauseKey(crash);
+      var prevKey=s.v913.lastKey;
+      var newCrash=!!(prevKey&&key!==prevKey&&s.mods.length>s.v913.modsAtLastCrash);
+      s.v913.rootCause=v913Analyze(crash,s.mods.map(function(m){return m.target}),null,false);
+      s.v913.attempts.push({rootCauseKey:key,failed:true,result:'FAIL',at:Date.now(),
+        category:crash.category,confidence:s.v913.rootCause.confidence});
+      if(s.v913.attempts.length>40)s.v913.attempts.shift();
+      s.v913.decision=v913Decide(s.v913.attempts,prevKey,key,newCrash);
+      if(s.v913.decision==='STOP_DEEP_DIAGNOSIS')s.v913.stop=true;
+      if(s.v913.decision==='ROLLBACK')s.v913.rollbackPending=true;
+      s.v913.lastKey=key;s.v913.modsAtLastCrash=s.mods.length;
+      clCap(s.log,'v913根因 '+crash.category+' 置信'+s.v913.rootCause.confidence
+        +' 决策'+s.v913.decision,200);
+    }else if(status==='verified'){
+      s.v913.attempts.push({rootCauseKey:s.v913.lastKey||'',failed:false,result:'PASS',at:Date.now()});
+      s.v913.stop=false;s.v913.decision='CONTINUE';
+    }
+  }
   var kind=CL_CHECKS[name],v=kind?clVerdict(name,text,status):'';
   if(!v)return;
   var check={seq:s.seq,kind:kind,tool:name,ok:v==='pass',at:Date.now(),
@@ -12772,8 +12889,9 @@ function clStages(s,ctx){
     return {name:d[0],input:d[1],output:d[2],accept:d[3],state:states[i][0],evidence:states[i][1]}})}
 /* failed：有未解决错误；readonly：没有改动、打包和安装；unverified：有阶段缺证据；verified */
 function clResult(s,stages){
-  if(s.mods.some(function(m){return m.tier==='partial'}))return 'partial';
+  /* 9.1.3: 未解决错误（含启动闪退）优先于 partial 改动，不得 partial 掩盖 FAILED */
   if(clOpenFailures(s).length)return 'failed';
+  if(s.mods.some(function(m){return m.tier==='partial'}))return 'partial';
   if(!s.mods.length&&!clLatest(s,'build')&&!clLatest(s,'install'))return 'readonly';
   return stages.some(function(x){return x.state==='未通过'||x.state==='未执行'&&x.name!=='项目盘点'})?'unverified':'verified'}
 var CL_RESULT_TEXT={verified:'已验证完成',partial:'部分完成',unverified:'未完全验证',failed:'有未解决的错误',readonly:'只读任务，没有可验证的改动'};
@@ -13166,6 +13284,15 @@ function clRunTool(run,n){
     return g.confirm&&!confirm(g.confirm+'\n确定执行？')
       ?'用户拒绝（'+g.confirm+'未执行）':(typeof v9SeqToolPre==='function'?v9SeqToolPre(run,{name:n.name,args:args}).then(function(block){return block||runToolAsync(n.name,args,run).then(function(rr){var tierp=(typeof v9014ToolTier==='function')?v9014ToolTier(rr):parseResult(rr).status;return (typeof v9SeqToolPost==='function'?v9SeqToolPost(run,{name:n.name,args:args},tierp):Promise.resolve()).then(function(){return rr})})}):runToolAsync(n.name,n.args,run))}).then(function(r){
     clObserve(run.cl,n.name,args,r,parseResult(r).status);
+    /* 9.1.4 D：新崩溃 ROLLBACK 由代码执行回滚，不靠模型自觉 */
+    if(run.cl.v913&&run.cl.v913.rollbackPending&&typeof v9SeqRollback==='function'){
+      return v9SeqRollback(run).then(function(msg){
+        var ok=String(msg).indexOf('NEEDS_RECOVERY')<0&&String(msg).indexOf('失败')<0;
+        if(ok){run.cl.v913.rollbackPending=false;run.cl.v913.decision='ROLLED_BACK'}
+        else run.cl.v913.stop=true;
+        return r+'\n【系统强制回滚】'+msg+(ok?'':'（回滚未确认，已强制停止继续修改）')},
+      function(e){run.cl.v913.stop=true;
+        return r+'\n【系统强制回滚失败】'+String(e&&e.message||e)+'（已强制停止继续修改）'})}
     var shot=n.name==='screenshot'&&String(r).match(/截图已保存: (.+?) \(\d+ 字节\)/);
     if(shot)run.image=shot[1];
     return r})}
@@ -13529,7 +13656,7 @@ function v9SeqToolPre(run,n){
 function v9SeqRollback(run){
  var list=(run&&run.v9backups||[]).slice().reverse();if(!list.length)return Promise.resolve('无备份可回滚');
  return list.reduce(function(p,b){return p.then(function(){
-  return b.exists?bridgeCall('writeFile',[b.path,b.content],run):bridgeCall('deleteFile',[b.path],run)})},Promise.resolve())
+  return b.exists?bridgeCall('writeFile',[b.path,b.content],run):bridgeCall('fileOp',['delete',b.path,''],run)})},Promise.resolve())
   .then(function(){return '已回滚 '+list.length+' 个文件'})}
 /* 9.0.4 多模型调度：注册表/能力/评分/复杂度选型/故障切换决策/用量统计。真实请求仍走request.js aiRequest(Magpie OpenAI兼容,流式+非流式,重试,fallback)。 */
 function v9SeqModels(cfg){
@@ -13692,7 +13819,7 @@ function v9SeqUiStatus(){
 /* 9.0.9 全面修复与加固：统一调度接线、文件事务 fail-closed、回滚校验、
  * 分层证据、编译闭环状态机、幂等恢复。覆盖 v903/v906/v907 的宽松实现，
  * 接口保持兼容；不删除旧功能。 */
-var V909_VERSION='9.1.1';
+var V909_VERSION='9.1.4';
 
 /* ---- P0-1/P0-2 模型调度：分类 + 统一入口 ---- */
 function v9SeqClassifyError(cat,status,partialOut){
@@ -15334,7 +15461,7 @@ function v9SeqAudit9017(){
  * 不拼接不可信任 Shell）；日志解析不出就保留原文不猜位置；修复有轮数/
  * 耗时/范围上限，签名与凭据类改动停下人工确认；每层测试缺证据标
  * NOT_RUN/UNVERIFIED，命令已发送不算安装/启动成功。 */
-var V9018_VERSION='9.1.1';
+var V9018_VERSION='9.1.4';
 var V9018_TASKS={assembleDebug:1,assembleRelease:1,bundleDebug:1,
   testDebugUnitTest:1,testReleaseUnitTest:1,lintDebug:1,lintRelease:1,
   connectedDebugAndroidTest:1,check:1,clean:1};
@@ -15626,7 +15753,7 @@ function v9SeqAudit9018(){
 /* 9.1.0 全系统集成（任务书版本八）：跨模块一致性、端到端场景判定、
  * 压力有界性与正式发布门禁。原则：集成判定只认各模块真实证据，
  * 缺真机/LIVE 证据标 NOT_RUN/BLOCKED，绝不以桌面模拟冒充正式发布。 */
-var V910_VERSION='9.1.1';
+var V910_VERSION='9.1.4';
 var V910_SCENARIOS={
   A:'多文件功能开发：分析-修改-编译-测试-交付',
   B:'修改中断网，恢复后核对事务并继续',
@@ -15769,6 +15896,164 @@ function v9SeqAudit910(){
     missing:fns.filter(function(f){return typeof globalThis[f]!=='function'}),
     modules:v910ModuleAudit(),
     notTested:['真机验收','真实 Magpie LIVE','多小时任务','设备重启恢复']}}
+
+/* 9.1.3 补充任务：目标 APK 安装后启动闪退诊断与修复闭环（JS 侧状态模型）。
+ * 与 Java RuntimeVerify 同口径：安装成功!=启动成功!=功能正常；闪退 FAILED
+ * 不得 partial 当成功；设备不可用 BLOCKED 不误报崩溃；S5.1-S5.7 分段。 */
+var V913_VERSION='9.1.4';
+var V913_STATES=['APK_BUILT','SIGNATURE_VERIFIED','INSTALLED','LAUNCH_PASSED',
+  'RUNTIME_STABLE','SMOKE_TEST_PASSED','FAILED','BLOCKED','NOT_TESTED'];
+var V913_S5=['S5.1 APK产物完整性','S5.2 签名验证','S5.3 安装验证','S5.4 启动验证',
+  'S5.5 崩溃监控','S5.6 功能冒烟测试','S5.7 结果归档'];
+
+/* 输入同 Java RuntimeVerify.Input（布尔/true/false/null=未测） */
+function v913Evaluate(inp){
+  inp=inp||{};
+  var steps=['NOT_TESTED','NOT_TESTED','NOT_TESTED','NOT_TESTED','NOT_TESTED','NOT_TESTED','NOT_TESTED'];
+  var state='NOT_TESTED',errorCode='NONE',summary='';
+  function finish(){
+    if(inp.archived===true)steps[6]='PASS';else if(inp.archived===false)steps[6]='FAIL';
+    var anyFail=steps.indexOf('FAIL')>=0,anyBlocked=steps.indexOf('BLOCKED')>=0;
+    var done=false;
+    if(!anyFail&&!anyBlocked&&steps[6]==='PASS'&&inp.smokeRequiredKnown!==false
+        &&inp.smokeRequired!=null){
+      done=inp.smokeRequired?state==='SMOKE_TEST_PASSED'
+        :(state==='RUNTIME_STABLE'||state==='SMOKE_TEST_PASSED')}
+    return {steps:steps,state:state,errorCode:errorCode,doneAllowed:done,summary:summary}}
+  if(!inp.apkBuilt){steps[0]='FAIL';state='FAILED';errorCode='APK_INVALID';
+    summary='APK 产物完整性未通过，后续未执行';return finish()}
+  steps[0]='PASS';state='APK_BUILT';
+  if(inp.signatureOk==null){summary='签名未验证，不得标记 DONE';return finish()}
+  if(!inp.signatureOk){steps[1]='FAIL';state='FAILED';
+    errorCode=inp.signatureConflict?'SIGNATURE_CONFLICT':'SIGNATURE_INVALID';
+    summary='签名验证失败（与启动闪退分开报告）';return finish()}
+  steps[1]='PASS';state='SIGNATURE_VERIFIED';
+  if(inp.deviceAvailable===false){steps[2]='BLOCKED';steps[3]='BLOCKED';steps[4]='BLOCKED';
+    state='BLOCKED';errorCode='DEVICE_UNAVAILABLE';
+    summary='设备/测试环境不可用，安装与启动未确认（不是目标 APK 崩溃）';return finish()}
+  if(inp.installOk==null){summary='安装未测试，不得标记 DONE';return finish()}
+  if(!inp.installOk){steps[2]='FAIL';state='FAILED';
+    errorCode=inp.signatureConflict?'SIGNATURE_CONFLICT':'INSTALL_FAILED';
+    summary=inp.signatureConflict?'安装失败：签名冲突（单独报告，不归类启动闪退）'
+      :'安装失败（与启动闪退分开报告）';return finish()}
+  steps[2]='PASS';state='INSTALLED';
+  if(inp.crashObserved){steps[3]='FAIL';steps[4]='FAIL';state='FAILED';
+    errorCode='LAUNCH_CRASH';
+    summary='安装成功但启动/运行观察到目标包崩溃（闪退），整体 FAILED，不得 partial/DONE';
+    return finish()}
+  if(inp.launchOk==null){summary='已安装，启动未测试；安装成功不等于启动成功';return finish()}
+  if(!inp.launchOk){steps[3]='FAIL';state='FAILED';errorCode='LAUNCH_UNCONFIRMED';
+    summary='启动未确认存活（无崩溃证据时不臆造闪退根因）';return finish()}
+  steps[3]='PASS';state='LAUNCH_PASSED';
+  if(inp.crashFree==null){steps[4]='NOT_TESTED';
+    summary='启动通过，崩溃监控日志取不到/未测，稳定运行未确认';return finish()}
+  if(!inp.crashFree){steps[4]='FAIL';state='FAILED';errorCode='RUNTIME_CRASH';
+    summary='运行观察窗口内崩溃，整体 FAILED';return finish()}
+  steps[4]='PASS';state='RUNTIME_STABLE';
+  if(inp.smokeOk==null){steps[5]='NOT_TESTED';
+    summary=(inp.smokeRequiredKnown===false||inp.smokeRequired==null)
+      ?'启动/稳定通过，调用方未声明是否要求功能冒烟，冒烟未测试，不得标记 DONE'
+      :inp.smokeRequired?'启动/稳定通过，核心功能冒烟未测试，不得标记 DONE'
+      :'启动验证通过，功能未测试（调用方声明未定义核心路径）';return finish()}
+  if(!inp.smokeOk){steps[5]='FAIL';state='FAILED';errorCode='SMOKE_FAILED';
+    summary='功能冒烟失败，启动成功不等于功能正常';return finish()}
+  steps[5]='PASS';state='SMOKE_TEST_PASSED';summary='S5.1-S5.6 通过';return finish()}
+
+/* 从 install_apk/launch_app 工具文本识别闪退证据：旧版 partial 文本里
+ * 含已证实崩溃段必须判 fail，未确认不误判，不得 partial 当成功。 */
+function v913CrashInText(text){
+  text=String(text||'');
+  /* 只认已证实崩溃证据：未确认 partial 的设备启动结果 FAILED/UNCONFIRMED
+   * 本身不是闪退证据，不得误判进修复轮。 */
+  if(/errorCode=LAUNCH_CRASH/.test(text))return true;
+  if(/崩溃分类:/.test(text))return true;
+  return text.split('\n').some(function(l){
+    return /FATAL EXCEPTION|Fatal signal|ANR in\s/.test(l)
+      &&!/未见.*崩溃|无新崩溃段|崩溃段无|未确认/.test(l)})}
+
+/* 修复账本决策（同 Java Ledger.decide）：同根因连败>=3 停、异常变化
+ * 重新诊断、新崩溃回滚、超时检查点不自动成功。attempts:[{rootCauseKey,failed,timedOut}] */
+function v913Decide(attempts,prevKey,curKey,newCrashIntroduced){
+  attempts=attempts||[];
+  if(newCrashIntroduced)return 'ROLLBACK';
+  if(attempts.length&&attempts[attempts.length-1].timedOut)return 'CHECKPOINT';
+  if(prevKey&&curKey&&prevKey!==curKey)return 'REDIAGNOSE';
+  var key=curKey||(attempts.length?attempts[attempts.length-1].rootCauseKey:'');
+  var n=0;
+  for(var i=attempts.length-1;i>=0;i--){
+    if(attempts[i].failed){
+      if(attempts[i].rootCauseKey===key)n++;else break}
+    else if(attempts[i].result==='PASS')break;
+    /* NOT_TESTED/未确认不计数也不断连败 */}
+  if(key&&n>=3)return 'STOP_DEEP_DIAGNOSIS';
+  return 'CONTINUE'}
+
+/* 从生产工具文本解析崩溃分类行（Java BridgeInstall 输出），无分类行返回 null */
+function v913ParseCrashText(text){
+  text=String(text||'');
+  var m=text.match(/崩溃分类:\s*(\S+)\s+直接异常=(\S*)\s+最深根因候选=(\S*)\s+首个应用帧=(\S*)\s+进程=(\S*)\s+pid=(\S*)/);
+  if(!m)return v913CrashInText(text)
+    ?{found:true,category:'UNKNOWN',directException:'',deepestCause:'',firstAppFrame:'',process:'',evidenceMissing:false}
+    :null;
+  return {found:true,category:m[1],directException:m[2],deepestCause:m[3],
+    firstAppFrame:m[4],process:m[5],evidenceMissing:false}}
+function v913RootCauseKey(c){
+  if(!c||!c.found)return 'UNKNOWN';
+  var frame=String(c.firstAppFrame||'').replace(/\(.*$/,'');
+  return c.category+'|'+(c.deepestCause||'')+'|'+frame}
+function v913SmaliPath(frame){
+  frame=String(frame||'').replace(/\(.*$/,'');
+  var i=frame.lastIndexOf('.');if(i<=0)return '';
+  var cls=frame.slice(0,i).split('$')[0];
+  return 'smali/'+cls.replace(/\./g,'/')+'.smali'}
+/* C 根因分析 JS 同口径：baseline.evidenceMissing 不得当基线未崩 */
+function v913Analyze(crash,changedFiles,baseline,firstLogMissing){
+  var r={directException:'',deepestCandidate:'',category:'UNKNOWN',mappedSmali:'',
+    mappedToChanged:false,evidence:[],counter:[],confidence:'LOW',
+    evidenceMissing:false,suggestedExperiment:''};
+  if(!crash||crash.evidenceMissing||!crash.found){
+    r.evidenceMissing=true;
+    r.counter.push('首次崩溃日志缺失/无崩溃段，证据缺失，不得臆造根因');
+    r.suggestedExperiment='原始 APK 与当前失败 APK 同设备同条件复现，先补原始日志归档';
+    return r}
+  r.directException=crash.directException||'';
+  r.deepestCandidate=crash.deepestCause||'';
+  r.category=crash.category||'UNKNOWN';
+  r.evidenceMissing=!!firstLogMissing;
+  r.mappedSmali=v913SmaliPath(crash.firstAppFrame);
+  if(crash.firstAppFrame)r.evidence.push('首个应用栈帧 '+crash.firstAppFrame
+    +(r.mappedSmali?'，映射 Smali 候选 '+r.mappedSmali:''));
+  var changed=(changedFiles||[]).filter(function(f){return f&&String(f).trim()});
+  if(changed.length&&r.mappedSmali){
+    for(var i=0;i<changed.length;i++){
+      var f=String(changed[i]).replace(/\\/g,'/');
+      if(f.slice(-r.mappedSmali.length)===r.mappedSmali
+          ||r.mappedSmali.slice(-f.length)===f){
+        r.mappedToChanged=true;r.evidence.push('映射文件在本轮修改清单内: '+f);break}}
+    if(!r.mappedToChanged)r.counter.push('首个应用帧映射文件不在本轮修改清单内，关联未证实');
+  }else r.counter.push('无修改文件清单或栈帧无法映射，关联未证实');
+  if(!baseline)r.counter.push('原始 APK 基线对照未做（同设备/同条件），不能确认崩溃由修改引入');
+  else if(baseline.evidenceMissing)r.counter.push('原始 APK 基线日志为空/缺失（证据缺失），不能当作基线未崩，基线对照未成立');
+  else if(!baseline.found)r.evidence.push('原始 APK 基线同条件未崩，修改版崩溃，支持修改引入（仍须最小补丁验证）');
+  else if(baseline.category===crash.category&&baseline.deepestCause===crash.deepestCause)
+    r.counter.push('原始 APK 基线同条件出现相同崩溃，崩溃可能与修改无关');
+  else r.evidence.push('基线崩溃与修改版不同，异常已变化须重新诊断');
+  if(firstLogMissing)r.counter.push('首次崩溃日志缺失，当前日志不能冒充首次故障证据');
+  var score=0;
+  if(r.deepestCandidate)score++;
+  if(r.mappedToChanged)score++;
+  if(baseline&&!baseline.evidenceMissing&&!baseline.found)score++;
+  if(firstLogMissing)score--;
+  r.confidence=score>=3?'HIGH':score>=2?'MEDIUM':'LOW';
+  r.suggestedExperiment='围绕单一假设做最小补丁，修复前快照，重跑完整 S5.1-S5.7';
+  return r}
+
+function v913Report(inp){
+  var r=v913Evaluate(inp),lines=['S5运行验收 state='+r.state+' errorCode='+r.errorCode
+    +' doneAllowed='+r.doneAllowed];
+  V913_S5.forEach(function(name,i){lines.push(name+': '+r.steps[i])});
+  lines.push(r.summary);
+  return lines.join('\n')}
 // 自主闭环提示词（v3.9.3 瘦身：此前近千行 loop 引擎从未接线，
 // 外部调用只有 agent.js 的 Loop34.loopSystemPrompt(轮数上限)，其余为死代码
 // 已删除，只保留提示词本身。闭环执行由 Agent 按此协议串行完成，

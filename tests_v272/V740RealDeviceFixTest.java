@@ -127,12 +127,12 @@ public class V740RealDeviceFixTest{
    ok(main.contains("cleanSearchLine")&&main.contains("binarySkipped"),"P2-6 search净化");
   });
   test("版本7.4.0/code150/cap-35",()->{
-   ok(src("app/web/core.js").contains("APP_VERSION='9.1.1'")
+   ok(src("app/web/core.js").contains("APP_VERSION='9.1.4'")
      &&src("app/web/core.js").contains("CAPABILITY_VERSION='cap-48'"),"core");
-   ok(src("build.sh").contains("VERSION_NAME:-9.1.1}")
-     &&src("build.sh").contains("VERSION_CODE:-177}"),"build");
-   ok(src("README.md").startsWith("## v9.1.1")
-     &&src("ITERATIONS.md").startsWith("## v9.1.1"),"docs top");
+   ok(src("build.sh").contains("VERSION_NAME:-9.1.4}")
+     &&src("build.sh").contains("VERSION_CODE:-180}"),"build");
+   ok(src("README.md").startsWith("## v9.1.4")
+     &&src("ITERATIONS.md").startsWith("## v9.1.4"),"docs top");
   });
   System.out.println("V740 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);
  }

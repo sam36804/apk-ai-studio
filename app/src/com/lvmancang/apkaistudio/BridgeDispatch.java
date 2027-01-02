@@ -36,7 +36,9 @@ final class BridgeDispatch {
             "captureRecords", "captureRevoke", "captureClearImport", "captureServerGet",
             "captureServerSave", "capturePull", "capturePullConfirm", "captureQuery",
             "captureBundleCreate", "captureBundleList", "captureBundleMarkDeleted", "captureBundleTemplateGet",
-            "captureBundleTemplateSave", "evidenceFingerprint", "evidenceDeviceQuery", "buildLoopProfile"
+            "captureBundleTemplateSave", "backupCapture", "backupMark", "backupList",
+            "backupRollback", "backupKeep", "backupCleanup", "backupStatus",
+            "evidenceFingerprint", "evidenceDeviceQuery", "buildLoopProfile"
     ));
 
     static boolean isKnown(String m) {

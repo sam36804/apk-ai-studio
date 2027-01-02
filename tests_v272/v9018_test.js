@@ -12,7 +12,7 @@ const PROFILE_FILES = {
 
 test('项目画像：Wrapper/模块/包名/变体实查，未知明示', () => {
   const { sb } = load({ storage: {} });
-  assert.strictEqual(sb.V9018_VERSION, '9.1.1');
+  assert.strictEqual(sb.V9018_VERSION, '9.1.4');
   const p = sb.v9018ProjectProfile(PROFILE_FILES);
   assert.strictEqual(p.hasWrapper, true); assert.strictEqual(p.isAndroid, true);
   assert.strictEqual(p.modules.join(','), ':app,:lib');

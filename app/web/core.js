@@ -6,7 +6,7 @@ function flightRefresh(){try{var el=$('flightStatus');if(el&&B&&B.flightStatus)e
 function flightExportUi(){if(!B||!B.flightExport){toast('无桥，无法导出');return}toast('正在导出闪退记录…');setTimeout(function(){try{toast(String(B.flightExport()).slice(0,160))}catch(e){toast('导出失败：'+e)}flightRefresh()},50)}
 function flightClearUi(){if(!B||!B.flightClear)return;try{toast(String(B.flightClear()))}catch(e){toast('清空失败：'+e)}flightRefresh()}
 function personalPromptText(){try{return B&&B.personalPrompt?String(B.personalPrompt()||''):''}catch(e){return ''}}
-var APP_VERSION='9.1.1'; // 版本号单一来源（build.sh 同步由发布流程处理）
+var APP_VERSION='9.1.4'; // 版本号单一来源（build.sh 同步由发布流程处理）
 var B=window.AndroidBridge||null,apps=[],current=null,report=null,reportForWs='',wsPath='',curDir='',editPath='',returnToChat=false;
 var wsGen=0,fileGen=0,mfGen=0,dexGen=0,searchGen=0,arscGen=0,logGen=0,termGen=0;
 var manualBusy=0,inFlight={},queueHold=false,queueHoldReason='',projectsCache=[],projectsState='loading',appsState='loading',appsLoadedAt=0;

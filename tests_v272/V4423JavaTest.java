@@ -222,11 +222,11 @@ public class V4423JavaTest{
     "duplicateNames恒空");
   });
   test("版本6.6.0/code142三处一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.4'"),
     "core.js版本");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.1}"),"build.sh版本名");
-   assertTrue(bs.contains("VERSION_CODE:-177}"),"build.sh版本码");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.4}"),"build.sh版本名");
+   assertTrue(bs.contains("VERSION_CODE:-180}"),"build.sh版本码");
   });
   System.out.println("V4423JavaTest pass="+pass+" fail="+fail);
   if(fail>0)System.exit(1);

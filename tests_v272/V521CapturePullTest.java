@@ -183,10 +183,10 @@ public class V521CapturePullTest {
     String mf=src("app/AndroidManifest.xml");
     assertTrue(mf.contains("android.permission.INTERNET"),"网络权限");
     String core=src("app/web/core.js");
-    assertTrue(core.contains("APP_VERSION='9.1.1'"),"APP_VERSION");
+    assertTrue(core.contains("APP_VERSION='9.1.4'"),"APP_VERSION");
     String bs=src("build.sh");
-    assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
-     &&bs.contains("VERSION_CODE:-177}"),"build版本");
+    assertTrue(bs.contains("VERSION_NAME:-9.1.4}")
+     &&bs.contains("VERSION_CODE:-180}"),"build版本");
    }catch(Exception e){throw new AssertionError(e);}
   });
   System.out.println("V521: "+pass+" pass / "+fail+" fail");

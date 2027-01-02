@@ -67,7 +67,14 @@ final class FileTransaction {
             tx.prepare(changes);
             tx.commit();
         } catch (Exception e) {
-            String left = tx.rollback();
+            String left;
+            try { left = tx.rollback(); }
+            catch (Exception rb) {
+                // 回滚自身失败不能掩盖原故障：两条都报，备份目录保留待核查
+                throw new IOException(e.getMessage()
+                        + "；NEEDS_RECOVERY 回滚失败，备份在 " + tx.dir
+                        + "：" + rb.getMessage(), e);
+            }
             if (!left.isEmpty())
                 throw new IOException(e.getMessage() + "；" + left, e);
             throw e;
@@ -166,12 +173,47 @@ final class FileTransaction {
                 tx.close();
                 continue;
             }
-            for (String line : new String(Files.readAllBytes(j.toPath()), "UTF-8").split("\n"))
-                if (!line.equals("end")) tx.items.add(line.split("\t"));
-            String left = tx.rollback();
-            out.add(left.isEmpty() ? "已还原 " + tx.items.size() + " 个文件" : left);
+            // 9.1.3 阶段5：journal 损坏/截断（无 end、字段不全、指纹畸形）
+            // 不盲目回滚、不删备份，标 NEEDS_RECOVERY 保留现场，且不拖垮
+            // 其他事务的恢复（单事务隔离）。
+            String bad = null;
+            try {
+                String[] lines = new String(Files.readAllBytes(j.toPath()),
+                        "UTF-8").split("\n");
+                if (lines.length == 0
+                        || !"end".equals(lines[lines.length - 1]))
+                    bad = "journal 无 end 标记（疑截断）";
+                else for (int i = 0; i < lines.length - 1 && bad == null; i++) {
+                    String[] c = lines[i].split("\t", -1);
+                    if (c.length != 3 || c[0].isEmpty()
+                            || !fpOk(c[1]) || !fpOk(c[2]))
+                        bad = "journal 第 " + (i + 1) + " 行畸形";
+                    else tx.items.add(c);
+                }
+                if (bad == null && tx.items.isEmpty()) bad = "journal 为空";
+            } catch (Exception e) { bad = "journal 读取失败：" + e.getMessage(); }
+            if (bad != null) {
+                try { write(new File(d, "NEEDS_RECOVERY"),
+                        ("state=NEEDS_RECOVERY\nreason=" + bad + "\n")
+                                .getBytes("UTF-8")); } catch (Exception ignored) {}
+                out.add("NEEDS_RECOVERY " + bad + "，未盲目回滚，备份保留在 " + d);
+                continue;
+            }
+            try {
+                String left = tx.rollback();
+                out.add(left.isEmpty()
+                        ? "已还原 " + tx.items.size() + " 个文件" : left);
+            } catch (Exception e) {
+                out.add("NEEDS_RECOVERY 回滚失败，备份保留在 " + d
+                        + "：" + e.getMessage());
+            }
         }
         return out;
+    }
+
+    private static boolean fpOk(String fp) {
+        return TaskRules.ABSENT.equals(fp)
+                || (fp != null && fp.matches("[0-9a-f]{64}"));
     }
 
     private static void requireUnchanged(File f, String before) throws IOException {

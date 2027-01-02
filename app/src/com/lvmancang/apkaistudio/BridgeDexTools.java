@@ -55,7 +55,7 @@ import io.github.libxposed.service.XposedServiceHelper;
  * v9.1.1 巨石拆分（纯重构，行为零变化）：自 MainActivity.Bridge 逐字搬移。
  * host 为所属 MainActivity；原内类对外部类的引用改走 host.，桥接口语义不变。
  */
-abstract class BridgeDexTools extends BridgeSnapshot {
+public abstract class BridgeDexTools extends BridgeSnapshot {
     BridgeDexTools(MainActivity host) { super(host); }
     DexIndexCache<DexIndex>.Lease dexIndexFor(String ws) throws Throwable {
         final java.util.List<File> fs = wsDexFiles(ws);

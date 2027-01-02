@@ -503,7 +503,14 @@ public final class FileBackupStore {
                     new File(r.linkTarget).toPath());
         } else if ("file".equals(r.type)) {
             File tmp = new File(parent, target.getName() + ".restore-tmp");
-            String[] sh = copyHash(bak, tmp);
+            String[] sh;
+            try { sh = copyHash(bak, tmp); }
+            catch (IOException e) {
+                // 9.1.3 阶段5：写入中断/磁盘满不留 .restore-tmp 残留
+                // （tmp 若为符号链接只删链接本身，不跟随）
+                tmp.delete();
+                throw e;
+            }
             if (!r.sha256.equals(sh[1])) {
                 tmp.delete();
                 throw new IOException("恢复临时文件哈希不一致，未替换");
@@ -518,7 +525,8 @@ public final class FileBackupStore {
             File staging = new File(parent,
                     target.getName() + ".restore-tmpdir");
             deleteTree(staging);
-            copyTree(bak, staging);
+            try { copyTree(bak, staging); }
+            catch (IOException e) { deleteTree(staging); throw e; }
             if (!r.sha256.equals(treeHash(staging))) {
                 deleteTree(staging);
                 throw new IOException("目录恢复临时副本哈希不一致，未替换");

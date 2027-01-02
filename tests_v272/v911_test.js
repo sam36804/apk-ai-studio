@@ -27,7 +27,7 @@ for (const n of ['callAsync','packApk','captureExecute','installApk','snapshotRo
                  'dexReplace','mcpRemoteSave','lsposedPluginSave','httpPost','taskOp'])
   assert(names.includes(n), '桥方法缺失 ' + n);
 const core = fs.readFileSync(__dirname + '/../app/web/core.js', 'utf8');
-assert(core.includes("APP_VERSION='9.1.1'"), 'APP_VERSION 9.1.1');
+assert(core.includes("APP_VERSION='9.1.4'"), 'APP_VERSION 9.1.3');
 const bs = fs.readFileSync(__dirname + '/../build.sh', 'utf8');
-assert(bs.includes('VERSION_NAME:-9.1.1') && bs.includes('VERSION_CODE:-177'), 'build.sh 版本');
+assert(bs.includes('VERSION_NAME:-9.1.4') && bs.includes('VERSION_CODE:-180'), 'build.sh 版本');
 console.log('V911_PASS 6 MainActivityLines=' + mainLines + ' bridgeMethods=' + names.length);

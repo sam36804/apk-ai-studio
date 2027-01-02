@@ -601,8 +601,9 @@ public class Verify {
     // ---------- 启动探活 / 安装档位 ----------
 
     /**
-     * 启动探活档位：新 pid 存活且确认无新崩溃=verified；崩溃且无新进程
-     * =failed；旧 pid 未变/未检出/存活但有崩溃段=partial；无启动入口
+     * 启动探活档位：新 pid 存活且确认无新崩溃=verified；观察到目标包
+     * 崩溃段=failed（v9.1.3：闪退必须 FAILED，崩溃后重启出新 pid 也不
+     * 降 partial）；旧 pid 未变/未检出（无崩溃证据）=partial；无启动入口
      * =unverified（装上了但探不了，不冒充已验证）。
      * crash=null 表示 logcat 取不到/不可靠（无 root 只能看本应用、
      * 超时、空输出等）：没取到日志不当无崩溃，最高 partial。
@@ -615,20 +616,22 @@ public class Verify {
         boolean hasCrash = !crash.isEmpty();
         boolean newAlive = pidAfter != null && !pidAfter.isEmpty()
                 && !pidAfter.equals(pidBefore);
-        if (hasCrash && !newAlive) return FAILED;
-        if (newAlive && !hasCrash) return VERIFIED;
+        if (hasCrash) return FAILED;
+        if (newAlive) return VERIFIED;
         return PARTIAL;
     }
 
     /**
-     * 安装档位：安装成功 + 探活 verified = verified；探活 partial/failed
-     * = partial（装上但启动未确认/崩溃）；探活 unverified（无入口）或
-     * 未探活 = unverified。安装本身失败由调用方直接 failed。
+     * 安装档位：安装成功 + 探活 verified = verified；探活 failed（启动
+     * 闪退）= failed（v9.1.3：安装成功不等于启动成功，闪退不得 partial
+     * 当成功）；探活 partial = partial（装上但启动未确认、无崩溃证据）；
+     * 探活 unverified（无入口）或未探活 = unverified。安装本身失败由
+     * 调用方直接 failed。
      */
     public static String installStatus(String probeStatus) {
         if (VERIFIED.equals(probeStatus)) return VERIFIED;
-        if (PARTIAL.equals(probeStatus) || FAILED.equals(probeStatus))
-            return PARTIAL;
+        if (FAILED.equals(probeStatus)) return FAILED;
+        if (PARTIAL.equals(probeStatus)) return PARTIAL;
         return UNVERIFIED;
     }
 

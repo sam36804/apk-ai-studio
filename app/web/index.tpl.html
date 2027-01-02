@@ -600,8 +600,8 @@
     <div id="mcpList" style="margin-top:12px"></div>
     <pre id="mcpOut" style="display:none"></pre></div>
   <div class="card"><div class="label">MCP 中转站远程接入（Eva 真机实测）</div>
-    <div class="small">开启后工坊轮询中转站条目，Eva 经中转站调用工坊工具（信封 v2 HMAC，令牌不进条目）。填中转站地址与 MCP 令牌（必填，生成后把同一令牌给 Eva），保存即生效。执行需工坊保持打开（前台最佳）；确认开关开时写工具仍会在手机上弹确认。公网经 Cloudflare 隧道大响应可能被截断/拦截，已做过滤+gzip+重试；连家里 Wi-Fi 时可填局域网直连地址 http://192.168.x.x:8767（示例，填你家软路由地址） 绕开隧道。</div>
-    <input type="text" id="mcpRemoteUrl" placeholder="中转站地址，如 https://hub.example.com">
+    <div class="small">开启后工坊轮询中转站条目，Eva 经中转站调用工坊工具（信封 v2 HMAC，令牌不进条目）。填中转站地址与 MCP 令牌（必填，生成后把同一令牌给 Eva），保存即生效。13 站（分块上传）与旧 hub 两种中转站都支持，填地址自动识别、不用选协议。执行需工坊保持打开（前台最佳）；确认开关开时写工具仍会在手机上弹确认。公网经 Cloudflare 隧道大响应可能被截断/拦截，已做过滤+gzip+重试；连家里 Wi-Fi 时可填局域网直连地址 http://192.168.x.x:8767（示例，填你家软路由地址） 绕开隧道。</div>
+    <input type="text" id="mcpRemoteUrl" placeholder="中转站地址，如 https://relay.example.com（自动识别协议）">
     <input type="text" id="mcpRemoteHubToken" placeholder="中转站令牌（可选，免口令留空；留空保存=保留已存）">
     <input type="text" id="mcpRemoteToken" placeholder="MCP 令牌（必填；留空保存=保留已存）">
     <label class="small"><input type="checkbox" id="mcpRemoteEnabled" onchange="mcpRemoteSetEnabledUi(this.checked)"> 启用远程接入（与上方总开关同步，点选立即生效）</label>
@@ -748,6 +748,7 @@
 <button class="grow" id="lspScopeBtn" onclick="lspScopeRequest()">一键勾选</button>
 <button class="ghost" onclick="hideLspScopePop()">稍后</button>
 </div></div>
-<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@v900.js*//*@v901.js*//*@v902.js*//*@v903.js*//*@v904.js*//*@v905.js*//*@v906.js*//*@v907.js*//*@v908.js*//*@v909.js*//*@v9015.js*//*@v9013.js*//*@v9014.js*//*@v9016.js*//*@v9017.js*//*@v9018.js*//*@v910.js*//*@loop.js*/</script>
+<script>/*@core.js*//*@task.js*//*@policy.js*//*@request.js*//*@chat.js*//*@agent.js*//*@closedloop.js*//*@delivery.js*//*@longtask.js*//*@v900.js*//*@v901.js*//*@v902.js*//*@v903.js*//*@v904.js*//*@v905.js*//*@v906.js*//*@v907.js*//*@v908.js*//*@v909.js*//*@v9015.js*//*@v9013.js*//*@v9014.js*//*@v9016.js*//*@v9017.js*//*@v9018.js*//*@v910.js*/
+/*@v913.js*//*@loop.js*/</script>
 </body>
 </html>

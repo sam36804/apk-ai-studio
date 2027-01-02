@@ -45,7 +45,7 @@ test('补修③ 多 flavor 括号配对全识别，嵌套不误报', () => {
 
 test('跨模块一致性：id 贯穿、VERIFIED 须证据、未知操作待恢复', () => {
   const { sb } = load({ storage: {} });
-  assert.strictEqual(sb.V910_VERSION, '9.1.1');
+  assert.strictEqual(sb.V910_VERSION, '9.1.4');
   const ok = sb.v910CrossCheck({ task: { id: 't1', state: 'VERIFIED' },
     evidenceVerdict: 'PASS',
     evidence: [{ taskId: 't1', stepId: 's1', type: 'file', transactionId: 'tx1' }],

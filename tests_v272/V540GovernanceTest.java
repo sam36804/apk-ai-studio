@@ -81,17 +81,17 @@ public class V540GovernanceTest {
     "沙箱超时+清理残留明示");
   });
   test("版本6.6.0/code142与治理文档齐全",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.4'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
-    &&bs.contains("VERSION_CODE:-177}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.4}")
+    &&bs.contains("VERSION_CODE:-180}"),"build版本");
    for(String d:new String[]{"docs/architecture/current-architecture.md",
      "docs/architecture/module-inventory.csv",
      "docs/architecture/dependency-inventory.md",
      "docs/architecture/known-risks.md",
      "docs/security/permission-audit.md"})
     assertTrue(new File(d).length()>500,"文档存在且非空壳 "+d);
-   assertTrue(src("README.md").startsWith("## v9.1.1"),"README顶部当前版");
+   assertTrue(src("README.md").startsWith("## v9.1.4"),"README顶部当前版");
   });
   System.out.println("V540GovernanceTest: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

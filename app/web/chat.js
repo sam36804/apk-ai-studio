@@ -1954,7 +1954,8 @@ function mcpRemoteRefresh(){
     el.textContent=(d.status||'已停止')
       +' · 中转站令牌'+(d.hasHubToken?'已保存':'未填（免口令可空）')
       +' · MCP 令牌'+(d.hasMcpToken?'已保存':'未填（必填）')
-      +' · 已处理 '+(d.handled||0)+' 个请求';
+      +' · 已处理 '+(d.handled||0)+' 个请求'
+      +(d.protocol?' · 协议 '+d.protocol:'');
   }catch(e){el.textContent='远程接入状态读取失败'}
 }
 function mcpRemoteSave(){
@@ -2223,6 +2224,28 @@ function httpStreamTracked(url,headers,body,opts){
 }
 // 异步桥
 var bridgeCallbacks={},bridgeCancels={};
+/* v9.1.3 阶段2 长任务竞态：每调用唯一 callId + 状态机
+ * CREATED→RUNNING→SUCCEEDED/FAILED/CANCELLED/TIMED_OUT，终态只
+ * 发生一次（JS 单线程内 settled/state 原子判定）；终态统一幂等
+ * 清理 callback/timeout/grace/wait/owner 索引/取消登记。终态 id
+ * 进有界墓碑，迟到/重复回调只记诊断、绝不复活任务或闸门。 */
+var bridgeTombstones={},bridgeTombstoneOrder=[];
+var __bridgeDiag={lateCallback:0,unknownCallback:0,duplicateCancel:0,
+  cancelAfterSettle:0,cancelErrors:0,pageDestroyCancels:0};
+window.__bridgeDiag=__bridgeDiag;
+function bridgeTombstone(id){
+  if(bridgeTombstones[id])return;
+  bridgeTombstones[id]=1;bridgeTombstoneOrder.push(id);
+  if(bridgeTombstoneOrder.length>256)
+    delete bridgeTombstones[bridgeTombstoneOrder.shift()];
+}
+function bridgeSafeCancel(id){
+  if(!B||!B.cancelCall)return false;
+  try{B.cancelCall(id);return true}
+  catch(e){__bridgeDiag.cancelErrors++;
+    try{if(B.flightLogJs)B.flightLogJs('BRIDGE','cancelCall 抛错 id='+id+' '+e.message)}catch(_){}
+    return false}
+}
 function setKillForceVisible(show){
   var fb=$('killForceBtn');if(fb)fb.style.display=show?'':'none';
   // 聊天页+终端页两个逃生按钮同步显隐（终端被闸门拦时也能放行）
@@ -2361,9 +2384,15 @@ function refreshProjectsAsync(done){
 }
 window.__bridgeCallback=function(id,result){
   var entry=bridgeCancels[id];
+  if(!entry||entry.settled){
+    /* 迟到/重复/未知回调：只记诊断。旧版先按标记触发未确认闸门
+     * 再判 entry，终态后的迟到标记会复活闸门误拦下一任务。 */
+    if(bridgeTombstones[id])__bridgeDiag.lateCallback++;
+    else __bridgeDiag.unknownCallback++;
+    return;
+  }
   if(typeof result==='string'&&result.indexOf('[[UNCONFIRMED_STOP]]')>=0)
     noteUnconfirmedStop(entry);
-  if(!entry)return; // 超时已收尾的迟到回调丢弃，不串话
   entry.finish(String(result==null?'':result));
 };
 // owner: 'agent'|'term'|'unpack'|run对象|null。取消/超时只请求 Java 终止，
@@ -2387,27 +2416,61 @@ function bridgeCall(method,args,owner,opts){
     }
     if(mutating&&owner==='unpack'&&(agentBusyNow()||manualBusy>0||termBusyNow())){
       resolve('ERROR: 已有任务进行中，已拦截打开工作区');return}
-    var id='bc'+(++seq)+'_'+Date.now();
+    var id;
+    do{id='bc'+(++seq)+'_'+Date.now()+'_'+
+      Math.floor(Math.random()*0xffffffff).toString(36)}
+    while(bridgeCancels[id]||bridgeTombstones[id]);
     var kind=isRun?'agent':(owner==='term'?'ui':(owner||'ui'));
-    var entry={owner:owner||'',kind:kind,method:method,mutating:mutating,
-      cancelRequested:false,timedOut:false,settled:false,waitTimer:null,
-      timeoutTimer:null,graceTimer:null,resolve:resolve};
-    entry.finish=function(result){
-      if(entry.settled)return;entry.settled=true;
+    var entry={id:id,owner:owner||'',kind:kind,method:method,mutating:mutating,
+      state:'CREATED',cancelRequested:false,cancelReason:'',timedOut:false,
+      settled:false,waitTimer:null,timeoutTimer:null,graceTimer:null,
+      countedManual:false,cleaned:false,resolve:resolve};
+    /* 统一幂等清理：所有终态都走这里，重复调用无副作用。 */
+    entry.cleanup=function(){
+      if(entry.cleaned)return;entry.cleaned=true;
+      if(entry.waitTimer){clearInterval(entry.waitTimer);entry.waitTimer=null}
+      if(entry.timeoutTimer){clearTimeout(entry.timeoutTimer);entry.timeoutTimer=null}
+      if(entry.graceTimer){clearTimeout(entry.graceTimer);entry.graceTimer=null}
+      delete bridgeCallbacks[id];delete bridgeCancels[id];
+      bridgeTombstone(id);
+      if(isRun){
+        if(owner.pendingBridge)delete owner.pendingBridge[id];
+        if(owner.currentCallId===id)owner.currentCallId='';
+      }else if(owner==='agent'&&typeof agentRun!=='undefined'&&agentRun&&
+          agentRun.currentCallId===id)agentRun.currentCallId='';
+      if(owner==='term'&&typeof termCallId!=='undefined'&&termCallId===id)
+        termCallId='';
+      if(entry.countedManual){entry.countedManual=false;
+        manualBusy=Math.max(0,manualBusy-1);
+        setTimeout(function(){pumpQueue()},0)}
+    };
+    entry.finish=function(result,terminalState){
+      if(entry.settled)return false;
+      entry.settled=true; /* 终态认领：此后回调/取消/超时全部落空 */
+      entry.state=terminalState||(
+        /^ERROR: 已取消/.test(String(result))?'CANCELLED':
+        /^ERROR:/.test(String(result))?'FAILED':'SUCCEEDED');
       if(entry.timedOut&&/^ERROR: 已取消/.test(String(result)))
         result='ERROR: '+method+' 超时未确认（已确认取消，操作可能已部分执行；迟到结果将丢弃）';
-      if(entry.waitTimer)clearInterval(entry.waitTimer);
-      if(entry.timeoutTimer)clearTimeout(entry.timeoutTimer);
-      if(entry.graceTimer)clearTimeout(entry.graceTimer);
-      delete bridgeCallbacks[id];delete bridgeCancels[id];
-      if(isRun&&owner.pendingBridge)delete owner.pendingBridge[id];
-      if(entry.countedManual){manualBusy=Math.max(0,manualBusy-1);
-        setTimeout(function(){pumpQueue()},0)}
+      entry.cleanup();
       resolve(result);
+      return true;
     };
-    entry.cancel=function(){
-      if(entry.settled||entry.cancelRequested)return;entry.cancelRequested=true;
-      if(B.cancelCall)B.cancelCall(id);
+    /* 宽限定时器只武装一次：取消与超时谁先到谁定截止，旧版超时
+     * 覆盖 graceTimer 泄漏取消定时器（终态后仍残留）。 */
+    entry.armGrace=function(ms,onFire){
+      if(entry.settled||entry.graceTimer)return false;
+      entry.graceTimer=setTimeout(function(){
+        entry.graceTimer=null;
+        if(!entry.settled)onFire();
+      },ms);
+      return true;
+    };
+    entry.cancel=function(reason){
+      if(entry.settled){__bridgeDiag.cancelAfterSettle++;return false}
+      if(entry.cancelRequested){__bridgeDiag.duplicateCancel++;return false}
+      entry.cancelRequested=true;entry.cancelReason=reason||'user-cancel';
+      if(B.cancelCall)bridgeSafeCancel(id); /* 抛错也不能挂死：宽限照常武装 */
       else toast('桥无取消确认 API，等待工具自然结束并回调（不假停止）…');
       var t0=Date.now();
       entry.waitTimer=setInterval(function(){
@@ -2417,17 +2480,14 @@ function bridgeCall(method,args,owner,opts){
       /* 取消宽限：Java 永不回调也不能让 Promise/队列永久挂死（长工具
        * 超时可达 900 秒，不能等工具超时才收尾）。宽限到：修改/Agent/
        * 终端/解包进未确认停止闸门，只读直接报错丢弃迟到结果。 */
-      if(!entry.graceTimer){
-        var cancelGrace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
-        entry.graceTimer=setTimeout(function(){
-          entry.graceTimer=null;
-          if(entry.settled)return;
-          var needGate=mutating||isRun||owner==='term'||owner==='unpack';
-          entry.finish('ERROR: 工具取消未确认终止（'+method+'，Java 未在宽限内确认，迟到结果将丢弃）'+
-            (needGate?'，已进入未确认停止闸门':''));
-          if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
-        },cancelGrace);
-      }
+      var cancelGrace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
+      entry.armGrace(cancelGrace,function(){
+        var needGate=mutating||isRun||owner==='term'||owner==='unpack';
+        entry.finish('ERROR: 工具取消未确认终止（'+method+'，Java 未在宽限内确认，迟到结果将丢弃）'+
+          (needGate?'，已进入未确认停止闸门':''),'CANCELLED');
+        if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
+      });
+      return true;
     };
     bridgeCallbacks[id]=resolve;
     bridgeCancels[id]=entry;
@@ -2444,18 +2504,17 @@ function bridgeCall(method,args,owner,opts){
       if(entry.settled)return;
       entry.timedOut=true;
       toast('工具超时（'+method+'，'+timeoutSec+' 秒），正在取消并等 Java 确认…');
-      if(B.cancelCall)B.cancelCall(id);
+      bridgeSafeCancel(id); /* 抛错也不能阻止宽限武装（旧版挂死） */
       var grace=(opts.graceSec!==undefined?opts.graceSec:15)*1000;
-      entry.graceTimer=setTimeout(function(){
-        if(entry.settled)return;
+      entry.armGrace(grace,function(){
         // 宽限期仍无回调：只读调用直接报错丢弃迟到结果；修改/Agent/终端/解包
         // 进未确认停止闸门，确认进程树终止前不启动下一任务。
         var needGate=mutating||isRun||owner==='term'||owner==='unpack';
         entry.finish('ERROR: 工具超时未确认终止（'+method+'，已等 '+
           (timeoutSec+Math.round(grace/1000))+' 秒）'+
-          (needGate?'，已进入未确认停止闸门':'，迟到结果将丢弃'));
+          (needGate?'，已进入未确认停止闸门':'，迟到结果将丢弃'),'TIMED_OUT');
         if(needGate&&method.indexOf('killConfirm')!==0)noteUnconfirmedStop(entry);
-      },grace);
+      });
     },Math.max(1,timeoutSec*1000));
     try{
       /* Agent 任务把任务级 workMode+工作区传给 Java 做注入拦截第二道；
@@ -2468,14 +2527,36 @@ function bridgeCall(method,args,owner,opts){
         B.callAsyncMode(id,method,JSON.stringify(args||[]),kind,wm,
           wm?(typeof wsPath!=='undefined'?wsPath||'':''):'');
       else B.callAsync(id,method,JSON.stringify(args||[]),kind);
+      if(!entry.settled)entry.state='RUNNING';
     }
-    catch(e){entry.finish('ERROR: 桥调用失败：'+e.message)}
+    catch(e){
+      /* 同步抛错时 Java 可能已登记：请求取消清登记，迟到回调丢弃 */
+      bridgeSafeCancel(id);
+      entry.finish('ERROR: 桥调用失败：'+e.message,'FAILED');
+    }
   });
 }
-function cancelBridgeByOwner(owner){
+function cancelBridgeByOwner(owner,reason){
+  var n=0;
   Object.keys(bridgeCancels).forEach(function(id){
-    if(bridgeCancels[id].owner===owner)bridgeCancels[id].cancel()});
+    var entry=bridgeCancels[id];
+    if(entry&&entry.owner===owner&&entry.cancel(reason||'owner-destroy'))n++});
+  return n;
 }
+/* 页面销毁/重载：请求 Java 取消全部在途调用（不误伤的区分靠
+ * owner 已在 cancelBridgeByOwner；此处是整页级）。JS 上下文随即
+ * 销毁，宽限收尾只对 bfcache 恢复场景有意义。 */
+function cancelAllBridgeCalls(reason){
+  var n=0;
+  Object.keys(bridgeCancels).forEach(function(id){
+    var entry=bridgeCancels[id];
+    if(entry&&entry.cancel(reason||'page-destroy'))n++});
+  __bridgeDiag.pageDestroyCancels+=n;
+  return n;
+}
+if(typeof window!=='undefined'&&window.addEventListener)
+  window.addEventListener('pagehide',function(){
+    cancelAllBridgeCalls('page-destroy')});
 function pendingBridgeCount(owner){
   return Object.keys(bridgeCancels).filter(function(id){return bridgeCancels[id].owner===owner}).length;
 }
@@ -4489,8 +4570,8 @@ var AGENT_TOOLS_V26=AGENT_TOOLS.concat([
  {type:'function',function:{name:'arsc_strings',description:'浏览/搜索 resources.arsc 字符串（子串搜索，offset/limit 分页，默认300封顶1000，结果含 total 与下一页 offset）',parameters:{type:'object',properties:{keyword:{type:'string'},offset:{type:'integer',description:'分页起始，默认0'},limit:{type:'integer',description:'本页条数，默认300封顶1000'}}}}},
  {type:'function',function:{name:'arsc_replace_string',description:'arsc 字符串整串精确匹配（非子串）等长替换，落盘后复读确认：old 须与全局池整条完全一致',parameters:{type:'object',properties:{old:{type:'string'},new:{type:'string'}},required:['old','new']}}},
  {type:'function',function:{name:'read_hex',description:'读文件十六进制段（只读，offset 字节，length 1..2048 默认1024、给多少读多少不抬下限，结果尾部给总字节与本段范围，可翻页）',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer',description:'起始字节，默认0'},length:{type:'integer',description:'读取字节数 1..2048，默认1024'}},required:['path']}}},
- {type:'function',function:{name:'install_apk',description:'安装 APK（root pm 优先，输出/_splits 的 split 与 base 一起 install-multiple；root 不可用改非 root Session 兜底提交等系统确认、不冒充已装），安装后自动启动探活（窗口4-15秒，新进程存活+无新崩溃才 verified；second_probe=true 首次后约10秒二次探活单独标注）。签名冲突可 uninstall_first 卸载重装，会清数据',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'},second_probe:{type:'boolean',description:'二次探活：首次探活后约10秒再查 pid/崩溃段'}},required:['path']}}},
- {type:'function',function:{name:'launch_app',description:'启动应用并探活：新 pid 存活且无新崩溃才 verified，旧 pid/未检出降 partial',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
+ {type:'function',function:{name:'install_apk',description:'安装 APK（root pm 优先，输出/_splits 的 split 与 base 一起 install-multiple；root 不可用改非 root Session 兜底提交等系统确认、不冒充已装），安装后自动启动探活（窗口4-15秒，新进程存活+无新崩溃才 verified；观察到崩溃段=failed 闪退整体 FAILED 不得 partial；second_probe=true 首次后约10秒二次探活，二次崩溃同样 failed）。结果含 S5.1-S5.7 分段与崩溃分类，安装成功≠启动成功≠功能正常（冒烟未测明示）。签名冲突可 uninstall_first 卸载重装，会清数据',parameters:{type:'object',properties:{path:{type:'string'},pkg:{type:'string'},uninstall_first:{type:'boolean'},second_probe:{type:'boolean',description:'二次探活：首次探活后约10秒再查 pid/崩溃段'},smoke_required:{type:'boolean',description:'任务是否定义核心路径要求功能冒烟；不传=未声明（S5不得DONE），false=声明未定义，true=要求冒烟未测不得DONE'}},required:['path']}}},
+ {type:'function',function:{name:'launch_app',description:'启动应用并探活：新 pid 存活且无新崩溃才 verified，观察到崩溃段=failed（闪退），旧 pid/未检出（无崩溃证据）降 partial',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'force_stop',description:'强制停止应用',parameters:{type:'object',properties:{pkg:{type:'string'}},required:['pkg']}}},
  {type:'function',function:{name:'merge_splits',description:'实验：合并 split 到工作区（dex 重编号并入、resources.arsc 真合并冲突记 PARTIAL、Manifest split 属性自动清除、lib/res/assets 并入；合并包须实测安装并向用户明示）',parameters:{type:'object',properties:{}}}},
  {type:'function',function:{name:'task_plan',description:'创建/更新结构化任务计划（步骤含依赖/工具/风险/验证/产物），保存到工作区 .ai/task_plan.json 并在任务中心显示。steps 为对象数组 {id,title,stage,dependsOn[],tool,risk,verify,artifact,readOnly}',parameters:{type:'object',properties:{goal:{type:'string'},steps:{type:'array',items:{type:'object'}}},required:['goal','steps']}}},
@@ -5155,7 +5236,7 @@ function runToolAsyncInner(name,args,run){
             var fi=r.lastIndexOf('\n[共');
             return r.slice(0,5500)+'\n…(hex 段过长已截断显示，用 offset 翻页)'+(fi>=0?r.slice(fi):'')});
       }
-      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true,args.second_probe===true],run).then(function(r){return formatResult(r)});
+      else if(name==='install_apk')call=bridgeCall('installApk',[args.path,args.pkg||knownPkg(),args.uninstall_first===true,args.second_probe===true,args.smoke_required===true?1:args.smoke_required===false?0:-1],run).then(function(r){return formatResult(r)});
       else if(name==='launch_app')call=bridgeCall('launchApp',[args.pkg],run).then(function(r){return formatResult(r)});
       else if(name==='force_stop')call=bridgeCall('appAction',['forceStop',args.pkg,''],run);
       else if(name==='merge_splits')call=bridgeCall('mergeSplits',[wsPath],run);

@@ -3,7 +3,7 @@
  * 不拼接不可信任 Shell）；日志解析不出就保留原文不猜位置；修复有轮数/
  * 耗时/范围上限，签名与凭据类改动停下人工确认；每层测试缺证据标
  * NOT_RUN/UNVERIFIED，命令已发送不算安装/启动成功。 */
-var V9018_VERSION='9.1.1';
+var V9018_VERSION='9.1.4';
 var V9018_TASKS={assembleDebug:1,assembleRelease:1,bundleDebug:1,
   testDebugUnitTest:1,testReleaseUnitTest:1,lintDebug:1,lintRelease:1,
   connectedDebugAndroidTest:1,check:1,clean:1};

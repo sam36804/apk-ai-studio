@@ -55,7 +55,7 @@ import io.github.libxposed.service.XposedServiceHelper;
  * v9.1.1 巨石拆分（纯重构，行为零变化）：自 MainActivity.Bridge 逐字搬移。
  * host 为所属 MainActivity；原内类对外部类的引用改走 host.，桥接口语义不变。
  */
-abstract class BridgeInstall extends BridgeManifestDexEdit {
+public abstract class BridgeInstall extends BridgeManifestDexEdit {
     BridgeInstall(MainActivity host) { super(host); }
     String shellQuote(String s) { return InstallController.shellQuote(s); }
     boolean isValidPkg(String pkg) { return InstallController.isValidPkg(pkg); }
@@ -238,13 +238,21 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
     public String installApk(String path, String pkg,
                              boolean uninstallFirst,
                              boolean secondProbe) {
+        return installApk(path, pkg, uninstallFirst, secondProbe, null);
+    }
+    /** smokeFlag: null/-1=调用方未声明冒烟要求，0=声明不要求，1=要求。 */
+    public String installApk(String path, String pkg,
+                             boolean uninstallFirst,
+                             boolean secondProbe, Integer smokeFlag) {
+        Boolean smokeRequired = smokeFlag == null || smokeFlag.intValue() < 0
+                ? null : Boolean.valueOf(smokeFlag.intValue() > 0);
         // 外层统一 try/finally 清理临时目录：内层任何 return
         // 路径都先过这里，清理失败标注拼进结果并降档
         String[] tmpHolder = new String[1];
         String result = Verify.failed("安装未完成");
         try {
             result = installApkInner(path, pkg, uninstallFirst,
-                    secondProbe, tmpHolder);
+                    secondProbe, tmpHolder, smokeRequired);
         } catch (Exception e) {
             result = Verify.failed("" + e.getMessage());
         } finally {
@@ -266,13 +274,24 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
                                     tmpHolder[0], cleanupFail), true);
             }
         }
+        if (result != null && result.contains("\"status\":\"failed\"")
+                && !result.contains("errorCode=")) {
+            boolean sigConflict = result.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+                    || result.contains("signatures do not match")
+                    || result.contains("签名冲突");
+            result = Verify.appendNote(result,
+                    "S5.3 安装验证: FAIL errorCode="
+                    + (sigConflict ? RuntimeVerify.ERR_SIGNATURE_CONFLICT
+                                   : RuntimeVerify.ERR_INSTALL_FAILED)
+                    + "（安装失败与启动闪退分开报告）", false);
+        }
         return result;
     }
 
     String installApkInner(String path, String pkg,
                              boolean uninstallFirst,
                              boolean secondProbe,
-                             String[] tmpHolder) {
+                             String[] tmpHolder, Boolean smokeRequired) {
         String tmp = null;
         try {
             host.checkInterrupted();
@@ -438,7 +457,7 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
             if (success)
                 return installSuccessResult(apkPkg,
                         "安装成功 " + apkPkg + "\n" + notes + out,
-                        secondProbe);
+                        secondProbe, apkFile, smokeRequired);
             if (r.timeout || r.cancelled) {
                 try {
                     PackageInfo after = host.getPackageManager()
@@ -451,7 +470,7 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
                                 + "（pm 命令" + (r.timeout ? "超时" : "被取消")
                                 + "，复查已安装 versionCode="
                                 + after.versionCode + "）\n" + notes + out,
-                                secondProbe);
+                                secondProbe, apkFile, smokeRequired);
                     return Verify.partial("pm 命令" + (r.timeout ? "超时" : "被取消")
                             + "，复查已安装 versionCode=" + after.versionCode
                             + "（APK 为 " + pi.versionCode
@@ -575,9 +594,120 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
 
 
     /**
-     * 启动探活（第4步）：返回 {status, message, check}。新 pid 存活
-     * 且启动后无新崩溃段=verified；旧 pid/未检出/存活但有崩溃段=
-     * partial；崩溃且无新进程=failed；无启动入口=unverified
+     * 崩溃证据生产处理（9.1.4 C/D 接线）：分类 -> 根因分析（基线未采集
+     * 明示证据缺失，不当未崩）-> 原始日志只追加归档 -> 账本落盘
+     * （backupFiles 保护追加、失败 rollbackFiles 还原）-> Ledger.decide。
+     * 返回 {classLine, archived(true/false)}；归档/账本失败如实写进
+     * classLine 并 archived=false，绝不假 PASS。
+     */
+    String[] crashEvidence(String pkg, String crashSeg, String launchCmd,
+                           long startMs, String pidBefore, String pid) {
+        RuntimeVerify.Crash cc = RuntimeVerify.classify(crashSeg, pkg);
+        StringBuilder sb = new StringBuilder();
+        sb.append("崩溃分类: ").append(cc.category)
+          .append(" 直接异常=").append(cc.directException)
+          .append(" 最深根因候选=").append(cc.deepestCause)
+          .append(" 首个应用帧=").append(cc.firstAppFrame)
+          .append(" 进程=").append(cc.process).append(" pid=").append(cc.pid)
+          .append("（分类仅引导诊断，不凭异常名自动套补丁）");
+        // C 根因：本路径无修改清单/基线日志，analyze 如实降置信
+        RuntimeVerify.RootCause rc = RuntimeVerify.analyze(cc,
+                new ArrayList<String>(),
+                RuntimeVerify.classify("", pkg), false);
+        sb.append("\n根因分析（生产接线）:\n").append(rc.toText());
+        boolean archived = false;
+        java.io.File dir = new java.io.File(host.storageRoot(), "crash-evidence");
+        try {
+            java.io.File arch = new java.io.File(dir, pkg + "-raw.log");
+            String h = RuntimeVerify.appendRawLog(arch,
+                    "pkg=" + pkg + " launchCmd=" + launchCmd
+                            + " startMs=" + startMs
+                            + " pidBefore=" + pidBefore + " pidAfter=" + pid,
+                    crashSeg);
+            sb.append("\n原始崩溃日志已只追加归档: ")
+              .append(arch.getAbsolutePath()).append(" sha256=").append(h);
+            archived = true;
+        } catch (Exception e) {
+            sb.append("\n原始崩溃日志归档失败: ").append(e.getMessage())
+              .append("（证据缺失，置信度降低，S5.7 FAIL）");
+        }
+        // D 账本落盘 + 决策
+        try {
+            dir.mkdirs();
+            java.io.File ledgerFile = new java.io.File(dir, pkg + "-ledger.tsv");
+            RuntimeVerify.Ledger ledger = new RuntimeVerify.Ledger();
+            RuntimeVerify.Crash prev = null;
+            if (ledgerFile.isFile()) {
+                String old = new String(java.nio.file.Files.readAllBytes(
+                        ledgerFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                for (String line : old.split("\n")) {
+                    String[] c = line.split("\t", -1);
+                    if (c.length < 13 || "roundId".equals(c[0])) continue;
+                    RuntimeVerify.Attempt a = new RuntimeVerify.Attempt();
+                    a.roundId = c[0]; a.rootCauseKey = c[4];
+                    a.buildResult = c[8]; a.installResult = c[9];
+                    a.launchResult = c[10];
+                    a.timedOut = "TIMEOUT".equals(c[12]);
+                    ledger.add(a);
+                }
+            }
+            String prevKey = ledger.attempts.isEmpty() ? ""
+                    : ledger.attempts.get(ledger.attempts.size() - 1).rootCauseKey;
+            RuntimeVerify.Attempt cur = new RuntimeVerify.Attempt();
+            cur.roundId = "R" + startMs;
+            cur.rootCauseKey = RuntimeVerify.rootCauseKey(cc);
+            cur.logHash = cc.rawHash;
+            cur.installResult = "PASS"; cur.launchResult = "FAIL";
+            // backupFiles 保护账本追加：追加后回读核验，失败 rollbackFiles
+            java.io.File snapDir = new java.io.File(dir, ".ledger-snap");
+            java.util.List<String> rel = new ArrayList<String>();
+            rel.add(pkg + "-ledger.tsv");
+            java.util.Map<String, String> snap =
+                    RuntimeVerify.backupFiles(dir, snapDir, rel);
+            try {
+                try (java.io.FileOutputStream out =
+                        new java.io.FileOutputStream(ledgerFile, true)) {
+                    String row = (ledger.attempts.isEmpty()
+                            ? "roundId\tbaselineHash\tcandidateHash\thypothesisId\trootCauseKey\tlogHash\tchangedFiles\tpatchDiff\tbuild\tinstall\tlaunch\tsnapshotId\tnote\n"
+                            : "") + cur.toLine() + "\n";
+                    out.write(row.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.flush(); out.getFD().sync();
+                }
+                String back = new String(java.nio.file.Files.readAllBytes(
+                        ledgerFile.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+                if (!back.contains(cur.roundId))
+                    throw new Exception("账本回读核验失败");
+            } catch (Exception e) {
+                RuntimeVerify.rollbackFiles(dir, snapDir, snap);
+                throw e;
+            }
+            ledger.add(cur);
+            String decision;
+            if (!prevKey.isEmpty() && !prevKey.equals(cur.rootCauseKey))
+                decision = "REDIAGNOSE";
+            else if (ledger.consecutiveSameCauseFailures(cur.rootCauseKey) >= 3)
+                decision = "STOP_DEEP_DIAGNOSIS";
+            else decision = ledger.decide(null, cc, false);
+            sb.append("\n修复账本已落盘: ").append(ledgerFile.getAbsolutePath())
+              .append(" rootCauseKey=").append(cur.rootCauseKey)
+              .append(" 同根因连败=")
+              .append(ledger.consecutiveSameCauseFailures(cur.rootCauseKey))
+              .append(" 决策=").append(decision)
+              .append("（连败>=3 由闭环代码强制停止，新崩溃回滚由闭环执行）");
+        } catch (Exception e) {
+            sb.append("\n修复账本落盘失败: ").append(e.getMessage())
+              .append("（账本未确认，S5.7 FAIL）");
+            archived = false;
+        }
+        return new String[]{sb.toString(), archived ? "true" : "false"};
+    }
+
+    /**
+     * 启动探活（第4步）：返回 {status, message, check, pid, startMs,
+     * crashSegment, crashClassLine}。新 pid 存活且启动后无新崩溃段=
+     * verified；观察到崩溃段=failed（v9.1.3 闪退必须 FAILED，崩溃后
+     * 重启出新 pid 也不降 partial）；旧 pid/未检出（无崩溃证据）=
+     * partial；无启动入口=unverified
      * （安装探活时不冒充已验证，单独 launch 时由调用方转 failed）。
      * check 标注探活窗口范围（InstallPlan.PROBE_WINDOW_NOTE）。
      */
@@ -587,9 +717,13 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
             return new String[]{Verify.UNVERIFIED,
                     "无启动入口（未安装或无 LAUNCHER），无法探活",
                     "启动探活未做：无启动入口；"
-                            + InstallPlan.PROBE_WINDOW_NOTE};
+                            + InstallPlan.PROBE_WINDOW_NOTE,
+                    "", String.valueOf(System.currentTimeMillis()), "", "", ""};
         String pidBefore = pidOf(pkg); // 旧 pid 不算本次启动存活
         long startMs = System.currentTimeMillis();
+        // v9.1.3 S5.4/S5.5：启动前 logcat 边界=startMs，启动命令显式记录
+        String launchCmd = "startActivity " + i.getComponent()
+                + " (logcatBoundaryMs=" + startMs + ")";
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         host.startActivity(i);
         // 轮询存活：至少等 4 秒（防刚起就崩误判存活），慢启动
@@ -618,13 +752,24 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
                             : crash.isEmpty() ? "无" : "有")
                         + "）")
                 + "；" + InstallPlan.PROBE_WINDOW_NOTE;
+        String crashSeg = crash == null ? "" : crash;
+        String classLine = "";
+        String archived = "";
+        if (!crashSeg.isEmpty()) {
+            String[] ev = crashEvidence(pkg, crashSeg, launchCmd,
+                    startMs, pidBefore, pid);
+            classLine = ev[0]; archived = ev[1];
+        } else if (crash == null) {
+            classLine = "崩溃监控: logcat 取不到/不可靠，证据缺失，"
+                    + "未确认无崩溃（不臆造根因）";
+        }
         return new String[]{status, msg, check, pid,
-                String.valueOf(startMs)};
+                String.valueOf(startMs), crashSeg, classLine, archived};
     }
 
     /**
      * 二次探活：首次探活后约 10 秒再查 pid 存活+崩溃段。
-     * 返回 {ok, note}；单独标注，不覆盖首次结论。pid 为空
+     * 返回 {ok, note, crashFlag}；单独标注。pid 为空
      * （首次未确认存活）时只查崩溃段并明示。
      */
     String[] secondProbe(String pkg, String pid,
@@ -653,19 +798,31 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
                 + (ok ? "，二次探活通过" : "，二次探活未通过/未确认")
                 + "；二次结果单独标注，不覆盖首次探活结论，更晚的"
                 + " ANR/原生崩溃仍不在探活范围";
-        return new String[]{ok ? "ok" : "bad", note};
+        String classLine = "", archived = "";
+        if (crash != null && !crash.isEmpty()) {
+            String[] ev = crashEvidence(pkg, crash,
+                    "secondProbe startMs=" + startMs, startMs,
+                    pid == null ? "" : pid, pidNow);
+            classLine = ev[0]; archived = ev[1];
+            note += "\n" + classLine;
+        }
+        return new String[]{ok ? "ok" : "bad", note,
+                crash != null && !crash.isEmpty() ? "crash" : "",
+                crash == null ? "" : crash, archived};
     }
 
     /**
      * 安装成功后自动启动探活，结果进档位：探活 verified 才报
-     * verified；探活 partial/failed 降 partial（装上但启动未确认/
-     * 崩溃）；无入口探不了报 unverified。探活被取消不推翻安装成功。
-     * secondProbe 时追加二次探活，二次未通过降 partial。
+     * verified；探活 failed（启动闪退）整体 failed（v9.1.3，不得
+     * partial 当成功）；探活 partial 降 partial（启动未确认、无崩溃
+     * 证据）；无入口探不了报 unverified。探活被取消不推翻安装成功
+     * 但启动未验证。secondProbe 二次观察到崩溃同样 failed，
+     * 二次未确认（无崩溃证据）降 partial。
      */
     String installSuccessResult(String apkPkg, String msg,
-                                        boolean secondProbe) {
-        // v9.0.13 证据：设备实查已装包名/versionCode 结构化行，
-        // JS 证据只认此行，不从任意文本抓 dotted token。
+                                        boolean secondProbe,
+                                        java.io.File apkFile,
+                                        Boolean smokeRequired) {
         try {
             android.content.pm.PackageInfo installed =
                     host.getPackageManager().getPackageInfo(apkPkg, 0);
@@ -693,37 +850,128 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
         java.util.List<String> checks = Verify.list(
                 "安装成功已确认（pm Success/复查已装版本）", probe[2]);
         String status = Verify.installStatus(probe[0]);
-        String fullMsg = msg + "\n设备启动结果: "
-                + (Verify.VERIFIED.equals(probe[0]) ? "SUCCESS" : "FAILED")
-                + " 包名=" + apkPkg + " pid=" + probe[3]
-                + "\n启动探活：" + probe[1];
+        boolean crashObserved = probe.length > 5 && !probe[5].isEmpty();
+        Boolean archived = probe.length > 7 && !probe[7].isEmpty()
+                ? Boolean.valueOf(probe[7]) : null;
+        String secondNote = "";
         if (secondProbe) {
             try {
                 String[] second = secondProbe(apkPkg, probe[3],
                         Long.parseLong(probe[4]));
                 checks.add(second[1]);
-                fullMsg += "\n" + second[1];
-                if (!"ok".equals(second[0])
+                secondNote = "\n" + second[1];
+                if (second.length > 2 && "crash".equals(second[2])) {
+                    status = Verify.FAILED;
+                    crashObserved = true;
+                    if (second.length > 4 && !second[4].isEmpty())
+                        archived = Boolean.valueOf(second[4]);
+                } else if (!"ok".equals(second[0])
                         && Verify.VERIFIED.equals(status))
                     status = Verify.PARTIAL;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 checks.add("二次探活被取消，未做二次确认");
-                fullMsg += "\n二次探活被取消，未做二次确认"
-                        + "（首次探活结论不变）";
-                if (Verify.VERIFIED.equals(status))
-                    status = Verify.PARTIAL;
+                secondNote = "\n二次探活被取消，未做二次确认（首次探活结论不变）";
+                if (Verify.VERIFIED.equals(status)) status = Verify.PARTIAL;
             } catch (Exception e) {
                 checks.add("二次探活异常：" + e.getMessage());
-                fullMsg += "\n二次探活异常：" + e.getMessage()
+                secondNote = "\n二次探活异常：" + e.getMessage()
                         + "（首次探活结论不变）";
-                if (Verify.VERIFIED.equals(status))
-                    status = Verify.PARTIAL;
+                if (Verify.VERIFIED.equals(status)) status = Verify.PARTIAL;
             }
         } else {
             checks.add("二次探活未开启（install_apk second_probe=true"
                     + " 可在首次探活后约 10 秒再查一次）");
         }
+        // S5 实测填入（9.1.4 去硬编码）：产物 zip/清单/哈希、签名实测、
+        // 归档回传、冒烟要求由调用方声明；二次探活后重算，不矛盾。
+        RuntimeVerify.Input s5in = new RuntimeVerify.Input();
+        String artifactNote = "";
+        try {
+            boolean zipOk = false, hasManifest = false;
+            if (apkFile != null && apkFile.isFile()) {
+                java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apkFile);
+                try {
+                    java.util.Enumeration<? extends java.util.zip.ZipEntry> en =
+                            zf.entries();
+                    while (en.hasMoreElements()) {
+                        if ("AndroidManifest.xml".equals(en.nextElement().getName()))
+                            hasManifest = true;
+                    }
+                    zipOk = true;
+                } finally { zf.close(); }
+            }
+            String sha = apkFile == null ? "" : RuntimeVerify.sha256File(apkFile);
+            s5in.apkBuilt = zipOk && hasManifest && sha.length() == 64;
+            artifactNote = "S5.1实测 apk=" + (apkFile == null ? "（无路径）"
+                    : apkFile.getAbsolutePath()) + " zipParseable=" + zipOk
+                    + " hasManifest=" + hasManifest + " sha256=" + sha;
+            if (s5in.apkBuilt) {
+                java.util.List<String> probs =
+                        Verify.signatureProblems(apkFile, null);
+                s5in.signatureOk = Boolean.valueOf(probs.isEmpty());
+                artifactNote += "\nS5.2实测 signatureProblems=" + probs;
+            } else {
+                s5in.signatureOk = null;
+                artifactNote += "\nS5.2未测（产物完整性未通过）";
+            }
+        } catch (Exception e) {
+            s5in.apkBuilt = false; s5in.signatureOk = null;
+            artifactNote = "S5.1实测异常: " + e.getMessage() + "（未验证，不假 PASS）";
+        }
+        s5in.installOk = Boolean.TRUE;
+        s5in.crashObserved = crashObserved;
+        s5in.launchOk = crashObserved ? Boolean.FALSE
+                : Verify.VERIFIED.equals(probe[0]) ? Boolean.TRUE
+                : Verify.FAILED.equals(probe[0]) ? Boolean.FALSE : null;
+        s5in.crashFree = crashObserved ? Boolean.FALSE
+                : Verify.VERIFIED.equals(probe[0]) ? Boolean.TRUE : null;
+        s5in.smokeOk = null;
+        s5in.smokeRequiredKnown = smokeRequired != null;
+        s5in.smokeRequired = smokeRequired != null && smokeRequired.booleanValue();
+        s5in.archived = archived;
+        RuntimeVerify.Pipeline pipe = RuntimeVerify.evaluate(s5in);
+        // S5.7 结果归档实测：报告落盘成功才 PASS，失败 FAIL 重算
+        try {
+            java.io.File arch = new java.io.File(
+                    new java.io.File(host.storageRoot(), "crash-evidence"),
+                    apkPkg + "-s5.log");
+            String h = RuntimeVerify.appendRawLog(arch,
+                    "pkg=" + apkPkg + " at=" + System.currentTimeMillis(),
+                    artifactNote + "\n" + pipe.toText() + "\n");
+            if (!Boolean.FALSE.equals(archived)) {
+                s5in.archived = Boolean.TRUE;
+                pipe = RuntimeVerify.evaluate(s5in);
+            }
+            artifactNote += "\nS5.7结果归档: " + arch.getAbsolutePath()
+                    + " sha256=" + h;
+        } catch (Exception e) {
+            s5in.archived = Boolean.FALSE;
+            pipe = RuntimeVerify.evaluate(s5in);
+            artifactNote += "\nS5.7结果归档失败: " + e.getMessage()
+                    + "（归档失败如实 FAIL，不假 PASS）";
+            if (Verify.VERIFIED.equals(status)) status = Verify.PARTIAL;
+        }
+        String launchWord = crashObserved ? "FAILED"
+                : Verify.VERIFIED.equals(probe[0]) ? "SUCCESS" : "UNCONFIRMED";
+        String fullMsg = msg + "\n设备启动结果: " + launchWord
+                + " 包名=" + apkPkg + " pid=" + probe[3]
+                + (crashObserved ? " errorCode=" + RuntimeVerify.ERR_LAUNCH_CRASH
+                        : "UNCONFIRMED".equals(launchWord)
+                            ? " errorCode=" + RuntimeVerify.ERR_LAUNCH_UNCONFIRMED
+                            : "")
+                + "\n启动探活：" + probe[1]
+                + (probe.length > 6 && !probe[6].isEmpty()
+                        ? "\n" + probe[6] : "")
+                + secondNote
+                + "\n" + artifactNote
+                + "\n" + pipe.toText()
+                + "\n功能冒烟未测试（"
+                + (smokeRequired == null ? "调用方未声明是否要求冒烟"
+                        : smokeRequired.booleanValue()
+                            ? "任务要求冒烟但未执行，不得 DONE"
+                            : "调用方声明未定义核心路径")
+                + "），启动通过不等于功能正常";
         return Verify.result(status, fullMsg, checks, null);
     }
 
@@ -754,13 +1002,28 @@ abstract class BridgeInstall extends BridgeManifestDexEdit {
             if (!isValidPkg(pkg))
                 return Verify.failed("包名不合法");
             String[] probe = launchProbe(pkg);
-            // 单独 launch 无入口是启动失败，不是成功未验证
-            String status = Verify.UNVERIFIED.equals(probe[0])
-                    ? Verify.FAILED : probe[0];
-            String devLine = "设备启动结果: "
-                    + (Verify.VERIFIED.equals(status) ? "SUCCESS" : "FAILED")
-                    + " 包名=" + pkg + " pid=" + probe[3];
-            return Verify.result(status, devLine + "\n" + probe[1],
+            boolean noEntry = Verify.UNVERIFIED.equals(probe[0]);
+            boolean crash = probe.length > 5 && !probe[5].isEmpty();
+            String status = noEntry ? Verify.FAILED : probe[0];
+            String word = crash ? "FAILED"
+                    : Verify.VERIFIED.equals(status) ? "SUCCESS" : "UNCONFIRMED";
+            String err = crash ? RuntimeVerify.ERR_LAUNCH_CRASH
+                    : noEntry ? RuntimeVerify.ERR_LAUNCH_NO_ENTRY
+                    : Verify.VERIFIED.equals(status) ? ""
+                    : RuntimeVerify.ERR_LAUNCH_UNCONFIRMED;
+            String devLine = "设备启动结果: " + word
+                    + " 包名=" + pkg + " pid=" + probe[3]
+                    + (err.isEmpty() ? "" : " errorCode=" + err);
+            return Verify.result(status, devLine + "\n" + probe[1]
+                    + (probe.length > 6 && !probe[6].isEmpty()
+                            ? "\n" + probe[6] : "")
+                    + (crash ? "\nS5.4 启动验证: FAIL errorCode=LAUNCH_CRASH"
+                                + "（闪退整体 FAILED，不得 partial/DONE）"
+                        : noEntry ? "\nS5.4 启动验证: FAIL errorCode=LAUNCH_NO_ENTRY"
+                                + "（无启动入口，非崩溃）"
+                        : err.isEmpty() ? ""
+                        : "\nS5.4 启动验证: UNVERIFIED errorCode=LAUNCH_UNCONFIRMED"
+                                + "（启动未确认，无崩溃证据，不判闪退）"),
                     Verify.list(probe[2]), null);
         } catch (InterruptedException e) {
             return Verify.failed("已取消");

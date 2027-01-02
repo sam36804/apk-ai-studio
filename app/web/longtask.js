@@ -335,6 +335,15 @@ function clRunTool(run,n){
     return g.confirm&&!confirm(g.confirm+'\n确定执行？')
       ?'用户拒绝（'+g.confirm+'未执行）':(typeof v9SeqToolPre==='function'?v9SeqToolPre(run,{name:n.name,args:args}).then(function(block){return block||runToolAsync(n.name,args,run).then(function(rr){var tierp=(typeof v9014ToolTier==='function')?v9014ToolTier(rr):parseResult(rr).status;return (typeof v9SeqToolPost==='function'?v9SeqToolPost(run,{name:n.name,args:args},tierp):Promise.resolve()).then(function(){return rr})})}):runToolAsync(n.name,n.args,run))}).then(function(r){
     clObserve(run.cl,n.name,args,r,parseResult(r).status);
+    /* 9.1.4 D：新崩溃 ROLLBACK 由代码执行回滚，不靠模型自觉 */
+    if(run.cl.v913&&run.cl.v913.rollbackPending&&typeof v9SeqRollback==='function'){
+      return v9SeqRollback(run).then(function(msg){
+        var ok=String(msg).indexOf('NEEDS_RECOVERY')<0&&String(msg).indexOf('失败')<0;
+        if(ok){run.cl.v913.rollbackPending=false;run.cl.v913.decision='ROLLED_BACK'}
+        else run.cl.v913.stop=true;
+        return r+'\n【系统强制回滚】'+msg+(ok?'':'（回滚未确认，已强制停止继续修改）')},
+      function(e){run.cl.v913.stop=true;
+        return r+'\n【系统强制回滚失败】'+String(e&&e.message||e)+'（已强制停止继续修改）'})}
     var shot=n.name==='screenshot'&&String(r).match(/截图已保存: (.+?) \(\d+ 字节\)/);
     if(shot)run.image=shot[1];
     return r})}

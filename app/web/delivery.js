@@ -77,8 +77,9 @@ function clStages(s,ctx){
     return {name:d[0],input:d[1],output:d[2],accept:d[3],state:states[i][0],evidence:states[i][1]}})}
 /* failed：有未解决错误；readonly：没有改动、打包和安装；unverified：有阶段缺证据；verified */
 function clResult(s,stages){
-  if(s.mods.some(function(m){return m.tier==='partial'}))return 'partial';
+  /* 9.1.3: 未解决错误（含启动闪退）优先于 partial 改动，不得 partial 掩盖 FAILED */
   if(clOpenFailures(s).length)return 'failed';
+  if(s.mods.some(function(m){return m.tier==='partial'}))return 'partial';
   if(!s.mods.length&&!clLatest(s,'build')&&!clLatest(s,'install'))return 'readonly';
   return stages.some(function(x){return x.state==='未通过'||x.state==='未执行'&&x.name!=='项目盘点'})?'unverified':'verified'}
 var CL_RESULT_TEXT={verified:'已验证完成',partial:'部分完成',unverified:'未完全验证',failed:'有未解决的错误',readonly:'只读任务，没有可验证的改动'};

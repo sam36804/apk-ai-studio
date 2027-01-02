@@ -320,12 +320,12 @@ public class V532CaptureFileToolsTest {
   });
   test("版本6.6.0/code142/cap-17一致",()->{
    String core=src("app/web/core.js"),bs=src("build.sh");
-   assertTrue(core.contains("APP_VERSION='9.1.1'")
+   assertTrue(core.contains("APP_VERSION='9.1.4'")
     &&core.contains("CAPABILITY_VERSION='cap-48'"),"core版本/能力");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.1}")
-    &&bs.contains("VERSION_CODE:-177}"),"build版本");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.4}")
+    &&bs.contains("VERSION_CODE:-180}"),"build版本");
    assertTrue(src("app/src/com/lvmancang/apkaistudio/MainActivity.java")
-    .contains("闪退记录 v9.1.1"),"飞行记录版本");
+    .contains("闪退记录 v9.1.4"),"飞行记录版本");
   });
   System.out.println("V532: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

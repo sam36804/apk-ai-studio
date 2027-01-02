@@ -22,7 +22,7 @@ public class V9018BuildLoopTest {
      s+="\n"+t;}}}
   return s;}
     public static void main(String[] a) throws Exception {
-        ok("9.1.1".equals(BuildLoop.VERSION), "版本 9.1.0");
+        ok("9.1.4".equals(BuildLoop.VERSION), "版本 9.1.0");
         BuildLoop.Command c = BuildLoop.buildCommand(true, ":app:assembleDebug",
                 Arrays.asList(":app", ":lib"), false);
         ok(c.ok && c.argv.equals(Arrays.asList("./gradlew", ":app:assembleDebug",
@@ -67,7 +67,7 @@ public class V9018BuildLoopTest {
         String main = src("app/src/com/lvmancang/apkaistudio/MainActivity.java");
         ok(main.contains("BuildLoop.profile"), "桥分发接 BuildLoop.profile");
         String js = src("app/web/v9018.js");
-        ok(js.contains("V9018_VERSION='9.1.1'") && js.contains("v9018BuildReport"),
+        ok(js.contains("V9018_VERSION='9.1.4'") && js.contains("v9018BuildReport"),
                 "JS 闭环模块在源码");
         System.out.println("V9018_PASS " + pass);
     }

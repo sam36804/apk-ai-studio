@@ -152,7 +152,7 @@ public class Bridge extends BridgeMiscUpdate {
         if ("dexReplaceForce".equals(m)) return dexReplace(a.optString(0), a.optString(1), a.optString(2), true);
         if ("dexContext".equals(m)) return dexContext(a.optString(0), a.optString(1));
         if ("replaceIcon".equals(m)) return replaceIcon(a.optString(0), a.optString(1));
-        if ("installApk".equals(m)) return installApk(a.optString(0), a.optString(1), a.optBoolean(2), a.optBoolean(3));
+        if ("installApk".equals(m)) return installApk(a.optString(0), a.optString(1), a.optBoolean(2), a.optBoolean(3), a.length() > 4 ? Integer.valueOf(a.optInt(4, -1)) : null);
         if ("launchApp".equals(m)) return launchApp(a.optString(0));
         if ("snapshotBegin".equals(m)) return snapshotBegin(a.optString(0), a.optString(1), a.optString(2));
         if ("snapshotChanges".equals(m)) return snapshotChanges(a.optString(0), a.optString(1));

@@ -57,7 +57,7 @@ import io.github.libxposed.service.XposedServiceHelper;
  * 只保留 dispatch。原 MainActivity.Bridge 内类方法逐字搬移，
  * 对外部类的引用改走 host.，@JavascriptInterface 接口不变。
  */
-abstract class BridgeCore {
+public abstract class BridgeCore {
     final MainActivity host;
     BridgeCore(MainActivity host) { this.host = host; }
     // ---- 自各职责段上移的字段（初始化顺序与原声明相对顺序一致）----
@@ -1111,11 +1111,11 @@ abstract class BridgeCore {
     abstract void requestKeepAlivePermissionsOnce();
     public abstract String installApk(String path, String pkg, boolean uninstallFirst);
     public abstract String installApk(String path, String pkg, boolean uninstallFirst, boolean secondProbe);
-    abstract String installApkInner(String path, String pkg, boolean uninstallFirst, boolean secondProbe, String[] tmpHolder);
+    abstract String installApkInner(String path, String pkg, boolean uninstallFirst, boolean secondProbe, String[] tmpHolder, Boolean smokeRequired);
     abstract String installViaSession(String apkPkg, java.util.List<File> localFiles, String rootFail, String notes);
     abstract String[] launchProbe(String pkg) throws Exception;
     abstract String[] secondProbe(String pkg, String pid, long startMs) throws Exception;
-    abstract String installSuccessResult(String apkPkg, String msg, boolean secondProbe);
+    abstract String installSuccessResult(String apkPkg, String msg, boolean secondProbe, java.io.File apkFile, Boolean smokeRequired);
     public abstract String evidenceDeviceQuery(String pkg);
     public abstract String launchApp(String pkg);
     public abstract void shareFile(String path);

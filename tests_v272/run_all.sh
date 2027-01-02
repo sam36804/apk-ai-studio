@@ -71,6 +71,12 @@ node tests_v272/v9017_test.js || note_fail "[js] v9017_test.js"
 node tests_v272/v9018_test.js || note_fail "[js] v9018_test.js"
 node tests_v272/v910_test.js || note_fail "[js] v910_test.js"
 node tests_v272/v911_test.js || note_fail "[js] v911_test.js"
+node tests_v272/v912_test.js || note_fail "[js] v912_test.js"
+node tests_v272/v912_race_test.js || note_fail "[js] v912_race_test.js"
+node tests_v272/v912_magpie_test.js || note_fail "[js] v912_magpie_test.js"
+node tests_v272/v913_test.js || note_fail "[js] v913_test.js"
+node tests_v272/v914_test.js || note_fail "[js] v914_test.js"
+python3 tests_v272/v912_mcp_client_test.py || note_fail "[py] v912_mcp_client_test.py"
 node tests_v272/web_iter6_10_test.js "$HTML" || note_fail "[js] web_iter6_10_test.js"
 
 echo "---- 固定夹具 APK ----"
@@ -218,7 +224,13 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
     "$ROOT/tests_v272/V9015BackupTest.java" \
     "$ROOT/tests_v272/V9017LedgerTest.java" \
     "$ROOT/tests_v272/V9018BuildLoopTest.java" \
-    "$ROOT/tests_v272/V910IntegrationTest.java" 2>"$OUT/javac.log"; then
+    "$ROOT/tests_v272/V910IntegrationTest.java" \
+    "$ROOT/tests_v272/V912BridgeCompatTest.java" \
+    "$ROOT/tests_v272/V912RaceAnalysisTest.java" \
+    "$ROOT/tests_v272/V912Mcp13Test.java" \
+    "$ROOT/tests_v272/V912RecoveryTest.java" \
+    "$ROOT/tests_v272/V913RuntimeVerifyTest.java" \
+    "$ROOT/tests_v272/V914RuntimeVerifyFixTest.java" 2>"$OUT/javac.log"; then
   echo "PASS [baseline] javac 编译 ${#JAVA_SOURCES[@]} 个 Java 源文件 + 3 个测试类"
   # Java 测试的 fixtureApk() 首选相对路径 gh_v271/apk-ai-studio-v2.7.1.apk，
   # 次选旧版 output 包、最后任意挑 output 第一个——为固定夹具，在临时 cwd
@@ -552,6 +564,31 @@ if "$JAVAC" -encoding UTF-8 --release 8 -cp "$ANDROID_JAR:$ROOT/libs/apksigner.j
        -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/apksigner.jar:$DEPS_CP" \
        com.lvmancang.apkaistudio.$t) || note_fail "[java] $t"
   done
+  # V912 反射遍历 Bridge.getMethods() 需 libxposed 接口类在 cp（声明签名引用）
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$ROOT/libs/libxposed-api-102.jar:$ROOT/libs/libxposed-service-102.jar:$ROOT/libs/libxposed-interface-102.jar:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V912BridgeCompatTest) \
+    || note_fail "[java] V912BridgeCompatTest"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V912RaceAnalysisTest) \
+    || note_fail "[java] V912RaceAnalysisTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V912Mcp13Test) \
+    || note_fail "[java] V912Mcp13Test"
+  (cd "$ROOT" && FIXTURE_APK="$FIXTURE_ABS" "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V912RecoveryTest) \
+    || note_fail "[java] V912RecoveryTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V913RuntimeVerifyTest) \
+    || note_fail "[java] V913RuntimeVerifyTest"
+  (cd "$ROOT" && "$JAVA" -Dfile.encoding=UTF-8 \
+     -cp "$OUT/classes:$ANDROID_JAR:$DEPS_CP" \
+     com.lvmancang.apkaistudio.V914RuntimeVerifyFixTest) \
+    || note_fail "[java] V914RuntimeVerifyFixTest"
 else
   echo "FAIL [baseline] javac 编译"; cat "$OUT/javac.log"; fail=1
 fi

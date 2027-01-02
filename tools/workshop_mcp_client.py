@@ -11,6 +11,11 @@
 原理：MCP JSON-RPC 请求作为条目上传中转站（tag=mcp-ws-req-v1），
 手机工坊轮询执行后回传响应条目（tag=mcp-ws-resp-v1），本脚本轮询取回
 并验响应签名。令牌只走环境变量，绝不进条目名/note/打印。
+
+双中转站自动识别（v9.1.3 阶段4）：13 站分块协议
+（POST /api/uploads + PUT chunks + complete，条目 tags+req 字段）
+与旧 hub 协议（POST /api/upload?note=）都支持，HUB 填哪个都行；
+HUB_PROTOCOL=chunked|legacy 可强制，默认 auto 先分块、404/405 回退旧。
 """
 import gzip
 import http.client
@@ -74,23 +79,89 @@ def headers() -> dict:
     return h
 
 
+_protocol = None  # None 未知 / "chunked" 13站 / "legacy" 旧hub
+
+
+def _forced_protocol():
+    v = os.environ.get("HUB_PROTOCOL", "auto").strip().lower()
+    return v if v in ("chunked", "legacy") else None
+
+
+def _http(method, path, body=None, ctype="application/json", timeout=60):
+    req = urllib.request.Request(
+        f"{hub()}{path}", data=body, method=method,
+        headers={**headers(), "Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return _read_capped(r, 1024 * 1024)
+
+
+def _is_not_found(e) -> bool:
+    return getattr(e, "code", None) in (404, 405, 501)
+
+
+def _upload_chunked(name, title, tag, req_id, body: bytes) -> str:
+    chunk = 1024 * 1024  # 13 站 chunk_size 最小 1MB（实测）
+    meta = {"filename": name, "size": len(body), "title": title,
+            "author": "Eva", "tags": tag, "req": req_id,
+            "chunk_size": chunk}
+    data = json.loads(_http("POST", "/api/uploads",
+                            json.dumps(meta).encode()).decode())
+    upload_id = data.get("upload_id")
+    if not upload_id:
+        raise ValueError(f"分块上传未确认（无 upload_id）：{str(data)[:200]}")
+    server_chunk = int(data.get("chunk_size") or chunk)
+    if server_chunk < 65536:
+        server_chunk = chunk
+    count = max(1, (len(body) + server_chunk - 1) // server_chunk)
+    for i in range(count):
+        part = body[i * server_chunk:(i + 1) * server_chunk]
+        _http("PUT", f"/api/uploads/{upload_id}/chunks/{i}", part,
+              "application/octet-stream", timeout=180)
+    sha = hashlib.sha256(body).hexdigest()
+    receipt = json.loads(_http(
+        "POST", f"/api/uploads/{upload_id}/complete",
+        json.dumps({"sha256": sha}).encode(), timeout=180).decode())
+    if not receipt.get("id"):
+        raise ValueError(f"分块上传完成未确认（无条目 ID）：{str(receipt)[:200]}")
+    if receipt.get("sha256") and receipt["sha256"] != sha:
+        raise ValueError("分块上传落盘哈希不一致")
+    return receipt["id"]
+
+
+def _upload_legacy(name, title, note, body: bytes) -> str:
+    q = urllib.parse.urlencode(
+        {"name": name, "title": title, "author": "Eva", "note": note})
+    req = urllib.request.Request(
+        f"{hub()}/api/upload?{q}", data=body, method="POST",
+        headers={**headers(), "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = json.loads(_read_capped(r, 65536).decode())
+    if not data.get("id"):
+        raise ValueError(f"上传未确认（响应未带条目 ID）：{str(data)[:200]}")
+    return data["id"]
+
+
 def upload(name: str, title: str, note: str, body: bytes) -> str:
     # 同一 req 信封重试：手机 seen 去重，重复条目不会重复执行
+    global _protocol
+    parts = dict(kv.split("=", 1) for kv in note.split() if "=" in kv)
+    tag, req_id = parts.get("tag", ""), parts.get("req", "")
     last = None
     for attempt in range(4):
         try:
-            q = urllib.parse.urlencode(
-                {"name": name, "title": title, "author": "Eva",
-                 "note": note})
-            req = urllib.request.Request(
-                f"{hub()}/api/upload?{q}", data=body, method="POST",
-                headers={**headers(), "Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                data = json.loads(_read_capped(r, 65536).decode())
-            if not data.get("id"):
-                raise ValueError(
-                    f"上传未确认（响应未带条目 ID）：{str(data)[:200]}")
-            return data["id"]
+            proto = _forced_protocol() or _protocol
+            if proto != "legacy":
+                try:
+                    item_id = _upload_chunked(name, title, tag, req_id, body)
+                    _protocol = "chunked"
+                    return item_id
+                except Exception as e:
+                    if proto == "chunked" or not _is_not_found(e):
+                        raise
+                    _protocol = "legacy"  # 不是分块站，回退旧 hub
+            item_id = _upload_legacy(name, title, note, body)
+            _protocol = "legacy"
+            return item_id
         except Exception as e:  # 网络抖动/回执丢失重试，退避 2/4/8s
             last = e
             if attempt < 3:
@@ -109,7 +180,22 @@ def items(req_id: str = "") -> list:
 
 
 def download(item_id: str) -> str:
-    # CF 隧道大响应易截断：64KB Range 分块 + 每块重试续传
+    # 13 站：/api/items/{id}/download；旧 hub：/api/download?id=（Range 续传）
+    global _protocol
+    proto = _forced_protocol() or _protocol
+    if proto != "legacy":
+        try:
+            data = _http("GET",
+                         f"/api/items/{urllib.parse.quote(item_id, safe='')}"
+                         "/download", timeout=120)
+            if len(data) > 5 * 1024 * 1024:
+                raise ValueError("响应超限（>5MB）")
+            _protocol = "chunked"
+            return data.decode()
+        except Exception as e:
+            if proto == "chunked" or not _is_not_found(e):
+                raise
+            _protocol = "legacy"
     q = urllib.parse.urlencode({"id": item_id})
     out = bytearray(); total = None
     while total is None or len(out) < total:
@@ -187,6 +273,18 @@ def call(method: str, params: dict | None, timeout_s: int = 700) -> dict:
             parts = dict(kv.split("=", 1)
                          for kv in str(it.get("note", "")).split()
                          if "=" in kv)
+            tag = parts.get("tag")
+            if not tag:  # 13 站条目：tags + req 字段（或 filename 推导）
+                tags = it.get("tags") or []
+                if isinstance(tags, str):
+                    tags = [t for t in tags.replace(",", " ").split() if t]
+                tag = RESP_TAG if RESP_TAG in tags else None
+                parts = {"tag": tag, "req": str(it.get("req", ""))}
+                if not parts["req"]:
+                    fn = str(it.get("filename") or it.get("name") or "")
+                    if fn.startswith("mcp-ws-resp-") and fn.endswith(".json"):
+                        parts["req"] = fn[12:-5]
+                        parts["tag"] = parts["tag"] or RESP_TAG
             if parts.get("tag") != RESP_TAG or parts.get("req") != req_id:
                 continue
             if (isinstance(it.get("size"), (int, float))

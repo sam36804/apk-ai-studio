@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * 签名/凭据类路径自动修复停下人工确认。
  */
 final class BuildLoop {
-    static final String VERSION = "9.1.1";
+    static final String VERSION = "9.1.4";
     private static final Set<String> TASKS = new HashSet<>(Arrays.asList(
             "assembleDebug", "assembleRelease", "bundleDebug",
             "testDebugUnitTest", "testReleaseUnitTest", "lintDebug",

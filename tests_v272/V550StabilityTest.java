@@ -29,8 +29,8 @@ public class V550StabilityTest{
    assertTrue(!s.contains("abc123")&&!s.contains("xyz")&&!s.contains("k1")&&s.contains("a=1"),s);
   });
   test("版本6.6.0/code142+审计脚本",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"core");
-   String bs=src("build.sh");assertTrue(bs.contains("VERSION_NAME:-9.1.1}")&&bs.contains("VERSION_CODE:-177}"),"build");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.4'"),"core");
+   String bs=src("build.sh");assertTrue(bs.contains("VERSION_NAME:-9.1.4}")&&bs.contains("VERSION_CODE:-180}"),"build");
    assertTrue(new File("tools/release_audit.py").exists(),"audit");
   });
   System.out.println("V550 "+pass+" PASS "+fail+" FAIL");if(fail>0)System.exit(1);

@@ -33,6 +33,21 @@ final class McpRemoteRelay {
         void post(String url, String body) throws Exception;
     }
 
+    /** 13 站分块上传传输（桌面测试注入假 13 站；真实 HTTP 内置实现）。 */
+    interface ChunkTransport extends Transport {
+        /** POST JSON，返回响应体；HTTP 非 2xx 抛带状态码的异常。 */
+        String postJson(String url, String jsonBody) throws Exception;
+        /** PUT 分块（octet-stream），返回响应体。 */
+        String putChunk(String url, byte[] chunk) throws Exception;
+    }
+
+    /** 中转站协议：0 未知（自动识别）/ 1 分块（13 站）/ 2 旧 hub。 */
+    volatile int protocol;
+    String protocolLabel() {
+        return protocol == 1 ? "分块协议（13站）"
+                : protocol == 2 ? "旧hub协议" : "自动识别中";
+    }
+
     interface Listener {
         void onStatus(String detail);
         void onSeenChanged(List<String> snapshot);
@@ -268,17 +283,15 @@ final class McpRemoteRelay {
                 if (!(items.get(i) instanceof Map)) continue;
                 Map<String, Object> item =
                         (Map<String, Object>) items.get(i);
-                String[] parsed = McpRemote.parseNote(
-                        String.valueOf(item.get("note") == null
-                                ? "" : item.get("note")));
+                String[] parsed = McpRemote.parseItemIdentity(item);
                 if (parsed == null || !McpRemote.REQ_TAG.equals(parsed[0]))
                     continue;
                 String reqId = parsed[1];
                 long now = System.currentTimeMillis();
                 if (seen.contains(reqId, now)) continue;
-                Object itemTime = item.get("time");
-                if (itemTime instanceof Number
-                        && now - ((Number) itemTime).longValue() * 1000L
+                long itemTimeMs = McpRemote.itemTimeMs(item);
+                if (itemTimeMs > 0
+                        && now - itemTimeMs
                                 > McpRemote.MAX_AGE_MS
                                         + McpRemote.MAX_FUTURE_SKEW_MS) {
                     // 过期条目记 seen 防每轮重复扫；Seen 满额 fail-closed
@@ -328,8 +341,7 @@ final class McpRemoteRelay {
             listener.onSeenChanged(seen.snapshot(System.currentTimeMillis()));
         String body;
         try {
-            body = getText(server + "/api/download?id="
-                    + URLEncoder.encode(itemId, "UTF-8"),
+            body = downloadItem(itemId,
                     McpRemote.MAX_REQ_BYTES + 64 * 1024);
         } catch (Exception e) {
             if (gen == generation && errBudget.tryConsume())
@@ -461,8 +473,7 @@ final class McpRemoteRelay {
             for (Object o : (List<Object>) itemsObj) {
                 if (!(o instanceof Map)) continue;
                 Map<String, Object> item = (Map<String, Object>) o;
-                String[] parsed = McpRemote.parseNote(String.valueOf(
-                        item.get("note") == null ? "" : item.get("note")));
+                String[] parsed = McpRemote.parseItemIdentity(item);
                 if (parsed == null
                         || !McpRemote.RESP_TAG.equals(parsed[0])
                         || !reqId.equals(parsed[1])) continue;
@@ -478,9 +489,176 @@ final class McpRemoteRelay {
         return false;
     }
 
+    private static boolean isNotFound(Exception e) {
+        String m = String.valueOf(e == null ? "" : e.getMessage());
+        return m.contains("HTTP 404") || m.contains("HTTP 405")
+                || m.contains("HTTP 501");
+    }
+
+    /** 下载条目：13 站 /api/items/{id}/download，旧 hub /api/download?id=。
+     *  协议未知时先试分块站路径，404/405 回退旧路径并记住协议；
+     *  注入的旧假传输（非 ChunkTransport）保持旧路径不破坏既有测试。 */
+    private String downloadItem(String itemId, int maxBytes)
+            throws Exception {
+        String chunkUrl = server + "/api/items/"
+                + URLEncoder.encode(itemId, "UTF-8") + "/download";
+        String legacyUrl = server + "/api/download?id="
+                + URLEncoder.encode(itemId, "UTF-8");
+        if (transport != null && !(transport instanceof ChunkTransport))
+            return getText(legacyUrl, maxBytes);
+        if (protocol == 2) return getText(legacyUrl, maxBytes);
+        try {
+            String body = getText(chunkUrl, maxBytes);
+            protocol = 1;
+            return body;
+        } catch (Exception e) {
+            if (protocol == 1 || !isNotFound(e)) throw e;
+            String body = getText(legacyUrl, maxBytes);
+            protocol = 2;
+            return body;
+        }
+    }
+
+    /** 真实 HTTP 的 JSON POST / 分块 PUT（13 站协议）；非 2xx 抛带码异常。 */
+    private String httpSend(String method, String url, byte[] bytes,
+            String contentType, int readTimeoutMs) throws Exception {
+        HttpURLConnection c = open(url);
+        try {
+            c.setReadTimeout(readTimeoutMs);
+            c.setRequestMethod(method);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", contentType);
+            c.setFixedLengthStreamingMode(bytes.length);
+            OutputStream out = c.getOutputStream();
+            out.write(bytes);
+            out.close();
+            int status = c.getResponseCode();
+            if (status < 200 || status >= 300) {
+                drainQuiet(c);
+                throw new IllegalStateException(
+                        "中转站返回 HTTP " + status);
+            }
+            java.io.InputStream rin = c.getInputStream();
+            if ("gzip".equalsIgnoreCase(c.getContentEncoding()))
+                rin = new java.util.zip.GZIPInputStream(rin);
+            return new String(readCapped(rin, 256 * 1024),
+                    StandardCharsets.UTF_8);
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /**
+     * 13 站分块上传：POST /api/uploads 建会话（chunk 最小 1MB，实测）→
+     * PUT chunks → POST complete 带 sha256，核回执 id/sha 不假成功。
+     * 建会话 404/405/501 = 不是分块站，抛给调用方回退旧协议。
+     */
+    @SuppressWarnings("unchecked")
+    private void chunkedUpload(String reqId, byte[] bytes)
+            throws Exception {
+        final int chunkSize = 1024 * 1024;
+        java.util.Map<String, Object> meta =
+                new java.util.LinkedHashMap<String, Object>();
+        meta.put("filename", McpRemote.respName(reqId));
+        meta.put("size", (long) bytes.length);
+        meta.put("title", "[mcp-ws] response " + reqId);
+        meta.put("author", McpRemote.AUTHOR);
+        meta.put("tags", McpRemote.RESP_TAG);
+        meta.put("req", reqId);
+        meta.put("chunk_size", (long) chunkSize);
+        String metaJson = CaptureBlock.Json.write(meta);
+        String created = transport instanceof ChunkTransport
+                ? ((ChunkTransport) transport).postJson(
+                        server + "/api/uploads", metaJson)
+                : httpSend("POST", server + "/api/uploads",
+                        metaJson.getBytes(StandardCharsets.UTF_8),
+                        "application/json", 60000);
+        Object decoded = CaptureBlock.Json.parse(created);
+        if (!(decoded instanceof Map))
+            throw new IllegalStateException("分块上传建会话回执格式异常");
+        Map<String, Object> session = (Map<String, Object>) decoded;
+        String uploadId = String.valueOf(
+                session.get("upload_id") == null ? ""
+                        : session.get("upload_id"));
+        if (uploadId.isEmpty())
+            throw new IllegalStateException("分块上传未确认（回执无 upload_id）");
+        int serverChunk = session.get("chunk_size") instanceof Number
+                ? ((Number) session.get("chunk_size")).intValue()
+                : chunkSize;
+        if (serverChunk < 65536) serverChunk = chunkSize;
+        int count = (bytes.length + serverChunk - 1) / serverChunk;
+        if (count < 1) count = 1;
+        for (int i = 0; i < count; i++) {
+            int from = i * serverChunk;
+            int len = Math.min(serverChunk, bytes.length - from);
+            byte[] chunk = new byte[len];
+            System.arraycopy(bytes, from, chunk, 0, len);
+            String url = server + "/api/uploads/"
+                    + URLEncoder.encode(uploadId, "UTF-8")
+                    + "/chunks/" + i;
+            if (transport instanceof ChunkTransport)
+                ((ChunkTransport) transport).putChunk(url, chunk);
+            else
+                httpSend("PUT", url, chunk,
+                        "application/octet-stream", 180000);
+        }
+        java.util.Map<String, Object> done =
+                new java.util.LinkedHashMap<String, Object>();
+        String sha = sha256Hex(bytes);
+        done.put("sha256", sha);
+        String doneJson = CaptureBlock.Json.write(done);
+        String receipt = transport instanceof ChunkTransport
+                ? ((ChunkTransport) transport).postJson(server
+                        + "/api/uploads/"
+                        + URLEncoder.encode(uploadId, "UTF-8")
+                        + "/complete", doneJson)
+                : httpSend("POST", server + "/api/uploads/"
+                        + URLEncoder.encode(uploadId, "UTF-8")
+                        + "/complete",
+                        doneJson.getBytes(StandardCharsets.UTF_8),
+                        "application/json", 180000);
+        Object rd = CaptureBlock.Json.parse(receipt);
+        if (!(rd instanceof Map))
+            throw new IllegalStateException("分块上传完成回执格式异常");
+        Map<String, Object> item = (Map<String, Object>) rd;
+        Object id = item.get("id");
+        if (id == null || String.valueOf(id).isEmpty())
+            throw new IllegalStateException(
+                    "回传响应未确认（完成回执未带条目 ID）");
+        Object rsha = item.get("sha256");
+        if (rsha != null && !sha.equals(String.valueOf(rsha)))
+            throw new IllegalStateException(
+                    "回传响应哈希不一致（中转站落盘内容与发送不一致）");
+        protocol = 1;
+    }
+
     private void uploadOnce(String reqId, String text, byte[] bytes)
             throws Exception {
-        if (transport != null) {
+        if (transport != null && !(transport instanceof ChunkTransport)) {
+            String url0 = server + "/api/upload?name="
+                    + URLEncoder.encode(McpRemote.respName(reqId), "UTF-8")
+                    + "&title=" + URLEncoder.encode(
+                            "[mcp-ws] response " + reqId, "UTF-8")
+                    + "&author=" + URLEncoder.encode(McpRemote.AUTHOR, "UTF-8")
+                    + "&note=" + URLEncoder.encode(
+                            McpRemote.respNote(reqId), "UTF-8");
+            transport.post(url0, text);
+            protocol = 2;
+            return;
+        }
+        if (protocol != 2) {
+            try {
+                chunkedUpload(reqId, bytes);
+                return;
+            } catch (Exception e) {
+                // 不是分块站（旧 hub 无 /api/uploads）才回退；
+                // 已知分块站或其它错误不回退，避免双写/假成功。
+                if (protocol == 1 || !isNotFound(e)) throw e;
+                protocol = 2;
+            }
+        }
+        if (transport instanceof ChunkTransport) {
+            // 注入传输声明分块能力却回 404：按旧协议 post 兜底
             String url0 = server + "/api/upload?name="
                     + URLEncoder.encode(McpRemote.respName(reqId), "UTF-8")
                     + "&title=" + URLEncoder.encode(

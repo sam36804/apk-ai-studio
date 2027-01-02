@@ -55,7 +55,7 @@ import io.github.libxposed.service.XposedServiceHelper;
  * v9.1.1 巨石拆分（纯重构，行为零变化）：自 MainActivity.Bridge 逐字搬移。
  * host 为所属 MainActivity；原内类对外部类的引用改走 host.，桥接口语义不变。
  */
-abstract class BridgeCapture extends BridgePlugin {
+public abstract class BridgeCapture extends BridgePlugin {
     BridgeCapture(MainActivity host) { super(host); }
     File captureDir() {
         File d = new File(host.getFilesDir(), "capture");

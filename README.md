@@ -1,3 +1,20 @@
+## v9.1.4（versionCode 180：v9.1.3 五组 P1 直接修复）
+- releases 交付补齐（9.1.2/9.1.3/9.1.4 桥清单随包，缺件明示 FAIL）；C/D 接生产调用方（Java analyze+账本落盘、JS 闭环连败停/新崩溃回滚代码强制）；S5 去硬编码假 PASS（产物/签名/归档实测，冒烟未声明不 DONE）；基线空日志=证据缺失不当未崩；未确认 partial 与已证实闪退分开（LAUNCH_UNCONFIRMED/LAUNCH_NO_ENTRY/LAUNCH_CRASH）。真机阶段 E BLOCKED/NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.4.md。
+
+## v9.1.3（versionCode 179：目标 APK 安装后启动闪退诊断与修复闭环，补充任务）
+- 状态细分 APK_BUILT/SIGNATURE_VERIFIED/INSTALLED/LAUNCH_PASSED/RUNTIME_STABLE/SMOKE_TEST_PASSED + FAILED/BLOCKED/NOT_TESTED；S5 拆 S5.1-S5.7（完整性/签名/安装/启动/崩溃监控/冒烟/归档），错误码区分安装失败/签名冲突/设备不可用/启动闪退。安装成功≠启动成功≠功能正常，闪退整体 FAILED 不得 partial/DONE（修 Verify.installStatus/launchStatus 旧降 partial 档位）。
+- 新增 Java RuntimeVerify（纯逻辑）+ JS v913.js 同口径：崩溃分类（VerifyError/NoSuchMethodError/NoClassDefFoundError/ClassNotFoundException/Resources.NotFoundException/SecurityException/RuntimeException/UnsatisfiedLinkError/Fatal signal/ANR/未知）、直接异常与最深根因候选分离、栈帧映射 Smali/修改清单、原始 APK 基线对照、首次日志缺失标证据缺失降置信度。
+- BridgeInstall 探活记录启动前 logcat 边界与启动命令，原始崩溃日志只追加归档到 crash-evidence/ 不覆盖，结果带崩溃分类与 S5 分段；二次探活观察到崩溃同样 FAILED。closedloop 闪退证据判 fail（旧 partial 文本也不当成功），delivery 未解决错误优先于 partial。
+- 修复账本（轮次/基线与候选哈希/假设/日志哈希/变更文件/补丁差异/构建安装启动结果/快照）、同根因连败 3 次停转深度诊断、异常变化重新诊断、新崩溃回滚、超时检查点不自动成功；文件快照备份/回滚哈希比对。
+- cap-48 不变。真机端到端 BLOCKED/NOT_TESTED（本地可控崩溃样本验证，见 TEST_REPORT_9.1.3.md 与 releases/9.1.3/）。
+
+## v9.1.2（versionCode 178：稳定性修复阶段0+阶段1，桥兼容 P0）
+- 阶段0 基线：v9.1.1 副本文件清单 SHA-256 与双身份测试结果见 releases/9.1.2/baseline_report.md（root/nobody 均 1605 PASS 行，仅 V770 沙箱网络环境 9 项 FAIL）。
+- 阶段1 桥兼容：tools/bridge_manifest.py 生成 releases/9.1.2/bridge_api_manifest.json（JS 暴露 139 签名/138 唯一名，139 vs 142 差异已解释）；反射测试 V912BridgeCompatTest 遍历 Bridge 继承链 getMethods 与清单零差异，JS 专项 v912_test.js 核 dispatch 登记与 JS 调用落点。真 WebView Instrumentation 需真机，本地 BLOCKED（见 releases/9.1.2/bridge_compatibility_report.md）。
+- 桥继承层 17 个中间类由 package-private 改 public：此前 getMethods 暴露的 139 法全是 javac 生成的 synthetic bridge 转发（注解靠复制），改后反射直接发现真实声明、synthetic 暴露数 0，不再依赖 WebView 对 synthetic 方法的识别口径（真机调用仍 BLOCKED 待验）。
+- 修复真 bug 三处：BridgeDispatch.KNOWN 漏登记 backup* 七法（dispatch 已处理、JS 已调用却被未知方法拦截）；移除错位 @JavascriptInterface（曾落在包私有 confirmSandboxTreeDead 上）；v903 回滚调不存在的 deleteFile 改走 fileOp delete（原为假回滚）。
+- cap-48 不变。阶段2-7 未做，真机 NOT_TESTED。
+
 ## v9.1.1（versionCode 177：拆 MainActivity 巨石，纯重构不加功能）
 - MainActivity 13106 行/723739 字节 → 875 行/40493 字节，只留生命周期、飞行记录、Intent/分享导入与桥装配。进程/su/杀进程确认层搬 ActivityProcessBase（抽象基类）；Bridge 内类按职责拆继承链 18 个文件（BridgeCore 持全部桥字段与 host 引用，MCP/HTTP、工作区、打包、抓包、插件、安装、快照、dex/smali、分析等各一层，最终 Bridge 只留 dispatch）。
 - 行为零变化：方法体逐字搬移，原内类对外部类引用改走 host.，private 放宽为包内可见（同包），JS 桥 @JavascriptInterface 方法清单与拆分前 diff 为空（139 条目含重载），UI 文案/入口/桥语义不改，静态共享状态原地保留只盘清单（见 docs/v9.1.1-拆巨石设计.md）。

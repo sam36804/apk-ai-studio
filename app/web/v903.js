@@ -22,5 +22,5 @@ function v9SeqToolPre(run,n){
 function v9SeqRollback(run){
  var list=(run&&run.v9backups||[]).slice().reverse();if(!list.length)return Promise.resolve('无备份可回滚');
  return list.reduce(function(p,b){return p.then(function(){
-  return b.exists?bridgeCall('writeFile',[b.path,b.content],run):bridgeCall('deleteFile',[b.path],run)})},Promise.resolve())
+  return b.exists?bridgeCall('writeFile',[b.path,b.content],run):bridgeCall('fileOp',['delete',b.path,''],run)})},Promise.resolve())
   .then(function(){return '已回滚 '+list.length+' 个文件'})}

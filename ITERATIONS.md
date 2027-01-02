@@ -1,3 +1,16 @@
+## v9.1.4（versionCode 180：v9.1.3 五组 P1 直接修复）
+- releases 交付补齐（9.1.2/9.1.3/9.1.4 桥清单随包，缺件明示 FAIL）；C/D 接生产调用方（Java analyze+账本落盘、JS 闭环连败停/新崩溃回滚代码强制）；S5 去硬编码假 PASS（产物/签名/归档实测，冒烟未声明不 DONE）；基线空日志=证据缺失不当未崩；未确认 partial 与已证实闪退分开（LAUNCH_UNCONFIRMED/LAUNCH_NO_ENTRY/LAUNCH_CRASH）。真机阶段 E BLOCKED/NOT_TESTED，不标 PASS。详见 TEST_REPORT_9.1.4.md。
+
+## v9.1.3（versionCode 179：目标 APK 启动闪退诊断与修复闭环，补充任务）
+- S5.1-S5.7 分段、状态细分、闪退 FAILED 不 partial、崩溃分类/根因/账本/快照回滚；详见 README v9.1.3 与 TEST_REPORT_9.1.3.md。真机 BLOCKED/NOT_TESTED。
+
+## v9.1.2（versionCode 178：稳定性修复阶段0+阶段1，桥兼容 P0）
+- 阶段0 基线：v9.1.1 副本文件清单 SHA-256 与双身份测试结果见 releases/9.1.2/baseline_report.md（root/nobody 均 1605 PASS 行，仅 V770 沙箱网络环境 9 项 FAIL）。
+- 阶段1 桥兼容：tools/bridge_manifest.py 生成 releases/9.1.2/bridge_api_manifest.json（JS 暴露 139 签名/138 唯一名，139 vs 142 差异已解释）；反射测试 V912BridgeCompatTest 遍历 Bridge 继承链 getMethods 与清单零差异，JS 专项 v912_test.js 核 dispatch 登记与 JS 调用落点。真 WebView Instrumentation 需真机，本地 BLOCKED（见 releases/9.1.2/bridge_compatibility_report.md）。
+- 桥继承层 17 个中间类由 package-private 改 public：此前 getMethods 暴露的 139 法全是 javac 生成的 synthetic bridge 转发（注解靠复制），改后反射直接发现真实声明、synthetic 暴露数 0，不再依赖 WebView 对 synthetic 方法的识别口径（真机调用仍 BLOCKED 待验）。
+- 修复真 bug 三处：BridgeDispatch.KNOWN 漏登记 backup* 七法（dispatch 已处理、JS 已调用却被未知方法拦截）；移除错位 @JavascriptInterface（曾落在包私有 confirmSandboxTreeDead 上）；v903 回滚调不存在的 deleteFile 改走 fileOp delete（原为假回滚）。
+- cap-48 不变。阶段2-7 未做，真机 NOT_TESTED。
+
 ## v9.1.1（versionCode 177：拆 MainActivity 巨石，纯重构）
 - MainActivity 13106 行→875 行；ActivityProcessBase + Bridge 职责继承链 18 文件，行为零变化、桥清单 diff 为空。真机 NOT_TESTED。
 

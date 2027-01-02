@@ -12,7 +12,8 @@ var CL_INVENTORY={analyze:1,list_dir:1,read_file:1,search_workspace:1,manifest_i
 function clNew(goal,constraints){
   return {v:1,goal:String(goal),startedAt:Date.now(),constraints:constraints||{},seq:0,mods:[],checks:[],
     reads:0,firstWriteSeq:0,readSeq:0,planSteps:0,asks:[],failSince:0,noProgress:0,roundOpen:false,
-    rounds:[],refused:[],log:[],artifacts:[],models:[],use:{},modelFails:[],recoveries:[],nudges:0}}
+    rounds:[],refused:[],log:[],artifacts:[],models:[],use:{},modelFails:[],recoveries:[],nudges:0,
+    v913:{attempts:[],lastKey:'',decision:'',stop:false,rollbackPending:false,modsAtLastCrash:0,rootCause:null}}}
 function clCap(list,x,n){list.push(x);if(list.length>n)list.shift()}
 /* 分类一律用工作区内的相对路径，工作区自身的目录名不参与判断 */
 function clRel(p,ws){
@@ -111,6 +112,13 @@ function clDeletesOutside(cmd,ws){
 /* 执行写操作前调用。返回 {block} 拒绝，{confirm} 须用户同意，{} 放行 */
 function clGate(s,name,args,ws,limits,isWrite,olds){
   if(!isWrite)return {};
+  /* 9.1.4 D 生产强制：同根因连败>=3 停、新崩溃回滚未完成前禁止继续改 */
+  if(s.v913&&s.v913.stop&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
+    clCap(s.refused,{at:Date.now(),tool:name,why:'v913同根因连败停止'},20);
+    return {block:'同根因修复连败已达3次，系统强制停止继续修改（STOP_DEEP_DIAGNOSIS），本条未执行。先深度诊断/向用户说明，不得换说法重试'}}
+  if(s.v913&&s.v913.rollbackPending&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
+    clCap(s.refused,{at:Date.now(),tool:name,why:'v913新崩溃回滚未完成'},20);
+    return {block:'修复引入新崩溃，系统强制回滚未完成（ROLLBACK），本条未执行。回滚完成并复核前不得继续修改'}}
   var why=clExhausted(s,limits);
   if(why&&!CL_CHECKS[name]&&name!=='task_step'&&name!=='task_plan'&&name!=='ask_user'&&name!=='force_stop'){
     clCap(s.refused,{at:Date.now(),tool:name,why:why},20);
@@ -144,7 +152,11 @@ function clVerdict(name,text,status){
   /* 9.0.14: pass 只认 verified 档位；partial/unverified 不算通过（返回 '' 非证据） */
   var verified=status==='verified'||/\[状态: verified/.test(text);
   if(name==='pack_apk')return bad?'fail':verified&&/产物路径: /.test(text)?'pass':'';
-  if(name==='validate_changes'||name==='test_script'||name==='install_apk'||name==='launch_app')
+  if(name==='install_apk'||name==='launch_app'){
+    /* 9.1.3: 闪退证据（崩溃段/启动 FAILED）必须 fail，旧 partial 文本也不当成功 */
+    if(typeof v913CrashInText==='function'&&v913CrashInText(text))return 'fail';
+    return bad?'fail':verified?'pass':''}
+  if(name==='validate_changes'||name==='test_script')
     return bad?'fail':verified?'pass':'';
   if(name==='crash_analyze'){var m=text.match(/与目标包相关 (\d+) 条/);
     return m?(+m[1]?'fail':verified?'pass':''):''}
@@ -195,6 +207,30 @@ function clObserve(s,name,args,result,status){
       clCap(s.mods,{seq:s.seq,tool:name,target:c.target,apk:c.apk,diff:c.diff,tier:status||'unverified'},200);
       if(s.roundOpen)clCap(s.rounds[s.rounds.length-1].diffs,c.target+'：'+c.diff,20)})}
   if(typeof v9018Observe==='function')v9018Observe(s,name,args,text,status);
+  /* 9.1.4 C/D 生产接线：崩溃分类->根因分析->账本决策->强制停/回滚标记。
+   * 基线日志本路径未采集，baseline=null 明示未做对照，不臆造未崩。 */
+  if((name==='install_apk'||name==='launch_app')&&typeof v913ParseCrashText==='function'){
+    s.v913=s.v913||{attempts:[],lastKey:'',decision:'',stop:false,rollbackPending:false,modsAtLastCrash:0,rootCause:null};
+    var crash=v913ParseCrashText(text);
+    if(crash&&crash.found){
+      var key=v913RootCauseKey(crash);
+      var prevKey=s.v913.lastKey;
+      var newCrash=!!(prevKey&&key!==prevKey&&s.mods.length>s.v913.modsAtLastCrash);
+      s.v913.rootCause=v913Analyze(crash,s.mods.map(function(m){return m.target}),null,false);
+      s.v913.attempts.push({rootCauseKey:key,failed:true,result:'FAIL',at:Date.now(),
+        category:crash.category,confidence:s.v913.rootCause.confidence});
+      if(s.v913.attempts.length>40)s.v913.attempts.shift();
+      s.v913.decision=v913Decide(s.v913.attempts,prevKey,key,newCrash);
+      if(s.v913.decision==='STOP_DEEP_DIAGNOSIS')s.v913.stop=true;
+      if(s.v913.decision==='ROLLBACK')s.v913.rollbackPending=true;
+      s.v913.lastKey=key;s.v913.modsAtLastCrash=s.mods.length;
+      clCap(s.log,'v913根因 '+crash.category+' 置信'+s.v913.rootCause.confidence
+        +' 决策'+s.v913.decision,200);
+    }else if(status==='verified'){
+      s.v913.attempts.push({rootCauseKey:s.v913.lastKey||'',failed:false,result:'PASS',at:Date.now()});
+      s.v913.stop=false;s.v913.decision='CONTINUE';
+    }
+  }
   var kind=CL_CHECKS[name],v=kind?clVerdict(name,text,status):'';
   if(!v)return;
   var check={seq:s.seq,kind:kind,tool:name,ok:v==='pass',at:Date.now(),

@@ -367,9 +367,9 @@ public class Step4JavaTest {
                     Verify.launchStatus("", "", "", true)), "未检出应 partial");
             assertTrue(Verify.PARTIAL.equals(
                     Verify.launchStatus("111", "111", "", true)), "旧 pid 应 partial");
-            assertTrue(Verify.PARTIAL.equals(
+            assertTrue(Verify.FAILED.equals(
                     Verify.launchStatus("", "222", "FATAL", true)),
-                    "存活+崩溃段应 partial");
+                    "存活+崩溃段应 failed（闪退不得 partial，v9.1.3）");
             assertTrue(Verify.FAILED.equals(
                     Verify.launchStatus("", "", "FATAL", true)), "崩溃无进程应 failed");
             assertTrue(Verify.UNVERIFIED.equals(
@@ -378,8 +378,8 @@ public class Step4JavaTest {
                     Verify.installStatus(Verify.VERIFIED)), "探活 verified 安装应 verified");
             assertTrue(Verify.PARTIAL.equals(
                     Verify.installStatus(Verify.PARTIAL)), "探活 partial 安装应 partial");
-            assertTrue(Verify.PARTIAL.equals(
-                    Verify.installStatus(Verify.FAILED)), "探活崩溃安装应 partial");
+            assertTrue(Verify.FAILED.equals(
+                    Verify.installStatus(Verify.FAILED)), "探活崩溃安装应 failed（v9.1.3）");
             assertTrue(Verify.UNVERIFIED.equals(
                     Verify.installStatus(Verify.UNVERIFIED)), "无入口安装应 unverified");
             assertTrue(Verify.UNVERIFIED.equals(

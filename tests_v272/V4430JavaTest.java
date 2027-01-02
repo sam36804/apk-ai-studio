@@ -53,10 +53,10 @@ public class V4430JavaTest{
    assertTrue(src("app/web/core.js").contains("chatQueue.length>0"),"队列不关保活");
   });
   test("版本6.6.0/code142一致",()->{
-   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.1'"),"APP_VERSION");
+   assertTrue(src("app/web/core.js").contains("APP_VERSION='9.1.4'"),"APP_VERSION");
    String bs=src("build.sh");
-   assertTrue(bs.contains("VERSION_NAME:-9.1.1}"),"build版本名");
-   assertTrue(bs.contains("VERSION_CODE:-177}"),"build版本码");
+   assertTrue(bs.contains("VERSION_NAME:-9.1.4}"),"build版本名");
+   assertTrue(bs.contains("VERSION_CODE:-180}"),"build版本码");
   });
   System.out.println("V4430: "+pass+" pass / "+fail+" fail");
   if(fail>0)System.exit(1);

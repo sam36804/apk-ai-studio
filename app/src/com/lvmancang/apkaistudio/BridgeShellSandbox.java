@@ -55,7 +55,7 @@ import io.github.libxposed.service.XposedServiceHelper;
  * v9.1.1 巨石拆分（纯重构，行为零变化）：自 MainActivity.Bridge 逐字搬移。
  * host 为所属 MainActivity；原内类对外部类的引用改走 host.，桥接口语义不变。
  */
-abstract class BridgeShellSandbox extends BridgeBundle {
+public abstract class BridgeShellSandbox extends BridgeBundle {
     BridgeShellSandbox(MainActivity host) { super(host); }
     @JavascriptInterface
     public String runShellTimeout(String cmd, boolean root, int sec) {
@@ -144,7 +144,6 @@ abstract class BridgeShellSandbox extends BridgeBundle {
      * （前端 sandbox=false）。绝对路径写出隔离区不在保护内，
      * 结果报告明示边界与原区变化清单。
      */
-    @JavascriptInterface
     /** 沙箱主进程正常退出后确认无后台子进程：setsid 时 pgid=主 pid，
      *  按组查存活；有存活杀组复查，仍活/查不了登记未确认并返回
      *  false（沙箱拒绝提交）。无 setsid 无法按组确认，不假报。 */

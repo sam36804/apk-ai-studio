@@ -119,6 +119,71 @@ final class McpRemote {
         return new String[]{tag, req};
     }
 
+    /**
+     * 双中转站条目身份解析（v9.1.3 阶段4 追加 13 站适配）：
+     * 旧 hub 条目带 note="tag=.. req=.."；13 站（分块上传协议）条目带
+     * tags="mcp-ws-req-v1" + req 字段 + filename。两种形状都认，填哪个
+     * 地址都能轮询；tags 与 filename 推导的 tag 不一致时拒绝（防串扰）。
+     * 返回 [tag, reqId] 或 null。
+     */
+    static String[] parseItemIdentity(Map<String, Object> item) {
+        if (item == null) return null;
+        Object note = item.get("note");
+        if (note != null) {
+            String[] p = parseNote(String.valueOf(note));
+            if (p != null) return p;
+        }
+        String tag = null;
+        Object tags = item.get("tags");
+        if (tags instanceof List) {
+            for (Object t : (List<?>) tags) {
+                String s = String.valueOf(t).trim();
+                if (REQ_TAG.equals(s) || RESP_TAG.equals(s)) tag = s;
+            }
+        } else if (tags != null) {
+            for (String s : String.valueOf(tags).split("[,\\s]+")) {
+                if (REQ_TAG.equals(s) || RESP_TAG.equals(s)) tag = s;
+            }
+        }
+        String req = item.get("req") == null ? ""
+                : String.valueOf(item.get("req")).trim();
+        String name = item.get("filename") != null
+                ? String.valueOf(item.get("filename"))
+                : item.get("name") == null ? ""
+                        : String.valueOf(item.get("name"));
+        String nameTag = null, nameReq = null;
+        if (name.startsWith("mcp-ws-req-") && name.endsWith(".json")) {
+            nameTag = REQ_TAG;
+            nameReq = name.substring(11, name.length() - 5);
+        } else if (name.startsWith("mcp-ws-resp-")
+                && name.endsWith(".json")) {
+            nameTag = RESP_TAG;
+            nameReq = name.substring(12, name.length() - 5);
+        }
+        if (tag != null && nameTag != null && !tag.equals(nameTag))
+            return null;
+        if (!req.isEmpty() && nameReq != null && !req.equals(nameReq))
+            return null;
+        String effTag = tag != null ? tag : nameTag;
+        String effReq = !req.isEmpty() ? req : nameReq;
+        if (effTag == null || effReq == null || !isValidReqId(effReq))
+            return null;
+        return new String[]{effTag, effReq};
+    }
+
+    /** 条目时间（毫秒）：13 站 created_at_ms；旧 hub time（秒）。未知返回 0。 */
+    static long itemTimeMs(Map<String, Object> item) {
+        if (item == null) return 0;
+        Object ms = item.get("created_at_ms");
+        if (ms instanceof Number) return ((Number) ms).longValue();
+        Object t = item.get("time");
+        if (t instanceof Number) {
+            long v = ((Number) t).longValue();
+            return v > 100000000000L ? v : v * 1000L;
+        }
+        return 0;
+    }
+
     static final class Envelope {
         final String reqId;
         final long tsMs;
